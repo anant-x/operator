@@ -48,3 +48,18 @@ test('playbooks match goals', () => {
   assert.ok(selectPlaybooks('play chess').some((t) => t.includes('CHESS')));
   assert.ok(selectPlaybooks('hello').length >= 1);
 });
+
+test('legacy foreground flags cannot activate task tabs, including newly opened tabs', async () => {
+  const { ScopedBrowser } = await import('../../apps/extension/background/agentPool.js');
+  const owned = new Set();
+  const base = {
+    openTab: async (url, opts) => { assert.equal(opts.active, false); return {id:owned.size+1,url}; },
+    activateTab: () => assert.fail('Unexpected focus change'),
+    observeTab: async id => ({id}),
+  };
+  const browser = new ScopedBrowser(base, {foreground:true,tabIds:owned});
+  const first = await browser.getActiveTab();
+  await browser.openTab('https://example.org/');
+  await browser.switchTab(first.id);
+  assert.deepEqual(await browser.observeTab(first.id),{id:first.id});
+});

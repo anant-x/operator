@@ -11,7 +11,6 @@ const OCCUPYING = new Set([
 const TERMINAL = new Set([TASK_STATUS.COMPLETED, TASK_STATUS.FAILED, TASK_STATUS.STOPPED]);
 const MAX_FINISHED_KEPT = 12;
 export const HARD_MAX_AGENTS = 10;
-const GAME_GOAL = /\b(krillion|puffer part(?:y|ies)|chess|lichess|2048|wordle|sudoku|minesweeper|solitaire|tetris|snake|play(ing)? (a )?game)/i;
 
 function uid(p) {
   return `${p}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -105,7 +104,7 @@ export class ScopedBrowser {
   }
 
   async _ensureTab() {
-    const tab = await this.base.openTab('about:blank', { active: Boolean(this.agent.foreground) });
+    const tab = await this.base.openTab('about:blank', { active: false });
     this.agent.tabIds.add(tab.id);
     await this.base.groupTab?.(tab.id, this.agent);
     return tab;
@@ -123,8 +122,7 @@ export class ScopedBrowser {
   }
 
   async observeTab(id) {
-    // Games render with requestAnimationFrame, which Chrome pauses in background tabs: bring the tab forward.
-    if (this.agent.foreground) await this.base.activateTab?.(id);
+    // Observing a task must never change the tab or window the user selected.
     return this.base.observeTab(id);
   }
   mailConnected() { return this.base.mailConnected?.(); }
@@ -146,7 +144,7 @@ export class ScopedBrowser {
   }
 
   async openTab(url) {
-    const tab = await this.base.openTab(url, { active: Boolean(this.agent.foreground) });
+    const tab = await this.base.openTab(url, { active: false });
     this.agent.tabIds.add(tab.id);
     this.agent.focusTabId = tab.id;
     await this.base.groupTab?.(tab.id, this.agent);
@@ -277,7 +275,7 @@ export class AgentPool {
   }
 
   async _persistIndex() {
-    const idx = [...this.agents.values()].map((a) => ({ id: a.id, tabIds: [...a.tabIds], createdAt: a.createdAt, foreground: a.foreground }));
+    const idx = [...this.agents.values()].map((a) => ({ id: a.id, tabIds: [...a.tabIds], createdAt: a.createdAt }));
     await this.store.saveAgentIndex(idx);
   }
 
@@ -298,7 +296,6 @@ export class AgentPool {
         if (!task) continue;
         const agent = this._createAgent(entry.id, task, entry.tabIds || []);
         agent.createdAt = entry.createdAt || agent.createdAt;
-        agent.foreground = entry.foreground ?? GAME_GOAL.test(task.goal);
         for (const id of task.managedTabIds || []) agent.tabIds.add(id);
         if (task.activeTabId) agent.tabIds.add(task.activeTabId);
         agent.focusTabId = task.activeTabId;
@@ -355,7 +352,6 @@ export class AgentPool {
   async _launch(goal, options = {}) {
     const id = uid('agent');
     const agent = this._createAgent(id);
-    agent.foreground = options.foreground ?? GAME_GOAL.test(goal);
     let tabId = options.tabId || null;
     if (!tabId && options.useActiveTab) {
       const t = await this.browser.getActiveTab();

@@ -1,8 +1,36 @@
-# Operator 9
+# Operator · 9.0.1
 
-**Installing in Chrome?** Download [Operator-v9-extension.zip](https://github.com/anant-x/operator/releases/download/v9/Operator-v9-extension.zip), unzip it, then use **Load unpacked** on the folder containing `manifest.json`. If you downloaded the full Mac project, select `Operator-v9/apps/extension`. Selecting the project root causes Chrome’s “Manifest file is missing or unreadable” error.
+A browser assistant that runs several tasks while you keep using your browser. Each task tracks its own tabs, decisions and progress. A separate macOS helper supports reviewed desktop input.
 
-Operator includes a browser extension and an optional macOS desktop controller. It can keep several jobs running, work with the current page, ask for a decision, and retain task state across service-worker restarts. An optional service pairs multiple browsers with a web dashboard.
+[Chrome extension](https://github.com/anant-x/operator/releases/download/v9.0.1/Operator-v9.0.1-extension.zip) · [Full Mac project](https://github.com/anant-x/operator/releases/download/v9.0.1/Operator-v9.0.1.zip) · [Run the tests](#verify-the-build)
+
+**Install** — Unzip the extension, open Chrome Extensions, enable Developer mode and choose **Load unpacked**. Select the folder containing `manifest.json`. In the full project that folder is `apps/extension`.
+
+## How tasks run
+
+```mermaid
+flowchart LR
+  UI[Side panel] --> Pool[Task queue]
+  Pool --> A[Agent A]
+  Pool --> B[Agent B]
+  A --> TA[Owned tabs A]
+  B --> TB[Owned tabs B]
+  TA --> Check{Outcome verified?}
+  TB --> Check
+  Check -->|Yes| Result[Result and evidence]
+  Check -->|Unclear| Review[Recheck or ask user]
+  Pool <--> Store[(Local checkpoints)]
+```
+
+## Engineering case study · Keeping the user's tab active
+
+A request to research chess openings used to take over the browser every few seconds. A keyword rule treated chess research like a live game. Each observation selected the task's tab and brought its window to the front.
+
+Version 9.0.1 keeps each agent's selected tab ID separate from Chrome's active tab. New agent tabs open in the background. Restored tasks ignore the old foreground flag. Hidden games may run more slowly because browsers throttle animation, and tab screenshots require a visible tab.
+
+The [browser regression test](tests/e2e/focus.test.js) runs a scripted task, selects another tab, records activation events and checks that the planner continues through several turns. The test reproduced the original bug. The [agent tests](tests/extension/pool.test.js) also cover old foreground flags.
+
+**Try it without personal accounts.** Run the browser suite below. It uses temporary profiles, local fixtures and a scripted planner. The [parallel task example](tests/e2e/parallel.test.js) runs a survey and a local chess match together and checks that the form is submitted once.
 
 ## New in version 9
 
@@ -106,7 +134,7 @@ The browser tests require ffmpeg and ffprobe on PATH. They create temporary sign
 
 ## Deployment limits
 
-The supplied runtime uses browser tabs and an optional dedicated Chromium profile. It does not provide general native-app controls. Publishing, mail access, external AI sites and public multiplayer depend on the user’s actual sessions and service behavior. The API uses the SQLite driver. The supplied PostgreSQL schema, broad connector roadmap, production load and disaster-recovery targets need further implementation or validation. The extension requests broad website access. Chrome’s site access controls determine which pages it can use. Model settings and device credentials are held by the local browser profile.
+The extension controls browser tabs. The optional Mac launcher supports reviewed input in one foreground app at a time. Publishing, mail access, external AI sites and public multiplayer depend on the user’s actual sessions and service behavior. The API uses the SQLite driver. The supplied PostgreSQL schema, broad connector roadmap, production load and disaster-recovery targets need further implementation or validation. The extension requests broad website access. Chrome’s site access controls determine which pages it can use. Model settings and device credentials are held by the local browser profile.
 
 **macOS launcher.** Double-click **Launch Operator.command** in the project folder to open the dedicated profile. The launcher installs the locked browser library on first run and uses Brave if installed. Configure your provider in the opened panel.
 

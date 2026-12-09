@@ -182,15 +182,6 @@ const chromeBrowserAdapter = {
     return chrome.tabs.query({ currentWindow: true });
   },
 
-  async activateTab(tabId) {
-    try {
-      const t = await chrome.tabs.update(tabId, { active: true });
-      if (t?.windowId) await chrome.windows.update(t.windowId, { focused: true }).catch(() => {});
-    } catch {
-      /* tab gone */
-    }
-  },
-
   async getTab(tabId) {
     return chrome.tabs.get(tabId).catch(() => null);
   },
@@ -294,17 +285,11 @@ const chromeBrowserAdapter = {
   async openTab(url, opts = {}) {
     const normalized =
       !url || url === 'about:blank' ? 'about:blank' : /^https?:\/\//i.test(url) ? url : `https://${url}`;
-    const tab = await chrome.tabs.create({ url: normalized, active: opts.active !== false });
+    const tab = await chrome.tabs.create({ url: normalized, active: opts.active === true });
     if (normalized !== 'about:blank') {
       await waitForTabComplete(tab.id);
     }
     return tab;
-  },
-
-  async switchTab(tabId) {
-    if (!tabId) return { ok: false, error: 'Missing tabId.' };
-    await chrome.tabs.update(tabId, { active: true });
-    return { ok: true, message: `Switched to tab ${tabId}` };
   },
 
   async closeTab(tabId) {

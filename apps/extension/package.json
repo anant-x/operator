@@ -1,6 +1,6 @@
 {
   "name": "operator-extension",
-  "version": "9.0.0",
+  "version": "9.0.1",
   "description": "Operator personal browser assistant",
   "type": "module",
   "private": true,
