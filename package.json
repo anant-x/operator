@@ -1,0 +1,18 @@
+{
+  "name": "operator",
+  "version": "7.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/unit/*.test.js tests/security/*.test.js tests/extension/*.test.js tests/integration/*.test.js",
+    "api": "node services/api/server.js",
+    "sync-packages": "node scripts/sync-packages.js",
+    "test:e2e": "node --test tests/e2e/*.test.js",
+    "check": "node apps/extension/scripts/check-syntax.js",
+    "desktop": "node apps/desktop/start.js",
+    "worker": "node apps/desktop/start.js --headless"
+  },
+  "devDependencies": {
+    "playwright-core": "1.62.1"
+  }
+}

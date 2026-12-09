@@ -1,0 +1,92 @@
+# Operator 7.1
+
+Operator is a Chrome extension for personal browser tasks. It can keep several jobs running, work with the current page, ask for a decision, and retain task state across service-worker restarts. An optional service pairs multiple browsers with a web dashboard.
+
+## Start in Chrome
+
+1. Open Chrome Extensions, enable Developer mode, select **Load unpacked**, and choose **apps/extension**.
+2. Open Operator’s side panel. In **Settings**, choose a provider, configure a model you have access to, and test the connection. For a custom planner service, the required endpoints are `GET /health` and `POST /api/agent/step`. The bundled workspace API handles pairing and storage. Choose a direct model provider when using the bundled API alone.
+3. Enter a goal in Chat. **Run** starts work even while another job is waiting. **Answer task** sends input to the focused job. Use Command to select, pause, stop or approve an individual job.
+
+## Workflows
+
+| Request | What to expect |
+| --- | --- |
+| “Check my email and play chess” | Two independent tasks. A plain chess request starts an on-device bot match with a visible board, legal move history, saved position and a result. Naming Chess.com or Lichess uses the external site. |
+| “Play Krillion” or “Join Puffer Party” | Operator opens the official game. For a private match, include the room code and display name. Gameplay uses the visible category, enabled answer field and actual game feedback. Timed rounds depend on model and network latency. |
+| “Keep replying to Ada on WhatsApp on my behalf” | Open Ada’s conversation in WhatsApp Web. The watch starts with the existing history and handles new incoming messages. It checks the exact contact and incoming message key again at send time. New messages queue while it is replying or cooling down. The phone and native WhatsApp apps are outside the extension. |
+| “Ask Grok for ideas, send the result to Ada on WhatsApp, then email Ada’s reply to [recipient]” | One dependent task across tabs. The agent can checkpoint after its outgoing message and wait for Ada’s reply in that open thread. The original task resumes when the reply arrives. Give the exact contact name and email recipient. External send actions can request approval. |
+| “Fill this survey using my profile” | Open the survey first. Operator can fill supported browser controls, ask about unknown answers and verify the submitted result. A script-driven or embedded form may need input from you. |
+| “Trim 5–20 seconds and upload the clip privately to YouTube” | Click **Attach video** in Chat, select footage, and enter the goal. The renderer creates a WebM with audio when the source has an audio track. **Save clip** downloads the rendered file. On an upload request, Operator attaches the rendered clip to the signed-in YouTube Studio upload dialog, then proceeds through Studio. Each clip can be up to 120 seconds. Render time is roughly playback time. |
+| “Check my inbox” or “Find the verification email from [service]” | Use an existing signed-in inbox or connect Gmail below. The connector can search subjects and senders. A verification-mail lookup finds messages from the last ten minutes using sender metadata. The account owner handles the login challenge. |
+| Recurring inbox or opportunity research | Create a Dot with a specific goal and schedule. It runs while its browser runtime is available. The Command tab also suggests research from synced Canvas deadlines and failed project steps. Income research produces leads and drafts. Earnings require an actual opportunity and successful work. |
+
+**Screen sharing.** Vision mode captures the active task tab when Chrome permits it. For another window or display, start a task, click **Share screen**, choose that task and select a screen in Chrome’s picker. The selected model can receive frames until sharing stops. This grants visual context. Mouse and keyboard actions target browser tabs.
+
+**Completion.** A browser task that proposes completion goes through a separate verification call. The runner keeps negative verdicts unfinished and exposes missing evidence. Browser evidence and model judgments can still be wrong. Local chess uses the board rules directly. Verify published media in Studio using the resulting video link and visibility.
+
+## Gmail and local semantic memory
+
+Gmail OAuth is optional. Enable the Gmail API in your Google Cloud project, register a Chrome Extension OAuth client for this extension’s ID, and make the Google account an authorized test user when applicable. Run the following with the public client ID, reload the extension, then select **Settings → Connect Gmail**. Keep the unpacked extension at a stable path to retain its ID. Disconnect in Settings to disable the connector on this device. Google Account permissions control the upstream grant.
+
+```sh
+node scripts/configure-gmail.js YOUR_CLIENT_ID.apps.googleusercontent.com
+```
+
+For semantic retrieval, enter an installed embedding model in **Settings → Local Ollama embedding model**. Operator uses the loopback Ollama embeddings endpoint. Allow this extension’s origin in Ollama if required by your installation. Retrieval falls back to local text matching when the embedding service is unavailable. Project, Dot and watch identifiers scope agent memory.
+
+## Paired workspace and dedicated browser
+
+Use Node.js 24.2 or newer. From the repository root, start the service with a private admin key.
+
+```sh
+OPERATOR_ADMIN_KEY='your-private-admin-key' npm run api
+```
+
+The service defaults to loopback port 8787 and stores data in SQLite. Provision a device on the server:
+
+```sh
+curl -X POST http://127.0.0.1:8787/admin/devices \
+  -H 'x-admin-key: your-private-admin-key' -H 'content-type: application/json' \
+  -d '{"name":"Research browser"}'
+```
+
+Put the returned device token and service URL in **Settings → Paired workspace**. Enable **Accept read-only research jobs** on browsers that should receive jobs. To provision a second device under the same owner, include the returned userId when creating that device. A paired service receives task goals, status, results and error text. Device tokens grant access to that owner’s workspace.
+
+Open the service URL in a desktop or mobile browser to see results and queue a research task for a selected device. A job stays queued while the device is offline. The receiving browser needs a configured model and polls roughly every 30 seconds. Use an authenticated deployment with TLS for remote access. No public hosting is provisioned by this repository.
+
+The dedicated launcher uses a separate persistent Chromium profile. Install a Chromium build that supports unpacked extensions, or use Playwright’s Chromium. An existing Brave installation also works through OPERATOR_CHROMIUM.
+
+```sh
+npm ci
+npx playwright-core install chromium
+npm run desktop
+```
+
+Configure the model and pairing once in that profile. Close the interactive instance before launching the same profile unattended.
+
+```sh
+npm run worker
+```
+
+OPERATOR_PROFILE chooses its profile directory. OPERATOR_CHROMIUM selects an executable. A persistent host running this process can accept queued research jobs while the personal Chrome browser is closed. Sign-ins, extension grants and attended approvals require the interactive instance.
+
+## Verify the build
+
+```sh
+npm test
+npm run check
+npm ci
+npx playwright-core install chromium
+npm run test:e2e
+```
+
+The browser tests require ffmpeg and ffprobe on PATH. They create temporary signed-out profiles, use a scripted planner, and exercise the real extension UI, content scripts and media renderer. The Studio, WhatsApp and survey pages in the suite are controlled fixtures. No account credentials are needed. To use Brave on macOS, set OPERATOR_CHROMIUM to its executable in the application bundle.
+
+## Deployment limits
+
+The supplied runtime uses browser tabs and an optional dedicated Chromium profile. It does not provide general native-app controls. Publishing, mail access, external AI sites and public multiplayer depend on the user’s actual sessions and service behavior. The API uses the SQLite driver. The supplied PostgreSQL schema, broad connector roadmap, production load and disaster-recovery targets need further implementation or validation. The extension requests broad website access. Chrome’s site access controls determine which pages it can use. Model settings and device credentials are held by the local browser profile.
+
+**macOS launcher.** Double-click **Launch Operator.command** in the project folder to open the dedicated profile. The launcher installs the locked browser library on first run and uses Brave if installed. Configure your provider in the opened panel.
+
+**Container and backups.** With Docker running and OPERATOR_ADMIN_KEY set, run `docker compose -f infrastructure/deployment/compose.yaml up -d --build`. The workspace API listens on the host’s loopback interface and uses a named data volume. For a local SQLite deployment, `node scripts/backup-workspace.js operator.db backup.db` creates a verified snapshot at a new path. To check a restore, start a separate API process on a different port with OPERATOR_DB pointing at a copy of the snapshot.

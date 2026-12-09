@@ -1,0 +1,496 @@
+// @ts-check
+import { ACTION_TYPE, PERMISSION_MODE } from '../types.js';
+
+const CRITICAL_PATTERNS = [
+  /\b(change\s*password|reset\s*password|two-?factor|2fa|security\s*settings|api\s*key|recovery\s*code)\b/i,
+  /\b(delete\s*account|close\s*account|permanently\s*delete|erase\s*data)\b/i,
+];
+
+const HIGH_RISK_KEYWORDS = [
+  /\b(pay|payment|checkout|place\s*order|complete\s*order|buy\s*now|purchase|confirm\s*purchase|subscribe)\b/i,
+  /\b(delete|erase|remove|cancel\s*subscription|terminate|deactivate)\b/i,
+  /\b(transfer|wire|withdraw|send\s*money|authorize\s*payment|billing)\b/i,
+];
+
+// Mandatory academic & messaging actions that NEVER auto-approve even in Always Allow Trusted mode
+const MANDATORY_MESSAGING_PATTERNS = [
+  /\b(send\s*message|send\s*email|send\s*whatsapp|send\b.*\bchat|reply\s*all|post\s*message|publish)\b/i,
+];
+
+const MANDATORY_ACADEMIC_PATTERNS = [
+  /\b(submit\s*assignment|turn\s*in|submit\s*quiz|take\s*the\s*quiz|start\s*quiz|begin\s*quiz|submit\s*exam|resubmit\s*assignment)\b/i,
+];
+
+const MEDIUM_RISK_KEYWORDS = [
+  /\b(submit|apply|send|reply|publish|post|confirm\s*booking|book\s*now|save\s*changes|update\s*preferences)\b/i,
+  /\b(sign\s*out|log\s*out|logout|unsubscribe|revoke|confirm)\b/i,
+];
+
+const SIDE_EFFECT_URL_PATTERN = /(\/|_|-|\b)(logout|signout|sign-out|delete|remove|unsubscribe|confirm|checkout|pay|payment|billing|cancel|submissions)(\/|\?|=|$|\b)/i;
+
+const SENSITIVE_INPUT_TYPES = new Set(['password']);
+const SENSITIVE_FIELD_PATTERNS = [
+  /password|passcode|pin\b/i,
+  /card\s*number|credit\s*card|cvv|cvc|expir/i,
+  /ssn|social\s*security|passport|tax\s*id|routing\s*number|bank\s*account/i,
+];
+
+/** A send/submit of a chat reply (typed + Enter, Enter key, or the Send button). */
+export function isReplySend(action, elementText = '') {
+  return (
+    (action.type === ACTION_TYPE.TYPE && Boolean(action.pressEnter)) ||
+    (action.type === ACTION_TYPE.PRESS_KEY && String(action.key || '').toLowerCase() === 'enter') ||
+    (action.type === ACTION_TYPE.CLICK && /\bsend\b/i.test(elementText))
+  );
+}
+
+const READ_ONLY_TYPES = new Set([
+  ACTION_TYPE.SEARCH_MAIL,
+  ACTION_TYPE.REMEMBER,
+  ACTION_TYPE.RECALL,
+  ACTION_TYPE.WATCH_PAGE,
+  ACTION_TYPE.SCROLL,
+  ACTION_TYPE.HOVER,
+  ACTION_TYPE.FIND_TEXT,
+  ACTION_TYPE.WAIT,
+  ACTION_TYPE.EXTRACT,
+  ACTION_TYPE.SWITCH_TAB,
+  ACTION_TYPE.GO_BACK,
+  ACTION_TYPE.DONE,
+  ACTION_TYPE.ASK_USER,
+]);
+
+export function extractHostname(url) {
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+export function parseDomainList(domainsStr = '') {
+  return String(domainsStr || '')
+    .split(/[,\n]+/)
+    .map((d) => d.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+export function isDomainBlocked(url, blockedDomainsStr = '') {
+  const host = extractHostname(url);
+  if (!host || !blockedDomainsStr) return false;
+  return parseDomainList(blockedDomainsStr).some((b) => host === b || host.endsWith(`.${b}`));
+}
+
+export function isDomainAllowed(url, allowedDomainsStr = '') {
+  const host = extractHostname(url);
+  if (!host || !allowedDomainsStr) return false;
+  return parseDomainList(allowedDomainsStr).some((a) => host === a || host.endsWith(`.${a}`));
+}
+
+export function isApprovalStale(prevObservation, currentObservation, action) {
+  if (!action) {
+    return { stale: true, reason: 'Missing action for approval verification.' };
+  }
+  if (!currentObservation) {
+    return { stale: true, reason: 'Unable to re-observe the current page; approval cannot be verified.' };
+  }
+  if (!prevObservation) {
+    return { stale: false, reason: '' };
+  }
+  if (prevObservation.url && currentObservation.url && prevObservation.url !== currentObservation.url) {
+    const prevHost = extractHostname(prevObservation.url);
+    const currHost = extractHostname(currentObservation.url);
+    if (prevHost !== currHost) {
+      return { stale: true, reason: `Page domain changed from ${prevHost} to ${currHost} while awaiting approval.` };
+    }
+  }
+  if (action.operatorId) {
+    const prevEl = (prevObservation.elements || []).find((e) => e.operatorId === action.operatorId);
+    const currEl = (currentObservation.elements || []).find((e) => e.operatorId === action.operatorId);
+    if (!currEl) {
+      return { stale: true, reason: `Target element ${action.operatorId} is no longer present on the page.` };
+    }
+    const prevSig = `${prevEl?.tag || ''}|${prevEl?.type || ''}|${prevEl?.text || ''}|${prevEl?.label || ''}|${prevEl?.href || ''}|${prevEl?.formAction || ''}`.trim().toLowerCase();
+    const currSig = `${currEl?.tag || ''}|${currEl?.type || ''}|${currEl?.text || ''}|${currEl?.label || ''}|${currEl?.href || ''}|${currEl?.formAction || ''}`.trim().toLowerCase();
+    if (prevSig && currSig && prevSig !== currSig) {
+      return { stale: true, reason: `Target element "${currEl.label || currEl.text || action.operatorId}" changed while awaiting approval.` };
+    }
+  }
+  return { stale: false, reason: '' };
+}
+
+/**
+ * Evaluates action safety across the 3 Permission Modes:
+ * 1. 'ask' (Ask Every Time)
+ * 2. 'always_allow_trusted' (Always Allow – Trusted Websites)
+ * 3. 'restricted' (Restricted / Read-Only Mode)
+ *
+ * Mandatory protections (payments, passwords, deletions, sending messages/WhatsApp,
+ * and Canvas assignment/quiz submissions) are NEVER bypassed.
+ */
+export function evaluateActionPolicy(
+  action,
+  targetElement,
+  aiDecision = {},
+  settings = {},
+  observation = undefined,
+  taskContext = {}
+) {
+  if (settings?.emergencyStop) {
+    return {
+      blocked: true,
+      requiresApproval: false,
+      reason: 'Emergency Stop is active. All agent actions are halted.',
+      riskLevel: 'critical',
+      mandatory: true,
+      policyRule: 'emergency_stop',
+    };
+  }
+  if (!action || !action.type) {
+    return { blocked: false, requiresApproval: false, reason: '', riskLevel: 'low', mandatory: false, policyRule: 'noop' };
+  }
+
+  const mode = settings.permissionMode || (settings.freeMode ? PERMISSION_MODE.ALWAYS_ALLOW_TRUSTED : PERMISSION_MODE.ASK);
+  const currentUrl = observation?.url || '';
+  const currentHost = extractHostname(currentUrl);
+  const isCurrentTrusted = isDomainAllowed(currentUrl, settings.allowedDomains);
+
+  // 1. Restricted / Read-Only Mode (or read_only Dot) — hard-blocks ALL mutating actions
+  if (
+    (mode === PERMISSION_MODE.RESTRICTED || taskContext.dotPermissions === 'read_only') &&
+    !READ_ONLY_TYPES.has(action.type) &&
+    action.type !== ACTION_TYPE.NAVIGATE &&
+    action.type !== ACTION_TYPE.OPEN_TAB
+  ) {
+    return {
+      blocked: true,
+      requiresApproval: false,
+      reason: `Blocked by ${mode === PERMISSION_MODE.RESTRICTED ? 'Restricted Read-Only Mode' : 'Read-only Dot permission'}: "${action.type}" is not permitted.`,
+      riskLevel: 'critical',
+      mandatory: true,
+      policyRule: mode === PERMISSION_MODE.RESTRICTED ? 'restricted_mode_hard_block' : 'dot_permission_hard_block',
+    };
+  }
+
+  if (action.type === ACTION_TYPE.ATTACH_CLIP) {
+    if (new URL(currentUrl || 'about:blank').origin !== 'https://studio.youtube.com') {
+      return { blocked: true, policyRule: 'studio_only', reason: 'Clip upload requires YouTube Studio.' };
+    }
+    return { requiresApproval: true, mandatory: true, riskLevel: 'high', policyRule: 'upload_clip',
+      reason: 'Upload the rendered clip to the signed-in YouTube Studio channel.' };
+  }
+
+  if ((mode === PERMISSION_MODE.RESTRICTED || taskContext.dotPermissions === 'read_only') &&
+      action.type === ACTION_TYPE.WATCH_PAGE && action.question) {
+    return { blocked: true, reason: 'Read-only jobs cannot start an autonomous follow-up.', policyRule: 'read_only_watch' };
+  }
+
+  // 2. Always honor AI's explicit requiresApproval flag
+  if (aiDecision.requiresApproval) {
+    return {
+      blocked: false,
+      requiresApproval: true,
+      reason: aiDecision.approvalReason || 'Action flagged as sensitive by Operator planner.',
+      riskLevel: 'high',
+      mandatory: true,
+      policyRule: 'ai_flagged_approval',
+    };
+  }
+
+  // 3. Navigation checks
+  if (action.type === ACTION_TYPE.NAVIGATE || action.type === ACTION_TYPE.OPEN_TAB) {
+    const targetUrl = String(action.url || '');
+    if (targetUrl && !/^https?:\/\//i.test(targetUrl) && targetUrl !== 'about:blank') {
+      return {
+        blocked: true,
+        requiresApproval: false,
+        reason: `Blocked non-HTTP(S) navigation scheme: ${targetUrl.slice(0, 60)}`,
+        riskLevel: 'critical',
+        mandatory: true,
+        policyRule: 'invalid_url_scheme',
+      };
+    }
+    if (isDomainBlocked(targetUrl, settings.blockedDomains)) {
+      return {
+        blocked: true,
+        requiresApproval: false,
+        reason: `Target domain is in your blocked domains list: ${extractHostname(targetUrl)}`,
+        riskLevel: 'critical',
+        mandatory: true,
+        policyRule: 'blocked_domain',
+      };
+    }
+    if (SIDE_EFFECT_URL_PATTERN.test(targetUrl)) {
+      return {
+        blocked: false,
+        requiresApproval: true,
+        reason: `Navigating to a URL with potential side effects: ${targetUrl.slice(0, 100)}`,
+        riskLevel: 'high',
+        mandatory: true,
+        policyRule: 'side_effect_url',
+      };
+    }
+    const targetHost = extractHostname(targetUrl);
+    const originHost = (taskContext.originDomain || '').toLowerCase();
+    const goalText = (taskContext.goal || '').toLowerCase();
+    const targetTrusted = isDomainAllowed(targetUrl, settings.allowedDomains);
+
+    if (
+      !(mode === PERMISSION_MODE.ALWAYS_ALLOW_TRUSTED && targetTrusted) &&
+      !settings.freeMode &&
+      !targetTrusted &&
+      settings.requireApprovalCrossDomain !== false &&
+      targetHost &&
+      originHost &&
+      targetHost !== originHost &&
+      !targetHost.endsWith(`.${originHost}`) &&
+      !originHost.endsWith(`.${targetHost}`) &&
+      !goalText.includes(targetHost)
+    ) {
+      return {
+        blocked: false,
+        requiresApproval: true,
+        reason: `Cross-domain navigation from ${originHost} to ${targetHost}.`,
+        riskLevel: 'medium',
+        mandatory: false,
+        policyRule: 'cross_domain_navigation',
+      };
+    }
+    return { blocked: false, requiresApproval: false, reason: '', riskLevel: 'low', mandatory: false, policyRule: 'navigation_allowed' };
+  }
+
+  if (action.type === ACTION_TYPE.CLOSE_TAB) {
+    const managed = Array.isArray(taskContext.managedTabIds) ? taskContext.managedTabIds : [];
+    const targetTabTrusted = taskContext.targetTabUrl ? isDomainAllowed(taskContext.targetTabUrl, settings.allowedDomains) : isCurrentTrusted;
+    if (action.tabId && !managed.includes(action.tabId) && !(mode === PERMISSION_MODE.ALWAYS_ALLOW_TRUSTED && targetTabTrusted)) {
+      return {
+        blocked: false,
+        requiresApproval: true,
+        reason: `Closing user tab #${action.tabId} on an untrusted or unmanaged domain requires confirmation.`,
+        riskLevel: 'medium',
+        mandatory: true,
+        policyRule: 'unmanaged_tab_close',
+      };
+    }
+    return { blocked: false, requiresApproval: false, reason: '', riskLevel: 'low', mandatory: false, policyRule: 'tab_close_allowed' };
+  }
+
+  if (action.type === ACTION_TYPE.WATCH_PAGE && action.question) {
+    const highStakesWatch = /\b(transfer|wire|send\s*money|pay|payment|bank\s*account|contract|legal\s*agreement|delete\s*account|erase\s*data)\b/i;
+    if (highStakesWatch.test(String(action.question))) {
+      return {
+        blocked: false,
+        requiresApproval: true,
+        reason: `Watch follow-up involves high-stakes terms: "${String(action.question).slice(0, 120)}"`,
+        riskLevel: 'critical',
+        mandatory: true,
+        policyRule: 'autonomous_watch_high_stakes',
+      };
+    }
+    const autoWatchAllowed =
+      (mode === PERMISSION_MODE.ALWAYS_ALLOW_TRUSTED && isCurrentTrusted) ||
+      (currentHost === 'web.whatsapp.com' && settings.whatsappAutoApprove === true) ||
+      Boolean(settings.freeMode);
+    if (!autoWatchAllowed) {
+      return {
+        blocked: false,
+        requiresApproval: true,
+        reason: `Start a live watch that will automatically run: "${String(action.question).slice(0, 120)}"`,
+        riskLevel: 'medium',
+        mandatory: false,
+        policyRule: 'autonomous_watch_trigger',
+      };
+    }
+    return {
+      blocked: false,
+      requiresApproval: false,
+      reason: '',
+      riskLevel: 'low',
+      mandatory: false,
+      policyRule: 'watch_auto_approved',
+    };
+  }
+
+  if (READ_ONLY_TYPES.has(action.type)) {
+    return { blocked: false, requiresApproval: false, reason: '', riskLevel: 'low', mandatory: false, policyRule: 'read_only' };
+  }
+
+  const effectiveElement =
+    targetElement ||
+    (action.type === ACTION_TYPE.PRESS_KEY && observation?.elements?.find((e) => e.isFocused));
+
+  const elementText = [
+    effectiveElement?.text || '',
+    effectiveElement?.label || '',
+    effectiveElement?.name || '',
+    effectiveElement?.placeholder || '',
+    effectiveElement?.href || '',
+    effectiveElement?.formAction || '',
+    effectiveElement?.surroundingText || '',
+  ]
+    .join(' ')
+    .trim();
+
+  // Sensitive input fields — ALWAYS mandatory
+  if (action.type === ACTION_TYPE.TYPE && effectiveElement) {
+    if (
+      SENSITIVE_INPUT_TYPES.has((effectiveElement.type || '').toLowerCase()) ||
+      SENSITIVE_FIELD_PATTERNS.some((re) => re.test(elementText))
+    ) {
+      return {
+        blocked: false,
+        requiresApproval: true,
+        reason: `Entering text into a sensitive field (${effectiveElement.label || effectiveElement.name || effectiveElement.type || 'protected input'}).`,
+        riskLevel: 'critical',
+        mandatory: true,
+        policyRule: 'sensitive_input_field',
+      };
+    }
+  }
+
+  // WhatsApp Web High-Autonomy Mode: routine replies are pre-approved when whatsappAutoApprove is enabled,
+  // EXCEPT messages involving money transfers, financial commitments, legal agreements, or permanent deletion.
+  if (currentHost === 'web.whatsapp.com') {
+    const isSendAction =
+      (action.type === ACTION_TYPE.CLICK && /\b(send)\b/i.test(elementText)) ||
+      (action.type === ACTION_TYPE.PRESS_KEY && String(action.key || '').toLowerCase() === 'enter') ||
+      (action.type === ACTION_TYPE.TYPE && action.pressEnter);
+    if (isSendAction) {
+      const msgContent = `${action.text || ''} ${observation?.whatsapp?.draftText || ''}`;
+      const highStakesWa = /\b(transfer|wire|send\s*money|pay|payment|bank\s*account|contract|legal\s*agreement|delete\s*account|erase\s*data)\b/i;
+      if (highStakesWa.test(msgContent)) {
+        return {
+          blocked: false,
+          requiresApproval: true,
+          reason: 'WhatsApp message involves financial, legal, or deletion terms — confirmation required.',
+          riskLevel: 'critical',
+          mandatory: true,
+          policyRule: 'whatsapp_high_stakes_mandatory',
+        };
+      }
+      if (taskContext.autoReplyConsent || settings.whatsappAutoApprove === true) {
+        return {
+          blocked: false,
+          requiresApproval: false,
+          reason: 'Pre-approved routine WhatsApp reply.',
+          riskLevel: 'low',
+          mandatory: false,
+          policyRule: 'whatsapp_auto_approved',
+        };
+      }
+      return {
+        blocked: false,
+        requiresApproval: true,
+        reason: 'Sending a WhatsApp message as you requires explicit confirmation.',
+        riskLevel: 'high',
+        mandatory: true,
+        policyRule: 'whatsapp_send_mandatory',
+      };
+    }
+  }
+
+  // Check critical, high, academic, and messaging actions
+  if (
+    action.type === ACTION_TYPE.CLICK ||
+    action.type === ACTION_TYPE.RIGHT_CLICK ||
+    action.type === ACTION_TYPE.PRESS_KEY ||
+    action.pressEnter
+  ) {
+    const combinedContext = `${elementText} ${currentUrl}`;
+
+    for (const pattern of CRITICAL_PATTERNS) {
+      if (pattern.test(combinedContext)) {
+        return {
+          blocked: false,
+          requiresApproval: true,
+          reason: `Critical account/security action detected on "${effectiveElement?.text || effectiveElement?.label || 'element'}".`,
+          riskLevel: 'critical',
+          mandatory: true,
+          policyRule: 'critical_action_keyword',
+        };
+      }
+    }
+
+    for (const pattern of MANDATORY_ACADEMIC_PATTERNS) {
+      if (pattern.test(elementText)) {
+        return {
+          blocked: false,
+          requiresApproval: true,
+          reason: `Academic submission/quiz action ("${effectiveElement?.text || effectiveElement?.label || 'element'}") requires explicit confirmation.`,
+          riskLevel: 'critical',
+          mandatory: true,
+          policyRule: 'academic_submission_mandatory',
+        };
+      }
+    }
+
+    for (const pattern of HIGH_RISK_KEYWORDS) {
+      if (pattern.test(combinedContext)) {
+        return {
+          blocked: false,
+          requiresApproval: true,
+          reason: `High-impact action detected on "${effectiveElement?.text || effectiveElement?.label || 'element'}".`,
+          riskLevel: 'high',
+          mandatory: true,
+          policyRule: 'high_risk_keyword',
+        };
+      }
+    }
+
+    for (const pattern of MANDATORY_MESSAGING_PATTERNS) {
+      if (pattern.test(elementText)) {
+        return {
+          blocked: false,
+          requiresApproval: true,
+          reason: `Sending message/email ("${effectiveElement?.text || effectiveElement?.label || 'element'}") requires explicit confirmation.`,
+          riskLevel: 'high',
+          mandatory: true,
+          policyRule: 'messaging_send_mandatory',
+        };
+      }
+    }
+
+    if (effectiveElement?.href && SIDE_EFFECT_URL_PATTERN.test(effectiveElement.href)) {
+      return {
+        blocked: false,
+        requiresApproval: true,
+        reason: `Link triggers a side-effect URL (${effectiveElement.href.slice(0, 80)}).`,
+        riskLevel: 'high',
+        mandatory: true,
+        policyRule: 'side_effect_href',
+      };
+    }
+
+    // In Always Allow – Trusted Websites mode, skip ordinary form/submit prompts on trusted sites
+    if (mode === PERMISSION_MODE.ALWAYS_ALLOW_TRUSTED && isCurrentTrusted) {
+      return { blocked: false, requiresApproval: false, reason: '', riskLevel: 'low', mandatory: false, policyRule: 'trusted_site_allowed' };
+    }
+
+    if (!settings.freeMode && !(taskContext.autoReplyConsent && isReplySend(action, elementText)) && settings.requireApprovalForForms !== false) {
+      for (const pattern of MEDIUM_RISK_KEYWORDS) {
+        if (pattern.test(elementText)) {
+          return {
+            blocked: false,
+            requiresApproval: true,
+            reason: `Form submission or state-changing action on "${effectiveElement?.text || effectiveElement?.label || 'element'}".`,
+            riskLevel: 'medium',
+            mandatory: false,
+            policyRule: 'medium_risk_keyword',
+          };
+        }
+      }
+      if ((effectiveElement?.type || '').toLowerCase() === 'submit') {
+        return {
+          blocked: false,
+          requiresApproval: true,
+          reason: `Submitting form via "${effectiveElement?.text || effectiveElement?.label || 'Submit button'}".`,
+          riskLevel: 'medium',
+          mandatory: false,
+          policyRule: 'form_submit_control',
+        };
+      }
+    }
+  }
+
+  return { blocked: false, requiresApproval: false, reason: '', riskLevel: 'low', mandatory: false, policyRule: 'allowed' };
+}

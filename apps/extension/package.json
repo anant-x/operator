@@ -1,0 +1,11 @@
+{
+  "name": "operator-extension",
+  "version": "7.1.0",
+  "description": "Operator personal browser assistant",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "test": "npm --prefix ../.. test",
+    "check": "node scripts/check-syntax.js"
+  }
+}

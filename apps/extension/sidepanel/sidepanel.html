@@ -1,0 +1,505 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Operator — Personal AI OS</title>
+    <link rel="stylesheet" href="sidepanel.css" />
+  </head>
+  <body>
+    <div class="app">
+      <!-- Apple-style Frosted Glass Header -->
+      <header class="header">
+        <div class="brand">
+          <div class="logo-orb" aria-hidden="true"></div>
+          <div>
+            <div class="brand-title">Operator</div>
+            <div class="brand-sub" id="backend-status">Checking AI connection…</div>
+          </div>
+        </div>
+        <div class="header-actions">
+          <button class="icon-btn" id="btn-open-history" title="Previous Chats" aria-label="Previous Chats">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          </button>
+          <button class="icon-btn" id="btn-theme" title="Toggle Appearance" aria-label="Toggle Appearance">◐</button>
+          <button class="icon-btn" id="btn-open-settings" title="Settings" aria-label="Settings">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Agent switcher: one chip per concurrent agent -->
+      <div class="agent-strip hidden" id="agent-strip" aria-label="Running agents"></div>
+
+      <!-- Dynamic Live Activity Pill (visible when active or paused) -->
+      <div class="live-pill-wrap hidden" id="live-pill-wrap">
+        <div class="live-pill">
+          <span class="live-pill-dot" id="live-pill-dot"></span>
+          <div class="live-pill-info">
+            <div class="live-pill-title" id="phase-text">Observing…</div>
+            <div class="live-pill-sub">
+              <span id="task-active-url">—</span> · <span id="task-step-count">0 steps</span> · <span id="task-elapsed">0s</span>
+            </div>
+          </div>
+          <div class="live-pill-actions">
+            <button class="pill-btn hidden" id="btn-pause" title="Pause">❚❚</button>
+            <button class="pill-btn pill-btn-accent hidden" id="btn-resume" title="Resume">▶</button>
+            <button class="pill-btn pill-btn-danger hidden" id="btn-stop" title="Stop">■</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Apple Segmented Control -->
+      <div class="segmented-wrap">
+        <nav class="segmented-control" role="tablist" style="grid-template-columns: repeat(5, 1fr);">
+          <button class="seg-tab active" data-tab="agent" role="tab">Chat</button>
+          <button class="seg-tab" data-tab="command" role="tab">Command <span class="seg-badge" id="parallel-active-badge">0</span></button>
+          <button class="seg-tab" data-tab="university" role="tab">PolyU</button>
+          <button class="seg-tab" data-tab="dots" role="tab">Dots <span class="seg-badge" id="dots-count-badge">3</span></button>
+          <button class="seg-tab" data-tab="you" role="tab">Memory</button>
+        </nav>
+      </div>
+
+      <!-- TAB 1: CHAT & WORKSPACE -->
+      <main class="tab-panel active" id="panel-agent">
+        <section class="apple-card task-card hidden" id="task-card">
+          <div class="task-card-header">
+            <div class="task-goal" id="task-goal-text"></div>
+            <div class="task-controls">
+              <span class="status-pill status-idle" id="task-status-pill">Idle</span>
+              <button class="btn btn-xs btn-secondary hidden" id="btn-export-json" title="Export JSON">Export</button>
+            </div>
+          </div>
+          <ul class="plan-list" id="plan-list"></ul>
+          <div class="evidence-box hidden" id="evidence-box">
+            <div class="evidence-title">Verified Evidence</div>
+            <ul class="evidence-list" id="evidence-list"></ul>
+          </div>
+        </section>
+
+        <section class="apple-card error-card hidden" id="error-card">
+          <div class="error-title">Task Interrupted</div>
+          <p class="error-msg" id="error-msg"></p>
+          <button class="btn btn-sm btn-primary" id="btn-retry">Retry Task</button>
+        </section>
+
+        <section id="chess-match" class="apple-card hidden"><h3>Operator vs. local bot</h3><div id="chess-board" aria-label="Chess position"></div><p id="chess-state"></p></section>
+        <section class="chat-feed" id="chat-feed">
+          <div class="empty-state" id="empty-state">
+            <div class="empty-orb"></div>
+            <h2>How can Operator help?</h2>
+            <p>Ask for research, comparisons, form-filling, or scheduled monitoring.</p>
+            <div class="quick-prompts">
+              <button class="chip" data-prompt="Find three laptops under HK$8,000 on this site or search for them and compare their specs and prices.">Compare 3 laptops under HK$8,000</button>
+              <button class="chip" data-prompt="Inspect this page, find any appointment booking or contact form, and tell me what slots or fields are available.">Check appointment slots</button>
+              <button class="chip" data-prompt="Fill out the form on the current page using my saved profile, and ask for my approval before submitting.">Fill form with my profile</button>
+              <button class="chip" data-prompt="Read the current WhatsApp Web chat and draft a polite, natural reply in my tone. Ask for my confirmation before sending.">Draft WhatsApp Web reply</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="activity-section">
+          <button class="activity-toggle" id="activity-toggle">
+            <span>Activity &amp; Reasoning</span>
+            <span class="activity-count" id="activity-count">0</span>
+          </button>
+          <div class="activity-feed" id="activity-feed"></div>
+        </section>
+
+        <div class="continue-banner hidden" id="continue-banner">
+          <span id="continue-text">Continuing previous chat</span>
+          <button type="button" class="btn btn-xs btn-secondary" id="btn-continue-cancel">✕</button>
+        </div>
+
+        <div class="queue-bar hidden" id="queue-bar">
+          <span id="queue-text">0 queued</span>
+          <button type="button" class="btn btn-xs btn-secondary" id="btn-clear-queue">Clear</button>
+        </div>
+
+        <div class="composer-dock">
+          <div class="composer-meta-row">
+            <select id="prompt-select" class="compact-select" title="Saved prompts">
+              <option value="">Prompts…</option>
+            </select>
+            <button type="button" class="icon-mini" id="btn-save-prompt" title="Save prompt">＋</button>
+            <button type="button" class="icon-mini" id="btn-delete-prompt" title="Delete prompt">🗑</button>
+            <select id="monitor-select" class="compact-select" title="Schedule">
+              <option value="auto">Auto</option>
+              <option value="once">Once</option>
+              <option value="1">1m</option>
+              <option value="5">5m</option>
+              <option value="15">15m</option>
+              <option value="30">30m</option>
+            </select>
+            <select id="permission-mode-select" class="compact-select" title="Permission Mode">
+              <option value="ask">Ask Every Time</option>
+              <option value="always_allow_trusted">Always Allow (Trusted)</option>
+              <option value="restricted">Restricted (Read-Only)</option>
+            </select>
+          </div>
+          <div class="composer-meta-row">
+            <label class="btn btn-xs btn-secondary">Attach video<input id="clip-source" type="file" accept="video/*" hidden></label>
+            <button type="button" class="btn btn-xs btn-secondary" id="share-screen">Share screen</button>
+            <button type="button" class="btn btn-xs btn-secondary hidden" id="save-clip">Save clip</button>
+            <span class="hint" id="media-state" role="status"></span>
+          </div>
+          <form class="composer" id="composer-form">
+            <textarea id="prompt-input" rows="2" placeholder="Ask Operator… (Esc to stop)"></textarea>
+            <div class="composer-btns">
+              <button type="button" class="btn-circle" id="btn-mic" title="Voice input">🎤</button>
+              <button type="button" class="btn btn-xs btn-secondary" id="btn-queue" title="Add to queue">Queue</button>
+              <button type="button" class="btn btn-xs btn-secondary hidden" id="btn-answer">Answer task</button>
+              <button type="submit" class="btn btn-primary btn-pill" id="btn-send">Run</button>
+            </div>
+          </form>
+        </div>
+      </main>
+
+      <!-- TAB 2: MULTI-TASK COMMAND CENTER -->
+      <main class="tab-panel" id="panel-command">
+        <section class="apple-card hidden" id="follow-up-card"><h3>Suggested follow-ups</h3><div id="follow-ups"></div></section>
+        <div class="apple-card settings-form">
+          <div class="section-header">
+            <div>
+              <h3 class="apple-h3">Operator Command Center</h3>
+              <p class="hint" id="parallel-summary">Parallel mode · 0 active · 0 failed · 6 slots</p>
+            </div>
+            <button type="button" class="btn btn-xs btn-danger-outline" id="btn-stop-all-parallel">Stop All</button>
+          </div>
+          <form id="parallel-form" style="display:flex;flex-direction:column;gap:6px;">
+            <textarea id="parallel-input" rows="2" placeholder="Give multiple tasks at once (e.g. Read my WhatsApp messages, play chess, research my holiday, read my emails, analyze my PolyU assignments and prepare my work report)"></textarea>
+            <div class="form-footer">
+              <button type="submit" class="btn btn-sm btn-primary btn-pill">Run Parallel</button>
+              <button type="button" class="btn btn-xs btn-secondary" id="btn-preset-6">6-Agent Preset</button>
+            </div>
+          </form>
+        </div>
+        <form id="project-form" class="apple-card" style="display:flex;flex-direction:column;gap:8px;">
+          <strong>Team project</strong>
+          <span class="hint" style="margin:0;">Researcher → Analyst → Writer → Reviewer: four agents hand work to each other and produce one verified report.</span>
+          <input type="text" id="project-topic" placeholder="Topic, e.g. Best budget laptops for students 2026" />
+          <button type="submit" class="btn btn-primary btn-xs">Start team project</button>
+        </form>
+        <div id="projects-list" class="agent-board"></div>
+        <div id="attention-banner" class="attention-banner hidden"></div>
+        <div id="parallel-tasks-list" class="agent-board"></div>
+        <div id="parallel-queue" class="apple-card hidden"></div>
+        <div class="form-footer"><button type="button" class="btn btn-xs btn-secondary hidden" id="btn-dismiss-finished">Clear finished</button></div>
+      </main>
+
+      <!-- TAB 2: POLYU UNIVERSITY MODE -->
+      <main class="tab-panel" id="panel-university">
+        <div class="apple-card settings-form">
+          <div class="section-header">
+            <div>
+              <h3 class="apple-h3">PolyU Canvas LMS</h3>
+              <p class="hint" id="canvas-sync-status">Not synced yet · Uses your active browser session</p>
+            </div>
+            <button type="button" class="btn btn-sm btn-primary btn-pill" id="btn-sync-canvas">Sync Canvas</button>
+          </div>
+          <div id="canvas-courses-list" class="history-list"></div>
+        </div>
+
+        <div class="apple-card settings-form">
+          <h3 class="apple-h3">Assignments &amp; Deadlines</h3>
+          <div id="canvas-assignments-list" class="history-list"></div>
+        </div>
+
+        <div class="apple-card settings-form">
+          <h3 class="apple-h3">Document &amp; Code Intelligence</h3>
+          <p class="hint">Analyze PDF, DOCX, PPTX, XLSX, TXT, CSV, or source code files.</p>
+          <div class="form-footer">
+            <input type="file" id="doc-upload-input" accept=".pdf,.docx,.pptx,.xlsx,.txt,.csv,.js,.ts,.py,.java,.c,.cpp,.md,.json,.html,.css" class="hidden" />
+            <button type="button" class="btn btn-sm btn-secondary" id="btn-upload-doc">Choose File…</button>
+            <span class="save-msg" id="doc-parse-status"></span>
+          </div>
+          <div id="doc-preview-box" class="list-item hidden">
+            <div class="list-item-top">
+              <strong id="doc-preview-title"></strong>
+              <button type="button" class="btn btn-xs btn-primary" id="btn-ask-about-doc">Ask AI</button>
+            </div>
+            <div class="hint" id="doc-preview-meta" style="margin:0;"></div>
+            <pre id="doc-preview-text" style="max-height:110px;overflow:auto;font-size:11px;margin:4px 0 0;white-space:pre-wrap;"></pre>
+          </div>
+        </div>
+      </main>
+
+      <!-- TAB 2: DOTS ENGINE & LIVE WATCHES -->
+      <main class="tab-panel" id="panel-dots">
+        <div class="section-header">
+          <div>
+            <h3 class="apple-h3">Your Dots</h3>
+            <p class="hint">Persistent personal agents with isolated permissions and schedules.</p>
+          </div>
+          <button type="button" class="btn btn-sm btn-primary btn-pill" id="btn-toggle-new-dot">＋ New Dot</button>
+        </div>
+
+        <form class="apple-card settings-form hidden" id="dot-form">
+          <h4 class="apple-h4">Create Persistent Dot</h4>
+          <label>Name <input type="text" name="name" placeholder="e.g. Career Dot" required /></label>
+          <label>Instructions <textarea name="instructions" rows="2" placeholder="What should this Dot research, monitor, or prepare?" required></textarea></label>
+          <div class="field-grid">
+            <label>Schedule
+              <select name="schedule">
+                <option value="manual">Manual</option>
+                <option value="hourly">Hourly</option>
+                <option value="daily" selected>Daily</option>
+                <option value="weekly">Weekly</option>
+                <option value="monthly">Monthly</option>
+              </select>
+            </label>
+            <label>Permissions
+              <select name="permissions">
+                <option value="read_only" selected>Read-only (Safe)</option>
+                <option value="standard">Standard (With Policy)</option>
+              </select>
+            </label>
+          </div>
+          <div class="form-footer">
+            <button type="submit" class="btn btn-sm btn-primary">Create Dot</button>
+            <button type="button" class="btn btn-sm btn-secondary" id="btn-cancel-dot">Cancel</button>
+          </div>
+        </form>
+
+        <div class="dots-list" id="dots-list"></div>
+
+        <div class="section-header" style="margin-top: 16px;">
+          <h3 class="apple-h3">Live Page Watches</h3>
+        </div>
+        <form class="apple-card settings-form" id="watch-form">
+          <p class="hint">Zero-AI-cost DOM monitor that alerts you on changes or matching text.</p>
+          <label>Name <input type="text" name="label" placeholder="e.g. Ticket availability" /></label>
+          <div class="field-grid">
+            <label>Trigger
+              <select name="mode" id="watch-mode">
+                <option value="text">Text / /regex/</option>
+                <option value="change">Any change</option>
+              </select>
+            </label>
+            <label>Interval
+              <select name="intervalSec">
+                <option value="5" selected>Every 5s (Default)</option>
+                <option value="10">Every 10s</option>
+                <option value="15">Every 15s</option>
+                <option value="30">Every 30s</option>
+              </select>
+            </label>
+          </div>
+          <label id="watch-pattern-row">Pattern <input type="text" name="pattern" placeholder="In stock" /></label>
+          <label>CSS Selector (optional) <input type="text" name="selector" placeholder="#price" /></label>
+          <label class="checkbox-row"><input type="checkbox" name="autoReload" /><span>Auto-reload tab (min 30s)</span></label>
+          <label class="checkbox-row"><input type="checkbox" name="stopAfterTrigger" checked /><span>Stop after first alert</span></label>
+          <label>Auto-run goal on trigger (optional) <input type="text" name="onTriggerGoal" placeholder="e.g. Summarize the new listing" /></label>
+          <div class="form-footer">
+            <button type="submit" class="btn btn-sm btn-primary">Watch Current Tab</button>
+            <span class="save-msg" id="watch-save-msg"></span>
+          </div>
+        </form>
+        <div class="history-list" id="watch-list"></div>
+      </main>
+
+      <!-- TAB 3: MEMORY, PROFILE & AUDIT -->
+      <main class="tab-panel" id="panel-you">
+        <div class="apple-card settings-form">
+          <div class="section-header">
+            <h3 class="apple-h3">Long-Term Memory</h3>
+            <button type="button" class="btn btn-xs btn-danger-outline" id="btn-clear-memory">Clear</button>
+          </div>
+          <p class="hint">Structured across 5 categories. Task-relevant items are retrieved automatically.</p>
+          <div class="memory-filter-pills" id="memory-filter-pills">
+            <button type="button" class="filter-pill active" data-mtype="all">All</button>
+            <button type="button" class="filter-pill" data-mtype="personal">Personal</button>
+            <button type="button" class="filter-pill" data-mtype="preferences">Preferences</button>
+            <button type="button" class="filter-pill" data-mtype="project">Project</button>
+            <button type="button" class="filter-pill" data-mtype="procedural">Procedural</button>
+            <button type="button" class="filter-pill" data-mtype="episodic">Episodic</button>
+          </div>
+          <div class="memory-add">
+            <select id="memory-type-select" class="compact-select">
+              <option value="personal">Personal</option>
+              <option value="preferences">Preferences</option>
+              <option value="project">Project</option>
+              <option value="procedural">Procedural</option>
+              <option value="episodic">Episodic</option>
+            </select>
+            <input type="text" id="memory-input" placeholder="Remember a fact, preference, or workflow…" />
+            <button type="button" class="btn btn-sm btn-primary" id="btn-add-memory">Add</button>
+          </div>
+          <div id="memory-list" class="history-list"></div>
+        </div>
+
+        <form class="apple-card settings-form" id="profile-form">
+          <h3 class="apple-h3">Personal Profile</h3>
+          <p class="hint">Stored locally. Sensitive fields (email, phone, address) are only shared when a task fills forms or bookings.</p>
+          <div class="field-grid">
+            <label>Full name <input type="text" name="fullName" placeholder="Jane Doe" /></label>
+            <label>Preferred name <input type="text" name="preferredName" placeholder="Jane" /></label>
+            <label>Email <input type="email" name="email" placeholder="jane@example.com" /></label>
+            <label>Phone <input type="text" name="phone" placeholder="+1 555 0100" /></label>
+            <label>City <input type="text" name="city" placeholder="New York" /></label>
+            <label>Country <input type="text" name="country" placeholder="United States" /></label>
+            <label>Languages <input type="text" name="languages" placeholder="English" /></label>
+            <label>Time zone <input type="text" name="timezone" placeholder="America/New_York" /></label>
+            <label>Company <input type="text" name="company" placeholder="Acme Corp" /></label>
+            <label>Role <input type="text" name="role" placeholder="Engineer" /></label>
+            <label>LinkedIn <input type="text" name="linkedin" placeholder="https://linkedin.com/in/…" /></label>
+            <label>Website <input type="text" name="website" placeholder="https://…" /></label>
+          </div>
+          <label>Street address <input type="text" name="address" placeholder="123 Main St" /></label>
+          <label>Notes &amp; Preferences <textarea name="notes" rows="2" placeholder="Dietary needs, writing style, budget habits…"></textarea></label>
+          <div id="custom-fields"></div>
+          <div class="form-footer">
+            <button type="button" class="btn btn-xs btn-secondary" id="btn-add-field">＋ Custom field</button>
+            <button type="submit" class="btn btn-sm btn-primary">Save Profile</button>
+            <span class="save-msg" id="profile-save-msg"></span>
+          </div>
+        </form>
+
+        <div class="apple-card settings-form">
+          <div class="section-header">
+            <h3 class="apple-h3">Safety Audit Trail</h3>
+            <button type="button" class="btn btn-xs btn-secondary" id="btn-clear-audit">Clear</button>
+          </div>
+          <div id="audit-list" class="history-list"></div>
+        </div>
+
+        <div class="apple-card settings-form">
+          <h3 class="apple-h3">Backup</h3>
+          <p class="hint">Export profile, memories, Dots, and chats (API keys are never exported).</p>
+          <div class="form-footer">
+            <button type="button" class="btn btn-sm btn-secondary" id="btn-export-all">Export JSON</button>
+            <button type="button" class="btn btn-sm btn-secondary" id="btn-import-all">Import JSON</button>
+            <input type="file" id="import-file" accept="application/json" class="hidden" />
+            <span class="save-msg" id="backup-msg"></span>
+          </div>
+        </div>
+      </main>
+    </div>
+
+    <!-- SLIDE-OVER SHEET: PREVIOUS CHATS -->
+    <div class="sheet-backdrop hidden" id="history-sheet">
+      <div class="sheet-panel">
+        <div class="sheet-header">
+          <h3 class="apple-h3">Previous Chats</h3>
+          <div class="sheet-header-actions">
+            <button class="btn btn-xs btn-secondary" id="btn-clear-history">Clear all</button>
+            <button class="icon-btn" id="btn-close-history">✕</button>
+          </div>
+        </div>
+        <input type="search" id="chat-search" class="search-input" placeholder="Search chats…" />
+        <div class="history-list" id="history-list"></div>
+      </div>
+    </div>
+
+    <!-- SLIDE-OVER SHEET: SETTINGS -->
+    <div class="sheet-backdrop hidden" id="settings-sheet">
+      <div class="sheet-panel">
+        <div class="sheet-header">
+          <h3 class="apple-h3">Settings</h3>
+          <button class="icon-btn" id="btn-close-settings">✕</button>
+        </div>
+        <form class="settings-form" id="settings-form">
+          <label>AI Provider
+            <select name="provider" id="provider-select"></select>
+          </label>
+          <div id="backend-fields" class="hidden">
+            <label>Backend URL <input type="url" name="backendUrl" placeholder="http://localhost:8787" /></label>
+            <label>Auth Token <input type="password" name="backendToken" placeholder="Optional" /></label>
+          </div>
+          <div id="direct-api-fields">
+            <label>API Key <input type="password" name="apiKey" placeholder="Stored locally in extension" /></label>
+            <label>Default Model <input type="text" name="apiModel" placeholder="e.g. gemini-2.5-flash" /></label>
+            <label>API Base URL <input type="url" name="apiBaseUrl" placeholder="https://generativelanguage.googleapis.com/v1beta" /></label>
+          </div>
+          <label class="checkbox-row">
+            <input type="checkbox" name="modelRoutingEnabled" />
+            <span>Intelligent Model Routing (fast model for steps, reasoning for planning)</span>
+          </label>
+          <div class="field-grid">
+            <label>Fast Model (optional) <input type="text" name="fastModel" placeholder="auto" /></label>
+            <label>Reasoning Model (optional) <input type="text" name="reasoningModel" placeholder="auto" /></label>
+          </div>
+          <label>Blocked Domains (comma-separated) <input type="text" name="blockedDomains" placeholder="chase.com, paypal.com" /></label>
+          <label>Permission Mode
+            <select name="permissionMode">
+              <option value="ask">Ask Every Time</option>
+              <option value="always_allow_trusted">Always Allow – Trusted Websites</option>
+              <option value="restricted">Restricted / Read-Only Mode</option>
+            </select>
+          </label>
+          <div class="list-item">
+            <div class="list-item-top">
+              <strong>Trusted Websites</strong>
+              <button type="button" class="btn btn-xs btn-primary" id="btn-trust-current-site">+ Trust Current Tab</button>
+            </div>
+            <div id="trusted-domains-chips" style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;"></div>
+          </div>
+          <label>Trusted Domains (comma-separated) <input type="text" name="allowedDomains" placeholder="canvas.polyu.edu.hk, github.com" /></label>
+          <label>Custom Instructions <textarea name="customInstructions" rows="2" placeholder="Always follow these preferences…"></textarea></label>
+          <div class="form-footer" style="justify-content:flex-start"><button type="button" class="btn btn-xs btn-secondary" id="btn-enable-precise">Enable precise mouse control (chess &amp; games)</button><span class="hint" id="precise-status" style="margin:0 0 0 8px"></span></div>
+          <label>Max agents running at once (1–10) <input type="number" name="maxParallelAgents" min="1" max="10" step="1" /></label>
+          <label class="checkbox-row"><input type="checkbox" name="agentTabGroups" /><span>Group each agent's tabs in a coloured tab group</span></label>
+          <label class="checkbox-row"><input type="checkbox" name="memoryEnabled" /><span>Use long-term memory &amp; past chats</span></label>
+          <label>Local Ollama embedding model<input name="embeddingModel" placeholder="Optional, e.g. embeddinggemma"></label>
+          <h3>Paired workspace</h3>
+          <label>Service URL<input type="url" id="cloud-url" placeholder="http://127.0.0.1:8787"></label>
+          <label>Device token<input type="password" id="cloud-token" autocomplete="off"></label>
+          <label class="checkbox-row"><input type="checkbox" id="cloud-jobs">Accept read-only research jobs on this device</label>
+          <div class="field-grid"><button type="button" class="btn btn-secondary" id="cloud-connect">Pair device</button><button type="button" class="btn btn-secondary" id="cloud-disconnect">Unpair</button></div>
+          <p id="cloud-status" class="hint" role="status"></p>
+          <div class="field-grid"><button type="button" class="btn btn-secondary" id="connect-mail">Connect Gmail</button><button type="button" class="btn btn-secondary" id="disconnect-mail">Disconnect Gmail</button></div>
+          <p id="mail-status" role="status" class="hint"></p>
+          <label class="checkbox-row"><input type="checkbox" name="useVision" /><span>Vision mode (capture screenshots)</span></label>
+          <label class="checkbox-row"><input type="checkbox" name="whatsappAutoApprove" /><span>WhatsApp High-Autonomy (auto-send routine replies; still confirms money/legal/deletion)</span></label>
+          <label class="checkbox-row"><input type="checkbox" name="freeMode" /><span>Auto-approve low-risk navigation (mandatory safety always stays on)</span></label>
+          <label class="checkbox-row"><input type="checkbox" name="requireApprovalForForms" /><span>Require approval for form submissions</span></label>
+          <label class="checkbox-row"><input type="checkbox" name="requireApprovalCrossDomain" /><span>Require approval for cross-domain jumps</span></label>
+          <label class="checkbox-row"><input type="checkbox" name="notificationsEnabled" /><span>Desktop notifications</span></label>
+          <div class="form-footer">
+            <button type="submit" class="btn btn-sm btn-primary">Save</button>
+            <button type="button" class="btn btn-sm btn-secondary" id="btn-test-backend">Test Connection</button>
+            <button type="button" class="btn btn-sm btn-secondary" id="btn-test-notify">Test Alert</button>
+            <button type="button" class="btn btn-sm btn-secondary" id="btn-replay-onboarding">Welcome Tour</button>
+          </div>
+          <span class="save-msg" id="settings-save-msg"></span>
+        </form>
+      </div>
+    </div>
+
+    <!-- MODAL SHEET: APPROVAL -->
+    <div class="modal-backdrop hidden" id="approval-card">
+      <div class="modal-sheet">
+        <div class="approval-header">
+          <span class="risk-badge" id="approval-risk">Approval Required</span>
+          <span class="approval-action-type" id="approval-action-type"></span>
+        </div>
+        <p class="approval-reason" id="approval-reason"></p>
+        <div class="approval-target" id="approval-target"></div>
+        <div class="approval-actions">
+          <button class="btn btn-primary btn-pill" id="btn-approve">Approve &amp; Continue</button>
+          <button class="btn btn-danger-outline btn-pill" id="btn-reject">Cancel</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- MODAL SHEET: FIRST-LAUNCH ONBOARDING -->
+    <div class="modal-backdrop hidden" id="onboarding-modal">
+      <div class="modal-sheet onboarding-sheet">
+        <div class="empty-orb" style="margin: 0 auto 10px;"></div>
+        <h3 class="apple-h3" style="text-align:center;">Welcome to Operator 3.0</h3>
+        <p class="hint" style="text-align:center;">Your local-first personal AI operating system for Chrome.</p>
+        <div class="onboarding-steps">
+          <div class="onboard-row"><strong>1. Privacy First</strong><span>Your profile, memories, and Dots stay on-device. Sensitive fields are only shared when filling forms.</span></div>
+          <div class="onboard-row"><strong>2. Mandatory Safety</strong><span>Purchases, passwords, and sensitive submissions always require your explicit confirmation.</span></div>
+          <div class="onboard-row"><strong>3. Connect AI</strong><span>Add an API key in Settings (Gemini, OpenAI, Claude, Grok, DeepSeek, or local Ollama).</span></div>
+        </div>
+        <div class="approval-actions" style="margin-top: 14px;">
+          <button type="button" class="btn btn-primary btn-pill" id="btn-onboard-settings">Set Up API Key</button>
+          <button type="button" class="btn btn-secondary btn-pill" id="btn-onboard-done">Get Started</button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="sidepanel.js"></script>
+  </body>
+</html>

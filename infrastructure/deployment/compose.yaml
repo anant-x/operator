@@ -1,0 +1,14 @@
+services:
+  workspace:
+    build:
+      context: ../..
+      dockerfile: infrastructure/deployment/Dockerfile
+    environment:
+      OPERATOR_ADMIN_KEY: ${OPERATOR_ADMIN_KEY:?Set an admin key for device provisioning}
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - workspace-data:/var/lib/operator
+    restart: unless-stopped
+volumes:
+  workspace-data:

@@ -1,0 +1,6 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Operator workspace</title><link rel="stylesheet" href="/dashboard.css"></head>
+<body><main><h1>Operator workspace</h1>
+<form id="connect"><label>Device token<input id="token" autocomplete="off" type="password" required></label><button>Connect</button></form>
+<section id="workspace" hidden><button type="button" id="disconnect">Disconnect</button>
+<h2>New research task</h2><form id="job"><label>Run on<select id="devices"></select></label><label>Goal<textarea required maxlength="2000" id="goal"></textarea></label><button>Queue read-only task</button></form>
+<h2>Activity</h2><div id="activity"></div></section><p role="status" id="status"></p></main><script type="module" src="/dashboard.js"></script></body></html>
