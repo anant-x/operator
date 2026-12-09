@@ -186,6 +186,10 @@ export class WatchManager {
   }
 
   async onTaskFinished(task) {
+    if (task?.watchId && task.autoReply && ['failed','stopped'].includes(task.status)) {
+      await this.d.store.updateWatch(task.watchId,{unconfirmedReply:{id:task.id,at:Date.now()},lastMessage:'Reply delivery unconfirmed. Check the conversation.'});
+      this.d.notify?.('Operator: check reply delivery',task.replyContext?.contact || 'WhatsApp');
+    }
     if (task?.watchId) await this.handleIncoming({ id: task.watchId }, null);
   }
 

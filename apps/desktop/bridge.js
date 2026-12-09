@@ -36,16 +36,16 @@ export function desktopBridge(panel,url,invoke) {
       }
       const s=session;
       if(!s || Date.now()>s.expires) throw Error('Start a new Mac task');
-      if(request.kind==='capture' && !s.pending && s.remaining-->0){
+      if((request.kind==='capture' && !s.pending || request.kind==='recheck' && s.pending) && s.remaining-->0){
         const data=await invoke({action:'capture'},s.controller.signal);
         if(session!==s) throw Error('Stopped');
         if(s.pid && s.pid!==data.pid) throw Error('Active app changed. Start another task.');
-        s.image=data.image;s.pid=data.pid;s.pending=Date.now();
-        return {image:data.image,app:data.app};
+        s.focus=data.focus;s.image=data.image;s.pid=data.pid;s.pending=request.kind==='recheck'?null:Date.now();
+        return {image:data.image,app:data.app,focus:data.focus,labels:data.labels};
       }
       if(request.kind==='review' && s.pending && Date.now()-s.pending<60000){
         s.pending=null;
-        return await invoke({pid:s.pid,preview:s.image.split(',').pop(),step:checkedStep(request.step)},s.controller.signal);
+        return await invoke({pid:s.pid,focus:s.focus,preview:s.image.split(',').pop(),step:checkedStep(request.step)},s.controller.signal);
       }
       throw Error('Frame expired or step limit reached. Review progress and restart.');
     } finally {busy=false;}

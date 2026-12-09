@@ -1,6 +1,16 @@
-# Operator 8
+# Operator 9
 
 Operator includes a browser extension and an optional macOS desktop controller. It can keep several jobs running, work with the current page, ask for a decision, and retain task state across service-worker restarts. An optional service pairs multiple browsers with a web dashboard.
+
+## New in version 9
+
+- Open **Today** for a local summary of archived browser results, estimated costs, blocked agents, unconfirmed WhatsApp deliveries, pending replies, Canvas deadlines and business follow-ups. Refresh to reload records. The estimate excludes desktop model calls and may exclude other provider charges.
+- **Review latest 10 unread emails** uses the connected Gmail account. It groups by thread and ranks subject lines locally. It does not read message bodies or change read status.
+- **Opportunities** stores client names, stages and follow-up dates locally. Paid and closed records leave the follow-up list. Draft buttons populate Chat for review. They do not submit applications, publish or contact people.
+- Try “Play chess against a hard bot” or choose easy or medium. Krillion filters repeated answers in the current category, including case and whitespace variants. Live party reliability still depends on the lobby, network and model latency.
+- After attaching a clip for upload, the completion check expects English Studio confirmation text, a visible video URL and any explicitly requested visibility. Missing evidence can pause a successful upload. Check the existing Studio record before retrying.
+- **Mac history** retains up to 50 jobs locally, including goals, app names, input types, times, status and short result or error text. Resume in the same or a different app after checking for partially completed actions. Forget removes a record. Screenshots and input payloads are not journaled. Goals and result text may contain private content.
+- Mac capture adds on-device Vision OCR and Accessibility focus metadata. Your chosen provider receives this context with main-display screenshots. A second request to the same vision model checks a fresh screenshot before marking the task verified. This is fallible. Each observation can incur charges.
 
 ## Run a Mac task
 
@@ -9,7 +19,7 @@ Operator includes a browser extension and an optional macOS desktop controller. 
 3. Hide private content across the main display. Type a task in Chat, such as “In TextEdit, type a short project heading in the blank document.” Choose **Run on Mac** and switch to that app within five seconds. The selected model receives full main-display images, including other visible windows. Model fees can apply.
 4. Review each proposed action in the native dialog. **Stop** is the default. **Allow once** runs one action. Use **Stop Mac** in the workspace tab to cancel a pending request. A completed input cannot be recalled. Recheck the app before approving, especially if a window or selection moved.
 
-The Mac loop supports pointer movement, clicks, double clicks, scrolling, dragging, plain text and a limited set of keys. It checks a new image after input. The model's completion report is an assessment, not an independent guarantee. One foreground app per session, up to 30 observations or ten minutes. Switching apps between captures ends the task. Avoid passwords, private records, commands and financial transactions. Secure input detection depends on the app's accessibility support. Browser tasks use the separate **Run** button and can continue while a Mac task runs.
+The Mac loop supports pointer movement, clicks, double clicks, scrolling, dragging, plain text and a limited set of keys. It checks a new image after input. The model's completion report is an assessment, not an independent guarantee. One foreground app per session, up to 30 observations or ten minutes. Switching apps between captures pauses the task for manual resumption in Mac history. Avoid passwords, private records, commands and financial transactions. Secure input detection depends on the app's accessibility support. Browser tasks use the separate **Run** button and can continue while a Mac task runs.
 
 ## Start in Chrome
 

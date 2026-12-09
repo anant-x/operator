@@ -22,7 +22,7 @@ test('Mac task reviews one simulated click and checks a new frame', { timeout:35
     if(input.action==='capture'){frames++;return {pid:123,app:'Fixture',image:'data:image/jpeg;base64,YQ=='};}
     actions.push(input.step);return {ok:true};
   }));
-  await page.route('https://model.invalid/**',route=>route.fulfill({json:{choices:[{message:{content:JSON.stringify(frames===1?{action:'click',x:200,y:300}:{action:'done',evidence:'Fixture selected'})}}]}}));
+  await page.route('https://model.invalid/**',route=>route.fulfill({json:{choices:[{message:{content:JSON.stringify(frames===1?{action:'click',x:200,y:300}:frames===2?{action:'done',evidence:'Planner claim'}:{complete:true,evidence:'Fixture selected'})}}]}}));
   await worker.evaluate(()=>chrome.storage.local.set({operator_settings:{onboardingCompleted:true}}));
   await page.goto(url);
   await page.evaluate(async()=>{
@@ -34,6 +34,23 @@ test('Mac task reviews one simulated click and checks a new frame', { timeout:35
   await page.locator('#mac-start').click();
   try{await page.waitForFunction(()=>document.querySelector('#mac-status').textContent.includes('Fixture selected'),null,{timeout:14000});}
   catch{throw Error(await page.locator('#mac-status').innerText());}
-  assert.equal(frames,2);
+  assert.equal(frames,3);
+  await page.reload();
+  await page.locator('#mac-history').click();
+  assert.match(await page.locator('#mac-jobs').innerText(),/Verified.*Fixture selected/);
+  await page.getByText('Forget',{exact:true}).click();
+  await page.getByText('No Mac tasks yet.').waitFor();
+  await page.locator('#mac-close').click();
+  await page.locator('#desk-open').click();
+  await page.locator('#lead-name').fill('Design project');
+  await page.locator('#lead-due').fill('2025-01-01');
+  await page.locator('#desk-add button').click();
+  await page.locator('#attention').getByText('Design project').waitFor();
+  await page.locator('#leads select').selectOption('Paid');
+  await page.locator('#attention').getByText('Design project').waitFor({state:'detached'});
+  await page.reload();
+  await page.locator('#desk-open').click();
+  await page.locator('#leads select').waitFor();
+  assert.equal(await page.locator('#leads select').inputValue(),'Paid');
   assert.deepEqual(actions,[{action:'click',x:200,y:300}]);
 });

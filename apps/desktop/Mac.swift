@@ -1,4 +1,5 @@
 import Cocoa
+import Vision
 import ApplicationServices
 import ScreenCaptureKit
 
@@ -21,6 +22,33 @@ func check(_ pid:Int32) throws {
     var role:CFTypeRef?
     AXUIElementCopyAttributeValue(element as! AXUIElement,kAXSubroleAttribute as CFString,&role)
     if role as? String == "AXSecureTextField" {throw Failure("Finish secure input yourself.")}
+}
+func focusContext(_ pid:Int32) -> Obj {
+    let a=AXUIElementCreateApplication(pid)
+    func attr(_ e:AXUIElement,_ name:String) -> CFTypeRef? {
+        var v:CFTypeRef?
+        return AXUIElementCopyAttributeValue(e,name as CFString,&v) == .success ? v : nil
+    }
+    var result:Obj=[:]
+    for (key,name) in [("window",kAXFocusedWindowAttribute),("control",kAXFocusedUIElementAttribute)] {
+        guard let item=attr(a,name) else {continue}
+        let el=item as! AXUIElement
+        for (label,attribute) in [("Role",kAXRoleAttribute),("Title",kAXTitleAttribute),("Id",kAXIdentifierAttribute)] {
+            if let value=attr(el,attribute) as? String {result[key+label]=String(value.prefix(120))}
+        }
+    }
+    return result
+}
+func readScreen(_ image:CGImage) -> [Obj] {
+    let request=VNRecognizeTextRequest()
+    request.recognitionLevel = .accurate
+    request.usesLanguageCorrection=false
+    do {try VNImageRequestHandler(cgImage:image).perform([request])} catch {return []}
+    return (request.results ?? []).prefix(90).compactMap { item -> Obj? in
+        guard let text=item.topCandidates(1).first, text.confidence>=0.55 else {return nil}
+        let box=item.boundingBox
+        return ["label":String(text.string.prefix(120)),"x":Int(box.midX*1000),"y":Int((1-box.midY)*1000)]
+    }
 }
 func point(_ obj:Obj,_ x:String,_ y:String) throws -> CGPoint {
     guard let a=obj[x] as? Double,let b=obj[y] as? Double,(0..<1000).contains(a),(0..<1000).contains(b) else {throw Failure("Invalid coordinates")}
@@ -106,6 +134,7 @@ func perform(_ o:Obj,_ pid:Int32) throws {
         if request["action"] as? String=="capture" {
             let target=try front()
             try check(target.processIdentifier)
+            let focus=focusContext(target.processIdentifier)
             let list=try await SCShareableContent.excludingDesktopWindows(false,onScreenWindowsOnly:true)
             guard let display=list.displays.first(where:{$0.displayID==CGMainDisplayID()}) else {throw Failure("Missing display")}
             let config=SCStreamConfiguration()
@@ -114,11 +143,16 @@ func perform(_ o:Obj,_ pid:Int32) throws {
             let image=try await SCScreenshotManager.captureImage(contentFilter:SCContentFilter(display:display,excludingWindows:[]),configuration:config)
             try check(target.processIdentifier)
             guard let data=NSBitmapImageRep(cgImage:image).representation(using:.jpeg,properties:[.compressionFactor:0.78]) else {throw Failure("Capture failed")}
-            send(["pid":target.processIdentifier,"app":target.localizedName ?? "App","image":"data:image/jpeg;base64,"+data.base64EncodedString()])
+            let labels=readScreen(image)
+            try check(target.processIdentifier)
+            guard NSDictionary(dictionary:focus).isEqual(to:focusContext(target.processIdentifier)) else {throw Failure("Focus changed during capture.")}
+            send(["focus":focus,"labels":labels,"pid":target.processIdentifier,"app":target.localizedName ?? "App","image":"data:image/jpeg;base64,"+data.base64EncodedString()])
         } else {
             guard let pid=request["pid"] as? Int32,let action=request["step"] as? Obj else {throw Failure("Missing review")}
             let target=try front()
             try check(pid)
+            guard let focus=request["focus"] as? Obj, !focus.isEmpty,
+                  NSDictionary(dictionary:focus).isEqual(to:focusContext(pid)) else {throw Failure("Window or focused control changed. Review the current app.")}
             let dialog=NSAlert()
             dialog.messageText="Operator • "+(target.localizedName ?? "App")
             dialog.informativeText=String(decoding:try JSONSerialization.data(withJSONObject:action,options:[.prettyPrinted,.sortedKeys]),as:UTF8.self)
@@ -145,6 +179,7 @@ func perform(_ o:Obj,_ pid:Int32) throws {
             guard dialog.runModal() == .alertSecondButtonReturn else {throw Failure("Stopped by user")}
             target.activate(options:[])
             try await Task.sleep(nanoseconds:350000000)
+            guard NSDictionary(dictionary:focus).isEqual(to:focusContext(pid)) else {throw Failure("Window or control changed during approval.")}
             try perform(action,pid)
             send(["ok":true])
         }

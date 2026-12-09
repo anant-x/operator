@@ -30,3 +30,22 @@ export function gameAction(task, observation) {
   }
   return null;
 }
+
+export function answerKey(text){
+  return String(text??'').normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ');
+}
+export function selectGameAnswer(task,observation,decision){
+  const round=observation.krillion;
+  const a=decision.action;
+  if(!round?.answerId||a.type!=='type'||a.operatorId!==round.answerId)return decision;
+  if(!round.accepting||!round.category||a.gamePrompt&&a.gamePrompt!==round.category)throw Error('Round changed or answer entry closed.');
+  const used=new Set(task.gameBank?.category===round.category?(task.gameBank.used||[]).map(answerKey):[]);
+  const choices=[];
+  for(const candidate of [a.text,...(decision.gameAnswers||[])]){
+    const key=answerKey(candidate);
+    if(!key||used.has(key)||key.length>100||/[\r\n]/.test(candidate))continue;
+    used.add(key);choices.push(candidate.trim());
+  }
+  if(!choices.length)throw Error('Already tried those answers. Choose a different response for '+round.category+'.');
+  return {...decision,action:{...a,text:choices[0],gamePrompt:round.category},gameAnswers:choices.slice(1)};
+}

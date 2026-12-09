@@ -13,11 +13,11 @@
         <div class="brand">
           <div class="logo-orb" aria-hidden="true"></div>
           <div>
-            <div class="brand-title">Operator</div>
+            <div class="brand-title">Operator 9</div>
             <div class="brand-sub" id="backend-status">Checking AI connection…</div>
           </div>
         </div>
-        <div class="header-actions">
+        <div class="header-actions"><button class="btn btn-xs btn-secondary" id="desk-open">Today</button>
           <button class="icon-btn" id="btn-open-history" title="Previous Chats" aria-label="Previous Chats">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
           </button>
@@ -146,6 +146,7 @@
           <div class="composer-meta-row">
             <button type="button" class="btn btn-xs btn-secondary" id="mac-start">Run on Mac</button>
             <button type="button" class="btn btn-xs btn-secondary" id="mac-check">Check access</button>
+            <button type="button" class="btn btn-xs btn-secondary" id="mac-history">Mac history</button>
             <button type="button" id="mac-stop" hidden>Stop Mac</button>
             <span class="hint" id="mac-status" role="status">Main display · Review each action</span>
           </div>
@@ -506,6 +507,16 @@
       </div>
     </div>
 
+    <dialog id="desk">
+      <button id="desk-close" class="btn btn-xs btn-secondary">Close</button><button id="desk-refresh" class="btn btn-xs btn-secondary">Refresh</button>
+      <h2>Today</h2><p id="desk-summary"></p>
+      <h3>Needs attention</h3><div id="attention"></div>
+      <h3>Start a draft</h3><div id="desk-routines"></div>
+      <h3>Inbox</h3><button class="btn btn-xs btn-secondary" id="desk-mail">Review latest 10 unread emails</button><div id="mail-brief"></div>
+      <h3>Opportunities</h3><form id="desk-add"><input required maxlength="200" id="lead-name" placeholder="Opportunity or client" aria-label="Opportunity"><input id="lead-due" type="date" aria-label="Follow-up date"><button class="btn btn-xs btn-secondary">Add</button></form><div id="leads"></div>
+    </dialog>
+    <script type="module" src="desk.js"></script>
+    <dialog id="mac-log"><button id="mac-close" class="btn btn-xs btn-secondary">Close</button><h2>Mac history</h2><p>Resume from the current screen in the same or another app. Check uncertain actions first.</p><div id="mac-jobs"></div></dialog>
     <script type="module" src="sidepanel.js"></script>
   <script type="module" src="mac.js"></script>
   </body>

@@ -382,3 +382,15 @@ body.dark .live-pill { background: #2c2c2e; border: 1px solid var(--border); }
 #chess-board { display:grid; grid-template-columns:repeat(8,1fr); max-width:22rem; }
 #chess-board span { aspect-ratio:1; display:grid; place-items:center; font: clamp(18px,7vw,34px)/1 serif; color:#152822; }
 .light-square { background:#e9e9d8; } .dark-square { background:#83a48b; }
+:is(#mac-log,#desk) {background:Canvas;color:CanvasText;border:1px solid #8995aa55;border-radius:20px;padding:22px;width:min(480px,88vw);max-height:80vh;overflow:auto;overflow-wrap:anywhere}
+:is(#mac-log,#desk)::backdrop {background:#0b152d70;backdrop-filter:blur(4px)}
+:is(#mac-log,#desk) article {padding:14px 0;border-top:1px solid #8995aa55}
+:is(#mac-log,#desk) p {font-size:13px;line-height:1.55;margin:8px 0 12px}
+:is(#mac-log,#desk) button {margin-right:8px}
+#mac-close {float:right}
+#mac-stop[hidden] {display:none}
+
+#desk h3 {margin:20px 0 10px;font-size:15px}
+#desk button,#desk input,#desk select {margin:3px 4px 3px 0}
+#desk input,#desk select {padding:7px;max-width:100%;border:1px solid #8995aa66;border-radius:8px;color:CanvasText;background:Canvas}
+#desk-close,#desk-refresh {float:right}

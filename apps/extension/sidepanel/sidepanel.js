@@ -137,7 +137,7 @@ function renderTask(task) {
       square.title = 'abcdefgh'[f] + (8-r);
       return square;
     })));
-    $('chess-state').textContent = task.chessMatch.result || ('Last move · ' + (task.chessMatch.moves.at(-1) || 'Starting position'));
+    $('chess-state').textContent = task.chessMatch.result || ((task.chessMatch.difficulty||'medium')+' bot · Last move · ' + (task.chessMatch.moves.at(-1) || 'Starting position'));
   }
   $('save-clip').classList.toggle('hidden', !task.clip?.id);
   const status = task.status || TASK_STATUS.IDLE;

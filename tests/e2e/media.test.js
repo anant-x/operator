@@ -40,7 +40,7 @@ test('chat renders a real clip and attaches it to a simulated Studio upload dial
   });
   t.after(() => browser.close());
   await browser.route('https://studio.youtube.com/**', route => route.fulfill({ contentType: 'text/html',
-    body: '<title>Studio fixture</title><input type="file"><output>Select video</output><script>document.querySelector("input").onchange = e => { window.upload = e.target.files[0]; document.querySelector("output").textContent = "Upload received " + upload.size; };</script>' }));
+    body: '<title>Studio fixture</title><input type="file"><output>Select video</output><script>document.querySelector("input").onchange = e => { window.upload = e.target.files[0]; document.querySelector("output").textContent = "Upload received " + upload.size + " Video saved Visibility: Private https://youtu.be/abcdefghijk"; };</script>' }));
   const worker = browser.serviceWorkers()[0] || await browser.waitForEvent('serviceworker', { timeout: 12000 });
   await worker.evaluate(async port => {
     await chrome.storage.local.set({ operator_settings: { onboardingCompleted: true, provider: 'backend', backendUrl: 'http://127.0.0.1:' + port, stepDelayMs: 1, useVision: false } });

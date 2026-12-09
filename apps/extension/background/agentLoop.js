@@ -1,3 +1,4 @@
+import { studioReceipt } from './intelligence/receipts.js';
 // @ts-check
 import { ACTION_TYPE, TASK_STATUS } from '../shared/types.js';
 import { evaluateActionSafety, extractHostname, isApprovalStale, isDomainBlocked } from '../shared/safety.js';
@@ -8,7 +9,7 @@ import { isRepeat, needsHuman } from './router.js';
 import { selectPlaybooks } from './playbooks.js';
 import { semanticScores } from './intelligence/embeddings.js';
 import { wantsLocalChess, newMatch, advanceMatch } from './chessMatch.js';
-import { gameAction } from './gameActions.js';
+import { gameAction, selectGameAnswer } from './gameActions.js';
 import { analyzeChess } from '../shared/chess.js';
 import { buildMemoryContext, searchChats, searchMemory, summarizeChat } from '../shared/memory.js';
 
@@ -230,7 +231,7 @@ export class AgentRunner {
 
     this._activeRunToken = null;
 
-    const match = wantsLocalChess(trimmed) && !options.recurring ? newMatch() : null;
+    const match = wantsLocalChess(trimmed) && !options.recurring ? newMatch(trimmed) : null;
     const activeTab = match ? null : await this.browser.getActiveTab();
     const monitorCfg = detectRecurringIntent(trimmed, options);
     const prior = options.continueFromId ? await this.store.getChat(options.continueFromId) : null;
@@ -647,7 +648,7 @@ export class AgentRunner {
           task.currentPhaseDetail = game.result;
           task.finishedAt = Date.now();
           task.finalAnswer = game.result + ' after ' + game.moves.length + ' half-moves.';
-          task.extractedData = { moves: game.moves, result: game.result };
+          task.extractedData = { moves: game.moves, result: game.result, difficulty:game.difficulty };
           await this._appendMessage(task,'assistant',task.finalAnswer);
           await this.store.archiveTask(task);
         }
@@ -828,7 +829,13 @@ export class AgentRunner {
           await this._appendLog(task, 'warn', `Rejected invalid model decision: ${validation.errors.join('; ')}`);
           continue;
         }
-        decision = validation.decision;
+        try {
+          decision = selectGameAnswer(task,observation,validation.decision);
+        } catch(error) {
+          task.lastActionResult={ok:false,error:error.message};
+          await this._appendLog(task,'warn',error.message);
+          continue;
+        }
 
         // Update rolling memory & factsLearned
         if (Array.isArray(decision.factsLearned) && decision.factsLearned.length > 0) {
@@ -879,6 +886,9 @@ export class AgentRunner {
               task.usage.apiCalls += 1;
             }
             if (this._activeRunToken !== token) break;
+            const receipt=studioReceipt(task,observation);
+            if(receipt?.complete===false)verdict=receipt;
+            if(receipt?.complete && verdict?.complete===true)task.studioReceipt=receipt;
             if (verdict?.complete !== true) {
               task.completionChecks = (task.completionChecks || 0) + 1;
               const reason = verdict?.missing || 'The final outcome could not be verified.';
@@ -896,6 +906,7 @@ export class AgentRunner {
             }
           }
           task.finalAnswer = answer || 'Task completed.';
+          if(task.studioReceipt&&!task.finalAnswer.includes(task.studioReceipt.link))task.finalAnswer+='\n'+task.studioReceipt.link;
           task.extractedData = decision.extractedData || null;
           task.totalSteps = (task.totalSteps || 0) + 1;
           task.stepHistory.push({
@@ -1191,7 +1202,12 @@ export class AgentRunner {
         break;
       }
       case ACTION_TYPE.ATTACH_CLIP:
+        if(task.clipAttached){
+          execResult={ok:false,error:'File already attached. Verify the existing upload before continuing.'};
+          break;
+        }
         execResult = await this.browser.attachClip(tabId, task);
+        if(execResult?.ok)task.clipAttached=true;
         break;
       case ACTION_TYPE.REMEMBER: {
         const rec = await this.store.addMemory?.(action.text || action.summary || '', 'agent', { dotId: task.dotId, projectId: task.projectId, watchId: task.watchId, sourceTaskId: task.id });
