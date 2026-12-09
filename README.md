@@ -1,6 +1,15 @@
-# Operator 7.1
+# Operator 8
 
-Operator is a Chrome extension for personal browser tasks. It can keep several jobs running, work with the current page, ask for a decision, and retain task state across service-worker restarts. An optional service pairs multiple browsers with a web dashboard.
+Operator includes a browser extension and an optional macOS desktop controller. It can keep several jobs running, work with the current page, ask for a decision, and retain task state across service-worker restarts. An optional service pairs multiple browsers with a web dashboard.
+
+## Run a Mac task
+
+1. On macOS 14 or newer, open **Launch Operator.command**. The first Mac task builds a local Swift helper using Xcode Command Line Tools. Use the workspace tab the launcher opens. A separately installed extension or headless worker cannot access the helper.
+2. Configure a direct vision model under **Settings**. Use **Check access** to inspect Screen Recording and Accessibility. The first run may prompt for these permissions in System Settings → Privacy & Security. Only approve the launcher or helper you recognize. Restart after changing permissions.
+3. Hide private content across the main display. Type a task in Chat, such as “In TextEdit, type a short project heading in the blank document.” Choose **Run on Mac** and switch to that app within five seconds. The selected model receives full main-display images, including other visible windows. Model fees can apply.
+4. Review each proposed action in the native dialog. **Stop** is the default. **Allow once** runs one action. Use **Stop Mac** in the workspace tab to cancel a pending request. A completed input cannot be recalled. Recheck the app before approving, especially if a window or selection moved.
+
+The Mac loop supports pointer movement, clicks, double clicks, scrolling, dragging, plain text and a limited set of keys. It checks a new image after input. The model's completion report is an assessment, not an independent guarantee. One foreground app per session, up to 30 observations or ten minutes. Switching apps between captures ends the task. Avoid passwords, private records, commands and financial transactions. Secure input detection depends on the app's accessibility support. Browser tasks use the separate **Run** button and can continue while a Mac task runs.
 
 ## Start in Chrome
 

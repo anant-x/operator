@@ -143,6 +143,12 @@
             <button type="button" class="btn btn-xs btn-secondary hidden" id="save-clip">Save clip</button>
             <span class="hint" id="media-state" role="status"></span>
           </div>
+          <div class="composer-meta-row">
+            <button type="button" class="btn btn-xs btn-secondary" id="mac-start">Run on Mac</button>
+            <button type="button" class="btn btn-xs btn-secondary" id="mac-check">Check access</button>
+            <button type="button" id="mac-stop" hidden>Stop Mac</button>
+            <span class="hint" id="mac-status" role="status">Main display · Review each action</span>
+          </div>
           <form class="composer" id="composer-form">
             <textarea id="prompt-input" rows="2" placeholder="Ask Operator… (Esc to stop)"></textarea>
             <div class="composer-btns">
@@ -501,5 +507,6 @@
     </div>
 
     <script type="module" src="sidepanel.js"></script>
+  <script type="module" src="mac.js"></script>
   </body>
 </html>

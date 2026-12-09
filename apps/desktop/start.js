@@ -1,3 +1,4 @@
+import {connectMac} from './bridge.js';
 import { chromium } from 'playwright-core';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -18,6 +19,7 @@ try {
   if (!worker.url().endsWith('/background/serviceWorker.js')) throw new Error('The dedicated profile did not load Operator.');
   const url = new URL('/sidepanel/sidepanel.html',worker.url()).href;
   const panel = browser.pages().find(p => p.url() === url) || await browser.newPage();
+  if (!headless && process.platform === "darwin") await connectMac(panel,url,profile);
   await panel.goto(url);
   if (!headless) await panel.bringToFront();
   console.log(headless ? 'Dedicated browser is running with its saved pairing.' : 'Operator workspace opened. Configure the model and optional device pairing in Settings.');

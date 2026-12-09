@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
-  "name": "Operator v7",
-  "version": "7.1.0",
+  "name": "Operator v8",
+  "version": "8.0.0",
   "description": "Autonomous personal AI operating system: 5s live monitoring, PolyU Canvas LMS & course knowledge base, 3 permission modes, document intelligence, and central API sync.",
   "icons": {
     "16": "icons/icon16.png",
