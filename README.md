@@ -1,5 +1,7 @@
 # Operator 9
 
+**Installing in Chrome?** Download [Operator-v9-extension.zip](https://github.com/anant-x/operator/releases/download/v9/Operator-v9-extension.zip), unzip it, then use **Load unpacked** on the folder containing `manifest.json`. If you downloaded the full Mac project, select `Operator-v9/apps/extension`. Selecting the project root causes Chrome’s “Manifest file is missing or unreadable” error.
+
 Operator includes a browser extension and an optional macOS desktop controller. It can keep several jobs running, work with the current page, ask for a decision, and retain task state across service-worker restarts. An optional service pairs multiple browsers with a web dashboard.
 
 ## New in version 9
