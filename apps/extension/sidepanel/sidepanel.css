@@ -394,3 +394,30 @@ body.dark .live-pill { background: #2c2c2e; border: 1px solid var(--border); }
 #desk button,#desk input,#desk select {margin:3px 4px 3px 0}
 #desk input,#desk select {padding:7px;max-width:100%;border:1px solid #8995aa66;border-radius:8px;color:CanvasText;background:Canvas}
 #desk-close,#desk-refresh {float:right}
+.workspace-sheet {color:CanvasText;background:Canvas;border:1px solid #71859f60;border-radius:18px;width:min(560px,92vw);padding:20px;overflow:auto;max-height:85vh}
+.workspace-sheet::backdrop {background:#09182c80;backdrop-filter:blur(5px)}
+.workspace-sheet h3 {margin:20px 0 6px}
+.workspace-sheet p {line-height:1.55;margin:10px 0;font-size:13px}
+.workspace-sheet select {max-width:100%;padding:7px;border-radius:8px;margin:5px 0}
+.workspace-sheet button {margin:4px 0}
+#screen-close {float:right}
+#window-preview {width:100%;border-radius:8px}
+#window-text {white-space:pre-wrap;max-height:155px;overflow:auto}
+.composer-meta-row {flex-wrap:wrap}
+#flight {padding:18px;border-radius:16px;background:linear-gradient(120deg,#102939,#123e46);color:#f1fffc;margin-top:18px}
+.flight-head,#flight-stats,#flight-bars {display:flex;justify-content:space-between;gap:8px}
+.flight-head span {font-size:10px;letter-spacing:.13em;color:#8ce1d1}
+#flight-stats {margin:14px 0;flex-wrap:wrap}
+#flight-stats b {display:block;font-variant-numeric:tabular-nums;font-size:22px}
+#flight small {color:#c0d9dd}
+#flight-bars {height:44px;align-items:end;margin:6px 0}
+#flight-bars i {display:block;flex:1;background:#64d9b7;border-radius:4px 4px 1px 1px}
+#desk-live {margin:10px 0 18px}
+#desk details {margin:10px 0;cursor:pointer}
+#desk-replay details {padding:6px 10px;background:var(--surface-muted);border-radius:9px}
+#hold-all.held {background:#ae3526;color:#fff}
+#handoff-list label {display:block;margin:6px 0}
+@media(max-width:440px){.header {flex-wrap:wrap;height:auto}.header-actions {flex-wrap:wrap}.composer-btns{flex-wrap:wrap}}
+
+#watch-phrase {border:1px solid var(--border);border-radius:8px;padding:8px;background:var(--surface-muted);color:inherit;max-width:100%}
+#run-scope {font-weight:650;color:var(--primary)}

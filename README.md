@@ -1,10 +1,35 @@
-# Operator · 9.0.1
+# Operator · 10.0.0
 
 A browser assistant that runs several tasks while you keep using your browser. Each task tracks its own tabs, decisions and progress. A separate macOS helper supports reviewed desktop input.
 
-[Chrome extension](https://github.com/anant-x/operator/releases/download/v9.0.1/Operator-v9.0.1-extension.zip) · [Full Mac project](https://github.com/anant-x/operator/releases/download/v9.0.1/Operator-v9.0.1.zip) · [Run the tests](#verify-the-build)
+[Chrome extension](https://github.com/anant-x/operator/releases/download/v10.0.0/Operator-v10-extension.zip) · [Full Mac project](https://github.com/anant-x/operator/releases/download/v10.0.0/Operator-v10.zip) · [Run the tests](#verify-the-build)
 
 **Install** — Unzip the extension, open Chrome Extensions, enable Developer mode and choose **Load unpacked**. Select the folder containing `manifest.json`. In the full project that folder is `apps/extension`.
+
+## Choose a workspace
+
+| Mode | Where it works | What to expect |
+| --- | --- | --- |
+| Background, the Chat default | New inactive browser tab | Include the site in the goal. Operator pauses on discovering you selected its working tab. Switch away and resume. Browser profiles still share site logins across their tabs. |
+| Current tab | Selected page | Use this for an open form, WhatsApp Web conversation or page-specific watch. The task may change this page. |
+| Screen tools | Mac launcher only | Run a local capture test, preview one selected window or watch for text without bringing it forward. A watch samples OCR roughly every ten seconds for up to ten minutes while the dialog stays open. Closing the dialog stops the watch. |
+| Run on Mac | Foreground app on the selected display | Sends screen images and recognized text to your configured vision provider. Each input and approved app switch needs a native review. Use this when you can give Operator the desktop. |
+
+**Pause all** blocks new jobs and pauses running browser work in this profile. The extension shortcut is Command+Shift+9 on Mac or Ctrl+Shift+9 on other platforms, subject to browser shortcut availability. The menu app also registers Option+Shift+Command+9 when available. Unlocking lets scheduled and queued work continue. Manually resume paused tasks. Input already sent cannot be recalled. A website can still open pop-ups, timers may slow in hidden tabs and a browser approval may need attention.
+
+## Install the Mac launcher
+
+[Download Operator.app for Apple silicon](https://github.com/anant-x/operator/releases/download/v10.0.0/Operator-v10-mac-arm64.zip). This is a locally signed development build for macOS 14 or newer. It has no Apple notarization. Install Node.js 24.2+ in a standard Homebrew location and Brave in Applications, or install the matching Playwright Chromium. The menu item opens the workspace, pauses work and quits the dedicated browser. The source launcher and packaged app share the default profile, so use one at a time. If Gatekeeper blocks the download, build locally from reviewed source with `npm ci` and `npm run build:mac`.
+
+**Check access** reports permissions for the running helper. macOS treats different builds or launchers separately. Use **Screen tools → Test capture** to capture only a generated test window and verify OCR without an AI account. Use **List windows & displays** to choose a monitor or review allowed app destinations for the next task. Screen Recording and Accessibility are controlled by macOS. Only grant them to a build you trust.
+
+## What's new in v10
+
+- **Today** shows live tasks, seven rolling days of browser outcomes, median completed duration, and archived action types and verification status. The charts use available local history. An empty history has no measured median.
+- **Command → Team workflow** runs parallel research branches, a dependent draft, and a review. Choose opportunities, original video planning, study schedules or reply drafts. These four templates use read-only browser policy. The owner reviews and sends any drafts separately.
+- **Remember** saves an explicit preference from Chat. Use Memory to manage it. Relevant personal context can be included with model requests.
+- **Recovery** pauses after uncertain external actions. Check the target before resuming. Never infer delivery from a draft or a missing response.
+- **Reproduce the tests** with `npm run benchmark` after setup. It saves counts and elapsed times for each suite in `artifacts/verification.json`. These are scripted checks, not a measurement of performance on arbitrary real-world requests.
 
 ## How tasks run
 
@@ -32,7 +57,7 @@ The [browser regression test](tests/e2e/focus.test.js) runs a scripted task, sel
 
 **Try it without personal accounts.** Run the browser suite below. It uses temporary profiles, local fixtures and a scripted planner. The [parallel task example](tests/e2e/parallel.test.js) runs a survey and a local chess match together and checks that the form is submitted once.
 
-## New in version 9
+## Additional features
 
 - Open **Today** for a local summary of archived browser results, estimated costs, blocked agents, unconfirmed WhatsApp deliveries, pending replies, Canvas deadlines and business follow-ups. Refresh to reload records. The estimate excludes desktop model calls and may exclude other provider charges.
 - **Review latest 10 unread emails** uses the connected Gmail account. It groups by thread and ranks subject lines locally. It does not read message bodies or change read status.
@@ -40,16 +65,16 @@ The [browser regression test](tests/e2e/focus.test.js) runs a scripted task, sel
 - Try “Play chess against a hard bot” or choose easy or medium. Krillion filters repeated answers in the current category, including case and whitespace variants. Live party reliability still depends on the lobby, network and model latency.
 - After attaching a clip for upload, the completion check expects English Studio confirmation text, a visible video URL and any explicitly requested visibility. Missing evidence can pause a successful upload. Check the existing Studio record before retrying.
 - **Mac history** retains up to 50 jobs locally, including goals, app names, input types, times, status and short result or error text. Resume in the same or a different app after checking for partially completed actions. Forget removes a record. Screenshots and input payloads are not journaled. Goals and result text may contain private content.
-- Mac capture adds on-device Vision OCR and Accessibility focus metadata. Your chosen provider receives this context with main-display screenshots. A second request to the same vision model checks a fresh screenshot before marking the task verified. This is fallible. Each observation can incur charges.
+- Mac capture adds on-device Vision OCR and Accessibility focus metadata. Your chosen provider receives this context with selected-display screenshots. A second request to the same vision model checks a fresh screenshot before marking the task verified. This is fallible. Each observation can incur charges.
 
 ## Run a Mac task
 
 1. On macOS 14 or newer, open **Launch Operator.command**. The first Mac task builds a local Swift helper using Xcode Command Line Tools. Use the workspace tab the launcher opens. A separately installed extension or headless worker cannot access the helper.
 2. Configure a direct vision model under **Settings**. Use **Check access** to inspect Screen Recording and Accessibility. The first run may prompt for these permissions in System Settings → Privacy & Security. Only approve the launcher or helper you recognize. Restart after changing permissions.
-3. Hide private content across the main display. Type a task in Chat, such as “In TextEdit, type a short project heading in the blank document.” Choose **Run on Mac** and switch to that app within five seconds. The selected model receives full main-display images, including other visible windows. Model fees can apply.
+3. Hide private content across the selected display. Type a task in Chat, such as “In TextEdit, type a short project heading in the blank document.” Choose **Run on Mac** and switch to that app within five seconds. The selected model receives full main-display images, including other visible windows. Model fees can apply.
 4. Review each proposed action in the native dialog. **Stop** is the default. **Allow once** runs one action. Use **Stop Mac** in the workspace tab to cancel a pending request. A completed input cannot be recalled. Recheck the app before approving, especially if a window or selection moved.
 
-The Mac loop supports pointer movement, clicks, double clicks, scrolling, dragging, plain text and a limited set of keys. It checks a new image after input. The model's completion report is an assessment, not an independent guarantee. One foreground app per session, up to 30 observations or ten minutes. Switching apps between captures pauses the task for manual resumption in Mac history. Avoid passwords, private records, commands and financial transactions. Secure input detection depends on the app's accessibility support. Browser tasks use the separate **Run** button and can continue while a Mac task runs.
+The Mac loop supports pointer movement, clicks, double clicks, scrolling, dragging, plain text and a limited set of keys. It checks a new image after input. The model's completion report is an assessment, not an independent guarantee. The default is 30 observations or ten minutes. Choose 15, 30, 60 or 120 observations in Screen tools. Limits above 30 allow up to 20 or 40 minutes respectively. Unapproved app changes pause the task for manual resumption in Mac history. Avoid passwords, private records, commands and financial transactions. Secure input detection depends on the app's accessibility support. Browser tasks use the separate **Run** button and can continue while a Mac task runs.
 
 ## Start in Chrome
 
@@ -63,9 +88,9 @@ The Mac loop supports pointer movement, clicks, double clicks, scrolling, draggi
 | --- | --- |
 | “Check my email and play chess” | Two independent tasks. A plain chess request starts an on-device bot match with a visible board, legal move history, saved position and a result. Naming Chess.com or Lichess uses the external site. |
 | “Play Krillion” or “Join Puffer Party” | Operator opens the official game. For a private match, include the room code and display name. Gameplay uses the visible category, enabled answer field and actual game feedback. Timed rounds depend on model and network latency. |
-| “Keep replying to Ada on WhatsApp on my behalf” | Open Ada’s conversation in WhatsApp Web. The watch starts with the existing history and handles new incoming messages. It checks the exact contact and incoming message key again at send time. New messages queue while it is replying or cooling down. The phone and native WhatsApp apps are outside the extension. |
+| “Keep replying to Ada on WhatsApp on my behalf” | Select **Current tab** and open Ada’s conversation in WhatsApp Web. The watch starts with the existing history and handles new incoming messages. It checks the exact contact and incoming message key again at send time. New messages queue while it is replying or cooling down. The phone and native WhatsApp apps are outside the extension. |
 | “Ask Grok for ideas, send the result to Ada on WhatsApp, then email Ada’s reply to [recipient]” | One dependent task across tabs. The agent can checkpoint after its outgoing message and wait for Ada’s reply in that open thread. The original task resumes when the reply arrives. Give the exact contact name and email recipient. External send actions can request approval. |
-| “Fill this survey using my profile” | Open the survey first. Operator can fill supported browser controls, ask about unknown answers and verify the submitted result. A script-driven or embedded form may need input from you. |
+| “Fill this survey using my profile” | Select **Current tab** and open the survey first. Operator can fill supported browser controls, ask about unknown answers and verify the submitted result. A script-driven or embedded form may need input from you. |
 | “Trim 5–20 seconds and upload the clip privately to YouTube” | Click **Attach video** in Chat, select footage, and enter the goal. The renderer creates a WebM with audio when the source has an audio track. **Save clip** downloads the rendered file. On an upload request, Operator attaches the rendered clip to the signed-in YouTube Studio upload dialog, then proceeds through Studio. Each clip can be up to 120 seconds. Render time is roughly playback time. |
 | “Check my inbox” or “Find the verification email from [service]” | Use an existing signed-in inbox or connect Gmail below. The connector can search subjects and senders. A verification-mail lookup finds messages from the last ten minutes using sender metadata. The account owner handles the login challenge. |
 | Recurring inbox or opportunity research | Create a Dot with a specific goal and schedule. It runs while its browser runtime is available. The Command tab also suggests research from synced Canvas deadlines and failed project steps. Income research produces leads and drafts. Earnings require an actual opportunity and successful work. |
@@ -123,9 +148,9 @@ OPERATOR_PROFILE chooses its profile directory. OPERATOR_CHROMIUM selects an exe
 ## Verify the build
 
 ```sh
+npm ci
 npm test
 npm run check
-npm ci
 npx playwright-core install chromium
 npm run test:e2e
 ```

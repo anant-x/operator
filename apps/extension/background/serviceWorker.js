@@ -348,7 +348,7 @@ const dotManager = new DotManager({
       (await defaultStore.getQueue()).some(q => q.options?.dotId === id);
   },
   startDotTask: (dot, goal) =>
-    pool.start(goal, { recurring: false, dotId: dot.id, runId: dot.runId, dotPermissions: dot.permissions || 'read_only' }),
+    pool.start(goal, { recurring: false, backgroundOnly:true, dotId: dot.id, runId: dot.runId, dotPermissions: dot.permissions || 'read_only' }),
   onChange: async () => scheduleEmit(),
 });
 
@@ -395,8 +395,30 @@ pool = new AgentPool({
 
 
 /** Decides from the user's own words whether a request should run in LIVE mode automatically. */
+const holdKey='operator_emergency_v10';
+const held=async()=>Boolean((await chrome.storage.local.get(holdKey))[holdKey]);
+async function setHold(on){
+  await chrome.storage.local.set({[holdKey]:on});
+}
+chrome.storage.onChanged.addListener((changes,area)=>{
+  if(area==='local'&&changes[holdKey])applyHold(Boolean(changes[holdKey].newValue)).catch(console.error);
+});
+async function applyHold(on){
+  if(on){
+    await Promise.all([...pool.agents.values()].map(a=>a.runner.pauseTask('Paused by emergency control')));
+    await Promise.allSettled((await defaultStore.getWatches()).filter(w=>w.enabled).map(w=>watcher.disarm(w)));
+  }else{
+    await projects.init();
+    await watcher.armAll();
+    await pool.pump();
+    syncAlarms();
+  }
+  scheduleEmit();
+}
+chrome.commands?.onCommand.addListener(command=>{if(command==='pause-operator')setHold(true).catch(console.error);});
+
 async function routeGoal(goal, options = {}) {
-  if (options.noRoute || options.recurring !== undefined) return null;
+  if (options.backgroundOnly || options.noRoute || options.recurring !== undefined) return null;
   let tab = await chromeBrowserAdapter.getActiveTab();
   if (/\bwhatsapp\b/i.test(goal) && looksLikeChatReply(goal, '') && !tab?.url?.startsWith('https://web.whatsapp.com/')) {
     const candidates = await chrome.tabs.query({ url: 'https://web.whatsapp.com/*' });
@@ -445,6 +467,7 @@ const deviceWorker = new DeviceWorker(sync, pool, defaultStore);
 const projects = new ProjectManager({ store: defaultStore, pool, notify: pushNotification, onChange: () => scheduleEmit() });
 
 async function recoverInterruptedTask() {
+  if(await held())return;
   await pool.recover();
   pool.ensureLoops();
   await projects.init().catch(() => {});
@@ -464,10 +487,11 @@ runMigrationIfNeeded().catch(() => {}).finally(() => recoverInterruptedTask());
 chrome.runtime.onStartup?.addListener(recoverInterruptedTask);
 
 // ---- Live watches: re-arm after navigation, browser restart and service-worker wake-ups ----
-watcher.armAll().catch(() => {});
+held().then(on=>{if(!on)return watcher.armAll();}).catch(()=>{});
 chrome.alarms.create(WATCH_ALARM, { periodInMinutes: 0.5 });
 chrome.alarms.create(DOTS_ALARM, { periodInMinutes: 5 });
-chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
+  if(await held())return;
   if (changeInfo.status === 'complete') watcher.onTabComplete(tabId, tab).catch(() => {});
 });
 
@@ -489,6 +513,7 @@ chrome.contextMenus?.onClicked?.addListener(async (info, tab) => {
 });
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if(await held())return;
   if (alarm.name === KEEPALIVE_ALARM) {
     await recoverInterruptedTask();
   } else if (alarm.name === MONITOR_ALARM) {
@@ -513,6 +538,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === MSG_TYPE.STATE_UPDATED) return false; // our own broadcast
 
   (async () => {
+    if(message.type==='OPERATOR_HOLD'){
+      await setHold(message.on!==false);
+      sendResponse({ok:true});return;
+    }
+    if([MSG_TYPE.RESUME_PARALLEL_TASK,'OPERATOR_CREATE_PROJECT',MSG_TYPE.START_TASK,MSG_TYPE.QUEUE_TASK,MSG_TYPE.APPROVE_ACTION,MSG_TYPE.RESUME_TASK,MSG_TYPE.RUN_PARALLEL,MSG_TYPE.WATCH_TRIGGERED,MSG_TYPE.CONTINUE_CHAT,MSG_TYPE.RETRY_TASK,MSG_TYPE.USER_REPLY].includes(message.type) && await held()){
+      sendResponse({ok:false,error:'Operator is paused. Unlock it first.'});return;
+    }
     switch (message.type) {
       case 'OPERATOR_CONNECT_MAIL':
         await connectMail();
@@ -529,7 +561,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         break;
       case MSG_TYPE.RUN_PARALLEL: {
         const goals = splitInstruction(message.instruction || '');
-        const results = await pool.startMany(goals, { recurring: false });
+        const results = await pool.startMany(goals, { recurring: false, backgroundOnly:true });
         sendResponse({ ok: true, started: results.filter((r) => !r.queued).length, queued: results.filter((r) => r.queued).length, state: await emitFull() });
         break;
       }
@@ -567,7 +599,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       case 'OPERATOR_FOLLOW_UP': {
         const card = (await buildState()).suggestions.find(x => x.id === message.id);
         if (!card) throw new Error('This follow-up is no longer current.');
-        if (!message.dismiss) await pool.start(card.goal, { dotPermissions: 'read_only', recurring: false });
+        if (!message.dismiss) await pool.start(card.goal, { backgroundOnly:true, dotPermissions: 'read_only', recurring: false });
         await defaultStore._withLock('suggestions', async () => {
           const ids = await defaultStore.backend.get('operator_dismissed_suggestions') || [];
           await defaultStore.backend.set('operator_dismissed_suggestions', [...new Set([...ids,card.id])].slice(-256));
@@ -576,7 +608,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
       case 'OPERATOR_CREATE_PROJECT': {
         await projects.init();
-        const id = message.spec ? await projects.create(message.spec) : await projects.createResearch(message.topic);
+        const id = message.spec ? await projects.create(message.spec,Boolean(message.draftOnly)) : await projects.createResearch(message.topic);
         sendResponse({ ok: true, projectId: id, state: await emitFull() });
         break;
       }
@@ -808,7 +840,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
         break;
       case MSG_TYPE.SAVE_SETTINGS:
-        await defaultStore.saveSettings(message.settings);
+        await defaultStore.saveSettings({...message.settings,emergencyStop:false});
         {
           const settingsState = await buildState();
           broadcastState(settingsState);

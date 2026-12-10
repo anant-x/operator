@@ -20,43 +20,66 @@ export function checkedStep(step){
 }
 
 export function desktopBridge(panel,url,invoke) {
-  let session, busy=false;
+  let session, busy=false, auxiliary, choices=[];
   return async ({page,frame},request)=>{
-    if(request.kind==='stop' && page===panel && frame===panel.mainFrame()){session?.controller.abort();session=null;return;}
+    if(request.kind==='stop' && page===panel && frame===panel.mainFrame()){session?.controller.abort();auxiliary?.abort();session=null;return;}
     if(page!==panel || frame!==panel.mainFrame() || frame.url()!==url) throw Error('Dedicated Operator panel only');
 
     if(busy) throw Error('Desktop busy');
     busy=true;
     try {
-      if(request.kind==='status')return await invoke({action:'status'},new AbortController().signal);
+      if(['status','test','sources','inspect'].includes(request.kind)){
+        if(session)throw Error('Finish the desktop task first.');
+        auxiliary=new AbortController();
+        const input={action:request.kind};
+        if(request.kind==='inspect'){
+          if(!Number.isInteger(request.id)||!Number.isInteger(request.pid))throw Error('Choose an available window.');
+          Object.assign(input,{id:request.id,pid:request.pid});
+        }
+        const info=await invoke(input,auxiliary.signal);
+        if(request.kind==='sources')choices=info.windows.map(w=>({pid:w.pid,name:w.app}));
+        return info;
+      }
       if(request.kind==='start'){
         session?.controller.abort();
-        session={controller:new AbortController(),expires:Date.now()+600000,remaining:30};
+        const limit=[15,30,60,120].includes(request.limit)?request.limit:30;
+        const allowed=choices.filter(w=>Array.isArray(request.allowed)&&request.allowed.includes(w.pid));
+        session={allowed,controller:new AbortController(),display:request.display||undefined,expires:Date.now()+Math.max(10,limit/3)*60000,remaining:limit};
         return;
       }
       const s=session;
       if(!s || Date.now()>s.expires) throw Error('Start a new Mac task');
       if((request.kind==='capture' && !s.pending || request.kind==='recheck' && s.pending) && s.remaining-->0){
-        const data=await invoke({action:'capture'},s.controller.signal);
+        const data=await invoke({action:'capture',display:s.display},s.controller.signal);
         if(session!==s) throw Error('Stopped');
         if(s.pid && s.pid!==data.pid) throw Error('Active app changed. Start another task.');
-        s.focus=data.focus;s.image=data.image;s.pid=data.pid;s.pending=request.kind==='recheck'?null:Date.now();
+        s.display=data.display;s.bounds=data.bounds;s.focus=data.focus;s.image=data.image;s.pid=data.pid;s.pending=request.kind==='recheck'?null:Date.now();
         return {image:data.image,app:data.app,focus:data.focus,labels:data.labels};
       }
       if(request.kind==='review' && s.pending && Date.now()-s.pending<60000){
+        const expires=Math.min(s.pending+60000,s.expires);
         s.pending=null;
-        return await invoke({pid:s.pid,focus:s.focus,preview:s.image.split(',').pop(),step:checkedStep(request.step)},s.controller.signal);
+        const switching=request.step?.action==='switchApp';
+        let step;
+        if(switching){
+          const target=s.allowed.find(w=>w.pid===request.step.destination);
+          if(!target||target.pid===s.pid)throw Error('Choose an approved destination first.');
+          step={action:'switchApp',destination:target.pid,name:target.name};
+        }else step=checkedStep(request.step);
+        const result=await invoke({pid:s.pid,display:s.display,bounds:s.bounds,expires,focus:s.focus,preview:s.image.split(',').pop(),step},s.controller.signal);
+        if(switching && result.ok)s.pid=step.destination;
+        return result;
       }
       throw Error('Frame expired or step limit reached. Review progress and restart.');
-    } finally {busy=false;}
+    } finally {busy=false;auxiliary=null;}
   };
 }
 export async function connectMac(panel,url,profile){
   const source=fileURLToPath(new URL('./Mac.swift',import.meta.url));
-  const binary=join(profile,'OperatorMac');
+  const binary=process.env.OPERATOR_BUNDLED_HELPER || join(profile,'OperatorMac');
   let compiled=false;
   const invoke=async(input,signal)=>{
-    if(!compiled){
+    if(!compiled && !process.env.OPERATOR_BUNDLED_HELPER){
       const built=await stat(binary).catch(()=>null);
       if(!built || built.mtimeMs<(await stat(source)).mtimeMs)
         await promisify(execFile)('/usr/bin/swiftc',['-parse-as-library',source,'-o',binary],{signal,timeout:120000});

@@ -24,7 +24,9 @@ function refresh(state) {
 el('share').onclick = async () => {
   const taskId = el('tasks').value;
   try {
+    if((await chrome.storage.local.get('operator_emergency_v10')).operator_emergency_v10)throw Error('Unlock Operator before sharing.');
     stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+    if((await chrome.storage.local.get('operator_emergency_v10')).operator_emergency_v10){stop();return;}
     video.srcObject = stream;
     await video.play();
     owner = taskId;
@@ -46,3 +48,6 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
   return false;
 });
 refresh((await chrome.runtime.sendMessage({ type: 'OPERATOR_GET_STATE' })).state);
+chrome.storage.onChanged.addListener((changes,area)=>{
+  if(area==='local'&&changes.operator_emergency_v10?.newValue)stop();
+});

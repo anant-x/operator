@@ -76,7 +76,7 @@ export class WatchManager {
   }
 
   async arm(watch) {
-    if (!watch.enabled) return false;
+    if (!watch.enabled || (await this.d.store.getSettings?.())?.emergencyStop) return false;
     const tab = await this._resolveTab(watch);
     if (!tab || !/^https?:/i.test(tab.url || '')) return false;
     if (tab.id !== watch.tabId) await this.d.store.updateWatch(watch.id, { tabId: tab.id });

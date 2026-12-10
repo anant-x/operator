@@ -13,11 +13,11 @@
         <div class="brand">
           <div class="logo-orb" aria-hidden="true"></div>
           <div>
-            <div class="brand-title">Operator 9</div>
+            <div class="brand-title">Operator 10</div>
             <div class="brand-sub" id="backend-status">Checking AI connection…</div>
           </div>
         </div>
-        <div class="header-actions"><button class="btn btn-xs btn-secondary" id="desk-open">Today</button>
+        <div class="header-actions"><button type="button" class="btn btn-xs btn-secondary" id="hold-all">Pause all</button><button class="btn btn-xs btn-secondary" id="desk-open">Today</button>
           <button class="icon-btn" id="btn-open-history" title="Previous Chats" aria-label="Previous Chats">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
           </button>
@@ -123,6 +123,9 @@
             </select>
             <button type="button" class="icon-mini" id="btn-save-prompt" title="Save prompt">＋</button>
             <button type="button" class="icon-mini" id="btn-delete-prompt" title="Delete prompt">🗑</button>
+            <select class="compact-select" id="run-scope" aria-label="Task workspace" title="Background uses a new inactive tab. Current tab uses your open page.">
+              <option value="background">Background</option><option value="current">Current tab</option>
+            </select>
             <select id="monitor-select" class="compact-select" title="Schedule">
               <option value="auto">Auto</option>
               <option value="once">Once</option>
@@ -139,6 +142,7 @@
           </div>
           <div class="composer-meta-row">
             <label class="btn btn-xs btn-secondary">Attach video<input id="clip-source" type="file" accept="video/*" hidden></label>
+            <button type="button" class="btn btn-xs btn-secondary" id="save-preference" title="Save the text in Chat as a personal preference">Remember</button>
             <button type="button" class="btn btn-xs btn-secondary" id="share-screen">Share screen</button>
             <button type="button" class="btn btn-xs btn-secondary hidden" id="save-clip">Save clip</button>
             <span class="hint" id="media-state" role="status"></span>
@@ -147,6 +151,7 @@
             <button type="button" class="btn btn-xs btn-secondary" id="mac-start">Run on Mac</button>
             <button type="button" class="btn btn-xs btn-secondary" id="mac-check">Check access</button>
             <button type="button" class="btn btn-xs btn-secondary" id="mac-history">Mac history</button>
+            <button type="button" class="btn btn-xs btn-secondary" id="mac-tools">Screen tools</button>
             <button type="button" id="mac-stop" hidden>Stop Mac</button>
             <span class="hint" id="mac-status" role="status">Main display · Review each action</span>
           </div>
@@ -182,8 +187,13 @@
           </form>
         </div>
         <form id="project-form" class="apple-card" style="display:flex;flex-direction:column;gap:8px;">
-          <strong>Team project</strong>
-          <span class="hint" style="margin:0;">Researcher → Analyst → Writer → Reviewer: four agents hand work to each other and produce one verified report.</span>
+          <strong>Team workflow</strong>
+          <select id="project-kind" class="compact-select" aria-label="Workflow">
+            <option value="research">Research report</option><option value="business">Opportunity shortlist</option>
+            <option value="content">Short video production plan</option><option value="study">Study planner</option>
+            <option value="communication">Reply drafts</option>
+          </select>
+          <span class="hint" id="workflow-path">Research → Analysis → Writing → Review</span>
           <input type="text" id="project-topic" placeholder="Topic, e.g. Best budget laptops for students 2026" />
           <button type="submit" class="btn btn-primary btn-xs">Start team project</button>
         </form>
@@ -507,9 +517,36 @@
       </div>
     </div>
 
+    <dialog id="screen-tools" class="workspace-sheet">
+      <button id="screen-close" class="btn btn-xs btn-secondary">Close</button>
+      <h2>Screen tools</h2>
+      <p>Use the Mac launcher for native features. The local test captures a temporary test window. No model is called.</p>
+      <button id="screen-test" class="btn btn-secondary">Test capture</button>
+      <button id="screen-list" class="btn btn-secondary">List windows &amp; displays</button>
+      <p id="screen-result" role="status"></p>
+      <h3>Read a window in the background</h3>
+      <p>Choose an open window, even behind another one. Local preview uses OCR without sending the image anywhere.</p>
+      <select id="window-list" aria-label="Window"><option value="">List windows first</option></select>
+      <button id="window-read" class="btn btn-secondary">Preview locally</button>
+      <div><input id="watch-phrase" placeholder="Text to watch for" maxlength="120" aria-label="Text to watch for">
+      <button id="window-watch" class="btn btn-secondary">Watch locally</button></div>
+      <p id="watch-note">Checks this window every 10 seconds for up to 10 minutes. Closing this dialog ends the watch.</p>
+      <img id="window-preview" hidden alt="Selected window preview">
+      <pre id="window-text"></pre>
+      <h3>Reviewed desktop control</h3>
+      <label>Display <select id="display-list"><option value="">Main display</option></select></label>
+      <details><summary>Allow reviewed app switches</summary><p>List windows first, then select permitted destinations for this task. Each switch still asks for approval.</p><div id="handoff-list"></div></details>
+      <label>Observation limit <select id="mac-limit"><option>15</option><option selected>30</option><option>60</option><option>120</option></select></label>
+      <p>Run on Mac uses the whole chosen display. More observations can increase cost. Each input requires review.</p>
+    </dialog>
     <dialog id="desk">
       <button id="desk-close" class="btn btn-xs btn-secondary">Close</button><button id="desk-refresh" class="btn btn-xs btn-secondary">Refresh</button>
-      <h2>Today</h2><p id="desk-summary"></p>
+      <h2>Today</h2>
+      <section id="flight"><div class="flight-head"><strong>Activity</strong><span>LAST 7 DAYS</span></div>
+      <div id="flight-stats"></div><div id="flight-bars" aria-label="Archived runs in daily intervals"></div>
+      <small>Archived browser tasks · Oldest to newest</small></section>
+      <p id="desk-summary"></p><h3>Live tasks</h3><div id="desk-live"></div>
+      <details><summary>Recent activity log</summary><div id="desk-replay"></div></details>
       <h3>Needs attention</h3><div id="attention"></div>
       <h3>Start a draft</h3><div id="desk-routines"></div>
       <h3>Inbox</h3><button class="btn btn-xs btn-secondary" id="desk-mail">Review latest 10 unread emails</button><div id="mail-brief"></div>

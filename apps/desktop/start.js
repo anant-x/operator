@@ -1,3 +1,4 @@
+import {createInterface} from 'node:readline';
 import {connectMac} from './bridge.js';
 import { chromium } from 'playwright-core';
 import { homedir } from 'node:os';
@@ -25,5 +26,20 @@ try {
   console.log(headless ? 'Dedicated browser is running with its saved pairing.' : 'Operator workspace opened. Configure the model and optional device pairing in Settings.');
   const close = () => { browser.close().catch(() => {}); };
   process.once('SIGINT',close); process.once('SIGTERM',close);
+  let input;
+  if(process.env.OPERATOR_MENU==='1'&&!headless){
+    input=createInterface({input:process.stdin});
+    input.on('line',command=>{
+      if(command==='quit')close();
+      if(command==='show')panel.bringToFront().catch(()=>{});
+      if(command==='pause'){
+        const active=browser.serviceWorkers().find(w=>w.url()===worker.url());
+        const hold=()=>chrome.storage.local.set({operator_emergency_v10:true});
+        (active||panel).evaluate(hold).catch(()=>panel.evaluate(hold)).catch(close);
+      }
+    });
+    input.on('close',close);
+  }
   await browser.waitForEvent('close',{timeout:0});
+  input?.close();
 } finally { await browser.close().catch(() => {}); }

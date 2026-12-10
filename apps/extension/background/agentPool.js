@@ -121,6 +121,10 @@ export class ScopedBrowser {
     return [await this._ensureTab()];
   }
 
+  async userSelected(id) {
+    const tab=await this.base.getTab?.(id);
+    return !tab || tab.active;
+  }
   async observeTab(id) {
     // Observing a task must never change the tab or window the user selected.
     return this.base.observeTab(id);
@@ -341,6 +345,7 @@ export class AgentPool {
   }
 
   async _startOrQueue(g, options) {
+    if ((await this.store.getSettings?.())?.emergencyStop)throw Error('Operator is paused. Unlock before starting.');
     if (this.occupied() >= (await this._limit()) || (options.tabId && this.tabClaimed(options.tabId))) {
       const item = await this.store.enqueue(g, options);
       this.onChange();
@@ -352,8 +357,8 @@ export class AgentPool {
   async _launch(goal, options = {}) {
     const id = uid('agent');
     const agent = this._createAgent(id);
-    let tabId = options.tabId || null;
-    if (!tabId && options.useActiveTab) {
+    let tabId = options.backgroundOnly ? null : options.tabId || null;
+    if (!options.backgroundOnly && !tabId && options.useActiveTab) {
       const t = await this.browser.getActiveTab();
       if (t && !this.tabClaimed(t.id) && /^https?:/i.test(t.url || '')) tabId = t.id;
     }
@@ -415,6 +420,7 @@ export class AgentPool {
     this._pumping = true;
     try {
       while (this.occupied() < (await this._limit())) {
+        if((await this.store.getSettings?.())?.emergencyStop)break;
         const next = await this.store.dequeue(q => !q.options?.tabId || !this.tabClaimed(q.options.tabId));
         if (!next) break;
         try { await this._launch(next.goal, next.options || {}); }
@@ -483,7 +489,7 @@ export class AgentPool {
     const t = a?.store.task;
     if (!t) return null;
     return this.start(t.goal, { recurring:t.recurring, intervalMinutes:t.intervalMinutes, stopOnTrigger:t.stopOnTrigger,
-      dotPermissions:t.dotPermissions, autoReply:t.autoReply, watchId:t.watchId, replyContext:t.replyContext, media:t.media,
+      backgroundOnly:t.backgroundOnly, dotPermissions:t.dotPermissions, autoReply:t.autoReply, watchId:t.watchId, replyContext:t.replyContext, media:t.media,
       tabId:t.autoReply ? t.activeTabId : undefined });
   }
 

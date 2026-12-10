@@ -238,6 +238,7 @@ export class AgentRunner {
     const task = {
       id: options.remoteTaskId || createId('task'),
       goal: trimmed,
+      backgroundOnly:Boolean(options.backgroundOnly),
       media: options.media || null,
       chessMatch: match,
       intent: analyzeIntent(trimmed),
@@ -336,14 +337,14 @@ export class AgentRunner {
     return task;
   }
 
-  async pauseTask() {
+  async pauseTask(reason='Paused by user') {
     const task = await this.store.getCurrentTask();
     if (!task || task.status !== TASK_STATUS.RUNNING) return task;
     this._activeRunToken = null;
     task.status = TASK_STATUS.PAUSED;
     task.currentPhase = 'paused';
-    task.currentPhaseDetail = 'Paused by user';
-    await this._appendLog(task, 'warn', 'Task paused by user.');
+    task.currentPhaseDetail = reason;
+    await this._appendLog(task, 'warn', reason);
     return task;
   }
 
@@ -463,7 +464,11 @@ export class AgentRunner {
     task.status = TASK_STATUS.RUNNING;
     await this._appendLog(task, 'success', `User approved action: ${decision.action.type}`);
 
-    await this._executeAndVerifyStep(task, tabId, decision, prevObservation, recheck);
+    try {
+      await this._executeAndVerifyStep(task, tabId, decision, prevObservation, recheck);
+    }catch(error){
+      if(!await this._uncertain(task,error))throw error;
+    }
     if (task.status === TASK_STATUS.RUNNING) {
       this._kickoffLoop();
     }
@@ -548,7 +553,10 @@ export class AgentRunner {
   }
 
   _kickoffLoop() {
-    if (this._loopPromise) return;
+    if (this._loopPromise) {
+      if (!this._activeRunToken) this._restartRequested=true;
+      return;
+    }
     const token = Symbol('run');
     this._activeRunToken = token;
     this._loopPromise = this._runLoop(token).finally(() => {
@@ -556,6 +564,14 @@ export class AgentRunner {
         this._activeRunToken = null;
       }
       this._loopPromise = null;
+      if(this._restartRequested){
+        this._restartRequested=false;
+        this.store.getCurrentTask().then(t=>{
+          if(t?.status===TASK_STATUS.RUNNING)this._kickoffLoop();
+          else this._afterLoop().catch(()=>{});
+        }).catch(()=>{});
+        return;
+      }
       this._afterLoop().catch(() => {});
     });
   }
@@ -709,6 +725,10 @@ export class AgentRunner {
           break;
         }
 
+        if(task.backgroundOnly && await this.browser.userSelected?.(targetTab.id)){
+          await this.pauseTask('You selected this background tab. Switch away and resume to continue.');
+          break;
+        }
         task.activeTabId = targetTab.id;
         task.activeUrl = targetTab.url || '';
         task.activeTitle = targetTab.title || '';
@@ -1068,6 +1088,7 @@ export class AgentRunner {
         // 4 & 5. ACT + VERIFY
         await this._executeAndVerifyStep(task, targetTab.id, decision, observation, safety);
 
+        if(task.status!==TASK_STATUS.RUNNING||this._activeRunToken!==token)break;
         if (task.consecutiveErrors >= 3) {
           task.status = TASK_STATUS.FAILED;
           task.currentPhase = 'failed';
@@ -1084,6 +1105,8 @@ export class AgentRunner {
           await sleep(settings.stepDelayMs);
         }
       } catch (err) {
+        if(this._activeRunToken!==token || task.status!==TASK_STATUS.RUNNING)break;
+        if(await this._uncertain(task,err))break;
         task.consecutiveErrors = (task.consecutiveErrors || 0) + 1;
         const msg = err?.message || 'Unexpected error during step.';
         task.lastActionResult = { ok: false, error: msg };
@@ -1105,6 +1128,20 @@ export class AgentRunner {
     }
   }
 
+  async _uncertain(task,error){
+    if(!task.inFlightStep?.externalEffect || task.status!==TASK_STATUS.RUNNING)return false;
+    const kind=task.inFlightStep.action.type;
+    task.inFlightStep=null;
+    task.status=TASK_STATUS.WAITING_USER_INPUT;
+    task.currentPhase='waiting_input';
+    task.currentPhaseDetail='Outcome uncertain';
+    task.pendingQuestion='The '+kind+' action may already have happened. Check its result before continuing. '+String(error?.message||'').slice(0,180);
+    task.lastActionResult={ok:false,uncertainDelivery:true,error:task.pendingQuestion};
+    await this._appendMessage(task,'assistant',task.pendingQuestion);
+    await this._emitState();
+    return true;
+  }
+
   async _executeAndVerifyStep(task, tabId, decision, prevObservation, policyResult = null) {
     const action = decision.action;
     const stepNumber = (task.totalSteps || 0) + 1;
@@ -1112,7 +1149,7 @@ export class AgentRunner {
 
     // Persist inFlightStep BEFORE dispatching so SW restart won't double-execute
     task.inFlightStep = { stepNumber, action, startedAt: Date.now(),
-      externalEffect: Boolean(policyResult?.mandatory || action.pressEnter ||
+      externalEffect: Boolean(policyResult?.mandatory || ['click','type','select','drag','chess_move'].includes(action.type) || action.pressEnter ||
         (action.type === ACTION_TYPE.PRESS_KEY && action.key === 'Enter') || action.type === ACTION_TYPE.ATTACH_CLIP) };
     await this._setPhase(
       task,
@@ -1127,6 +1164,12 @@ export class AgentRunner {
     );
 
     if (task.status !== TASK_STATUS.RUNNING) return;
+    if((await this.store.getSettings()).emergencyStop || (task.backgroundOnly && await this.browser.userSelected?.(tabId))){
+      task.inFlightStep=null;
+      await this.pauseTask('Automation paused before input. Check the task tab and resume when ready.');
+      return;
+    }
+    if(task.status!==TASK_STATUS.RUNNING)return;
     let replyTarget;
     if (task.autoReply) {
       const w = (await this.store.getWatches()).find(w => w.id === task.watchId);
@@ -1255,6 +1298,10 @@ export class AgentRunner {
     }
 
     if (task.status !== TASK_STATUS.RUNNING) return;
+    if(execResult?.ok===false && task.inFlightStep?.externalEffect &&
+       /port closed|channel closed|timed out|receiving end|disconnected/i.test(execResult.error||'')){
+      await this._uncertain(task,Error(execResult.error));return;
+    }
     await this._setPhase(task, 'verifying', `Verifying ${action.type} outcome…`);
     await sleep(350);
     let nextObservation = prevObservation;

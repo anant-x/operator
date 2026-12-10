@@ -50,9 +50,8 @@ func readScreen(_ image:CGImage) -> [Obj] {
         return ["label":String(text.string.prefix(120)),"x":Int(box.midX*1000),"y":Int((1-box.midY)*1000)]
     }
 }
-func point(_ obj:Obj,_ x:String,_ y:String) throws -> CGPoint {
+func point(_ obj:Obj,_ x:String,_ y:String,_ r:CGRect) throws -> CGPoint {
     guard let a=obj[x] as? Double,let b=obj[y] as? Double,(0..<1000).contains(a),(0..<1000).contains(b) else {throw Failure("Invalid coordinates")}
-    let r=CGDisplayBounds(CGMainDisplayID())
     return CGPoint(x:r.minX+a*r.width/1000,y:r.minY+b*r.height/1000)
 }
 func mouse(_ kind:CGEventType,_ p:CGPoint,_ count:Int64=1) {
@@ -60,12 +59,12 @@ func mouse(_ kind:CGEventType,_ p:CGPoint,_ count:Int64=1) {
     e?.setIntegerValueField(.mouseEventClickState,value:count)
     e?.post(tap:.cghidEventTap)
 }
-func perform(_ o:Obj,_ pid:Int32) throws {
+func perform(_ o:Obj,_ pid:Int32,_ bounds:CGRect) throws {
     try check(pid)
     let kind=o["action"] as? String ?? ""
     switch kind {
     case "click","double","move","drag","scroll":
-        let p=try point(o,"x","y")
+        let p=try point(o,"x","y",bounds)
         guard let hit=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [Obj],
               let w=hit.first(where:{ row in
                 guard let b=row["kCGWindowBounds"] as? NSDictionary,let r=CGRect(dictionaryRepresentation:b) else{return false}
@@ -79,7 +78,7 @@ func perform(_ o:Obj,_ pid:Int32) throws {
             return
         }
         if kind=="drag" {
-            let q=try point(o,"toX","toY")
+            let q=try point(o,"toX","toY",bounds)
             guard let b=w["kCGWindowBounds"] as? NSDictionary, CGRect(dictionaryRepresentation:b)?.contains(q)==true else {throw Failure("Drag outside window")}
             var current=p
             mouse(.leftMouseDown,p)
@@ -117,6 +116,36 @@ func perform(_ o:Obj,_ pid:Int32) throws {
     default: throw Failure("Unknown action")
     }
 }
+func windowFrame(_ window:SCWindow) async throws -> CGImage {
+    let config=SCStreamConfiguration()
+    let ratio=min(2,2000/max(window.frame.width,window.frame.height))
+    config.width=max(1,Int(window.frame.width*ratio))
+    config.height=max(1,Int(window.frame.height*ratio))
+    config.showsCursor=false
+    config.ignoreShadowsSingleWindow=true
+    return try await SCScreenshotManager.captureImage(contentFilter:SCContentFilter(desktopIndependentWindow:window),configuration:config)
+}
+func encodedFrame(_ image:CGImage) throws -> String {
+    guard let data=NSBitmapImageRep(cgImage:image).representation(using:.jpeg,properties:[.compressionFactor:0.84]) else {throw Failure("Image encoding failed.")}
+    return "data:image/jpeg;base64,"+data.base64EncodedString()
+}
+@MainActor func selfTest() async throws {
+    let box=NSPanel(contentRect:NSRect(x:50,y:50,width:620,height:180),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+    box.backgroundColor = .white
+    let label=NSTextField(labelWithString:"Operator ready")
+    label.font=NSFont.systemFont(ofSize:52); label.textColor = .black
+    label.sizeToFit(); label.setFrameOrigin(NSPoint(x:70,y:62))
+    box.contentView?.addSubview(label)
+    box.orderFrontRegardless()
+    defer {box.orderOut(nil)}
+    try await Task.sleep(nanoseconds:400000000)
+    let list=try await SCShareableContent.excludingDesktopWindows(true,onScreenWindowsOnly:true)
+    guard let win=list.windows.first(where:{Int($0.windowID)==box.windowNumber && $0.owningApplication?.processID==getpid()}) else {throw Failure("Could not find the test window.")}
+    let image=try await windowFrame(win)
+    let ok=readScreen(image).contains{($0["label"] as? String ?? "").lowercased().contains("operator")}
+    guard ok else {throw Failure("Test window captured but text was not recognized.")}
+    send(["ok":true,"width":image.width,"height":image.height,"input":AXIsProcessTrusted()])
+}
 @main struct Helper {
  @MainActor static func main() async {
     let app=NSApplication.shared
@@ -126,19 +155,37 @@ func perform(_ o:Obj,_ pid:Int32) throws {
             send(["screen":CGPreflightScreenCaptureAccess(),"input":AXIsProcessTrusted()]);return
         }
         guard CGPreflightScreenCaptureAccess() else { _=CGRequestScreenCaptureAccess();throw Failure("Allow Screen Recording in Privacy & Security, then reopen Operator.") }
+        guard let line=readLine(),let request=try JSONSerialization.jsonObject(with:Data(line.utf8)) as? Obj else {return}
+        let mode=request["action"] as? String
+        if mode=="test" {try await selfTest();return}
+        if mode=="sources" || mode=="inspect" {
+            let list=try await SCShareableContent.excludingDesktopWindows(true,onScreenWindowsOnly:true)
+            let windows=list.windows.filter { $0.windowLayer==0 && $0.frame.width>80 && $0.frame.height>50 && $0.owningApplication != nil }
+            if mode=="sources" {
+                let items:[Obj]=windows.map { ["id":$0.windowID,"pid":$0.owningApplication!.processID,"app":$0.owningApplication!.applicationName,"title":String(($0.title ?? "").prefix(80))] }
+                let monitors:[Obj]=list.displays.map { ["id":$0.displayID,"width":$0.width,"height":$0.height] }
+                send(["windows":items,"displays":monitors]);return
+            }
+            guard let id=request["id"] as? UInt32,let pid=request["pid"] as? Int32,
+                  let win=windows.first(where:{$0.windowID==id && $0.owningApplication?.processID==pid}) else {throw Failure("Window closed or unavailable. Select it again.")}
+            let image=try await windowFrame(win)
+            send(["image":try encodedFrame(image),"labels":readScreen(image),"app":win.owningApplication!.applicationName]);return
+        }
         guard AXIsProcessTrusted() else {
             _=AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt":true] as CFDictionary)
             throw Failure("Allow Accessibility in Privacy & Security, then reopen Operator.")
         }
-        guard let line=readLine(),let request=try JSONSerialization.jsonObject(with:Data(line.utf8)) as? Obj else {return}
+        let displayID=request["display"] as? UInt32 ?? CGMainDisplayID()
+        guard CGDisplayIsActive(displayID) != 0 else {throw Failure("Selected display disconnected.")}
+        let bounds=CGDisplayBounds(displayID)
         if request["action"] as? String=="capture" {
             let target=try front()
             try check(target.processIdentifier)
             let focus=focusContext(target.processIdentifier)
             let list=try await SCShareableContent.excludingDesktopWindows(false,onScreenWindowsOnly:true)
-            guard let display=list.displays.first(where:{$0.displayID==CGMainDisplayID()}) else {throw Failure("Missing display")}
+            guard let display=list.displays.first(where:{$0.displayID==displayID}) else {throw Failure("Missing display")}
             let config=SCStreamConfiguration()
-            config.width=min(1600,display.width);config.height=config.width*display.height/display.width
+            config.width=min(2048,display.width);config.height=config.width*display.height/display.width
             config.showsCursor=false
             let image=try await SCScreenshotManager.captureImage(contentFilter:SCContentFilter(display:display,excludingWindows:[]),configuration:config)
             try check(target.processIdentifier)
@@ -146,13 +193,20 @@ func perform(_ o:Obj,_ pid:Int32) throws {
             let labels=readScreen(image)
             try check(target.processIdentifier)
             guard NSDictionary(dictionary:focus).isEqual(to:focusContext(target.processIdentifier)) else {throw Failure("Focus changed during capture.")}
-            send(["focus":focus,"labels":labels,"pid":target.processIdentifier,"app":target.localizedName ?? "App","image":"data:image/jpeg;base64,"+data.base64EncodedString()])
+            send(["display":displayID,"bounds":NSStringFromRect(bounds),"focus":focus,"labels":labels,"pid":target.processIdentifier,"app":target.localizedName ?? "App","image":"data:image/jpeg;base64,"+data.base64EncodedString()])
         } else {
             guard let pid=request["pid"] as? Int32,let action=request["step"] as? Obj else {throw Failure("Missing review")}
             let target=try front()
             try check(pid)
             guard let focus=request["focus"] as? Obj, !focus.isEmpty,
                   NSDictionary(dictionary:focus).isEqual(to:focusContext(pid)) else {throw Failure("Window or focused control changed. Review the current app.")}
+            guard request["bounds"] as? String==NSStringFromRect(bounds) else {throw Failure("Display layout changed.")}
+            var destination:NSRunningApplication?
+            if action["action"] as? String=="switchApp" {
+                guard let next=action["destination"] as? Int32,let dest=NSRunningApplication(processIdentifier:next),
+                      dest.activationPolicy == .regular, dest.localizedName == action["name"] as? String else {throw Failure("Destination application changed.")}
+                destination=dest
+            }
             let dialog=NSAlert()
             dialog.messageText="Operator • "+(target.localizedName ?? "App")
             dialog.informativeText=String(decoding:try JSONSerialization.data(withJSONObject:action,options:[.prettyPrinted,.sortedKeys]),as:UTF8.self)
@@ -177,10 +231,21 @@ func perform(_ o:Obj,_ pid:Int32) throws {
             dialog.addButton(withTitle:"Allow once")
             app.activate(ignoringOtherApps:true)
             guard dialog.runModal() == .alertSecondButtonReturn else {throw Failure("Stopped by user")}
+            guard let expiry=request["expires"] as? Double,Date().timeIntervalSince1970*1000<expiry else {throw Failure("Approval expired. Review a new image.")}
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier==getpid() || NSWorkspace.shared.frontmostApplication?.processIdentifier==pid else {throw Failure("Another app is active.")}
+            if let dest=destination {
+                guard !escape(),!dest.isTerminated, dest.activate(options:[]) else {throw Failure("Could not switch applications.")}
+                try await Task.sleep(nanoseconds:500000000)
+                guard try front().processIdentifier==dest.processIdentifier else {throw Failure("Application did not come forward.")}
+                send(["ok":true]);return
+            }
             target.activate(options:[])
             try await Task.sleep(nanoseconds:350000000)
             guard NSDictionary(dictionary:focus).isEqual(to:focusContext(pid)) else {throw Failure("Window or control changed during approval.")}
-            try perform(action,pid)
+            guard bounds==CGDisplayBounds(displayID), CGDisplayIsActive(displayID) != 0 else {throw Failure("Display changed.")}
+            guard CGEventSource.secondsSinceLastEventType(.combinedSessionState,eventType:.mouseMoved)>0.22,
+                  CGEventSource.secondsSinceLastEventType(.combinedSessionState,eventType:.keyDown)>0.22 else {throw Failure("User activity detected. Input paused.")}
+            try perform(action,pid,bounds)
             send(["ok":true])
         }
     } catch { send(["error":(error as? Failure)?.message ?? error.localizedDescription]) }

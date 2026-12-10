@@ -157,6 +157,7 @@ export class StateStore {
       dotId: task.dotId || null, projectId: task.projectId || null, watchId: task.watchId || null,
       startedAt: task.startedAt,
       finishedAt: task.finishedAt || Date.now(),
+      activity:(task.stepHistory||[]).slice(-40).map(step=>({step:step.stepNumber,type:step.action?.type,verified:step.verified===true})),
       stepCount: task.totalSteps || (Array.isArray(task.stepHistory) ? task.stepHistory.length : 0),
       finalAnswer: task.finalAnswer || '',
       extractedData: task.extractedData || null,
@@ -541,6 +542,7 @@ export class StateStore {
       }
     }
 
+    if(await this.backend.get("operator_emergency_v10"))return {...merged, emergencyStop:true};
     return merged;
   }
 

@@ -1,6 +1,6 @@
 {
   "name": "operator",
-  "version": "9.0.1",
+  "version": "10.0.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,7 +10,9 @@
     "test:e2e": "node --test tests/e2e/*.test.js",
     "check": "node apps/extension/scripts/check-syntax.js",
     "desktop": "node apps/desktop/start.js",
-    "worker": "node apps/desktop/start.js --headless"
+    "worker": "node apps/desktop/start.js --headless",
+    "benchmark": "node scripts/benchmark.js",
+    "build:mac": "bash scripts/build-mac.sh"
   },
   "devDependencies": {
     "playwright-core": "1.62.1"

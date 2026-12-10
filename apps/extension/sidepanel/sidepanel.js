@@ -1,6 +1,7 @@
+import {workflow} from '../shared/workflows.js';
 // @ts-check
 import { getAsset, saveAsset } from '../media/library.js';
-import { API_PROVIDERS, MSG_TYPE, TASK_STATUS } from '../shared/types.js';
+import { API_PROVIDERS, MSG_TYPE, TASK_STATUS, MEMORY_TYPES } from '../shared/types.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -515,6 +516,7 @@ $('composer-form').addEventListener('submit', async (e) => {
       ? { recurring: false }
       : { recurring: true, intervalMinutes: Number(sched) };
 
+  if ($('run-scope').value==='background') Object.assign(options,{backgroundOnly:true,noRoute:true,useActiveTab:false});
   if (attachedVideo) {
     options.media = attachedVideo;
     options.noSplit = true;
@@ -557,7 +559,8 @@ $('btn-queue').addEventListener('click', async () => {
   const text = $('prompt-input').value.trim();
   if (!text) return;
   $('prompt-input').value = '';
-  await send(MSG_TYPE.QUEUE_TASK, { goal: text });
+  const result=await send(MSG_TYPE.QUEUE_TASK,{goal:text,options:$('run-scope').value==='background'?{backgroundOnly:true,useActiveTab:false}:{useActiveTab:true}});
+  if(!result?.ok)$('prompt-input').value=text;
 });
 $('btn-clear-queue').addEventListener('click', () => send(MSG_TYPE.CLEAR_QUEUE));
 $('btn-continue-cancel').addEventListener('click', () => {
@@ -994,12 +997,18 @@ function renderProjects(list) {
   el.querySelectorAll('[data-p-cancel]').forEach((b) => b.addEventListener('click', () => send('OPERATOR_CANCEL_PROJECT', { id: b.getAttribute('data-p-cancel') })));
   el.querySelectorAll('[data-p-dismiss]').forEach((b) => b.addEventListener('click', () => send('OPERATOR_DISMISS_PROJECT', { id: b.getAttribute('data-p-dismiss') })));
 }
-$('project-form')?.addEventListener('submit', (e) => {
+$('project-kind').onchange=()=>{
+  const kind=$('project-kind').value;
+  $('workflow-path').textContent=kind==='research'?'Research → Analysis → Writing → Review':workflow(kind,'preview').nodes.map(n=>n.role).join(' → ').replace(' → ',' + ');
+};
+$('project-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
   const topic = $('project-topic').value.trim();
   if (!topic) return;
-  $('project-topic').value = '';
-  send('OPERATOR_CREATE_PROJECT', { topic });
+  const kind=$('project-kind').value;
+  const result=await send('OPERATOR_CREATE_PROJECT',kind==='research'?{topic}:{spec:workflow(kind,topic),draftOnly:true});
+  if(result?.ok)$('project-topic').value='';
+  else $('workflow-path').textContent=result?.error||'Unable to start project';
 });
 
 function renderParallelState(ps) {
@@ -1164,3 +1173,30 @@ for (const [id, connect] of [['cloud-connect',true],['cloud-disconnect',false]])
   };
 }
 showPairing();
+
+const holdKey='operator_emergency_v10';
+function showHold(on){
+  $('hold-all').textContent=on?'Unlock':'Pause all';
+  $('hold-all').classList.toggle('held',!!on);
+  if(on)$('media-state').textContent='Automation paused. Unlock and resume tasks individually.';
+  else if($('media-state').textContent.startsWith('Automation paused'))$('media-state').textContent='';
+}
+chrome.storage.local.get(holdKey).then(data=>showHold(data[holdKey]));
+chrome.storage.onChanged.addListener((changes,area)=>{if(area==='local'&&changes[holdKey])showHold(changes[holdKey].newValue);});
+$('hold-all').onclick=async()=>{
+  const on=!(await chrome.storage.local.get(holdKey))[holdKey];
+  if(!on&&!confirm('Enable scheduled work and queued jobs again? Paused tasks still need individual resume.'))return;
+  const result=await chrome.runtime.sendMessage({type:'OPERATOR_HOLD',on});
+  if(!result?.ok)$('media-state').textContent=result?.error||'Could not change pause state.';
+};
+$('run-scope').onchange=()=>{
+  $('media-state').textContent=$('run-scope').value==='background'?'Uses a new inactive tab. Include the site in your request.':'Uses the selected page, including live chat watches.';
+};
+
+$('save-preference').onclick=async()=>{
+  const text=$('prompt-input').value.trim();
+  if(!text){$('media-state').textContent='Type a preference in Chat first.';return;}
+  if(!confirm('Remember this preference for future tasks? Relevant memories may be sent to your model. Do not save passwords or codes.'))return;
+  const result=await send(MSG_TYPE.ADD_MEMORY,{text,memoryType:MEMORY_TYPES.PREFERENCES});
+  if(result?.ok){$('prompt-input').value='';$('media-state').textContent='Saved. Edit or remove it in Memory.';}
+};
