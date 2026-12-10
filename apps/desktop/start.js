@@ -1,4 +1,5 @@
 import {createInterface} from 'node:readline';
+import {desktopTools} from './core/runner.js';
 import {connectMac} from './bridge.js';
 import { chromium } from 'playwright-core';
 import { homedir } from 'node:os';
@@ -22,6 +23,11 @@ try {
   const panel = browser.pages().find(p => p.url() === url) || await browser.newPage();
   if (!headless && process.platform === "darwin") await connectMac(panel,url,profile);
   await panel.goto(url);
+  if (!headless && process.platform !== 'darwin') {
+    await panel.exposeBinding('operatorDesktop',desktopTools(panel,url,async()=>{
+      throw Error('This step requires the macOS adapter.');
+    }));
+  }
   if (!headless) await panel.bringToFront();
   console.log(headless ? 'Dedicated browser is running with its saved pairing.' : 'Operator workspace opened. Configure the model and optional device pairing in Settings.');
   const close = () => { browser.close().catch(() => {}); };

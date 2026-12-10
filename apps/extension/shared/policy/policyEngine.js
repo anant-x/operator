@@ -289,7 +289,6 @@ export function evaluateActionPolicy(
     }
     const autoWatchAllowed =
       (mode === PERMISSION_MODE.ALWAYS_ALLOW_TRUSTED && isCurrentTrusted) ||
-      (currentHost === 'web.whatsapp.com' && settings.whatsappAutoApprove === true) ||
       Boolean(settings.freeMode);
     if (!autoWatchAllowed) {
       return {
@@ -348,8 +347,7 @@ export function evaluateActionPolicy(
     }
   }
 
-  // WhatsApp Web High-Autonomy Mode: routine replies are pre-approved when whatsappAutoApprove is enabled,
-  // EXCEPT messages involving money transfers, financial commitments, legal agreements, or permanent deletion.
+  // Watch consent lets us prepare a reply. The user still approves every send.
   if (currentHost === 'web.whatsapp.com') {
     const isSendAction =
       (action.type === ACTION_TYPE.CLICK && /\b(send)\b/i.test(elementText)) ||
@@ -368,16 +366,6 @@ export function evaluateActionPolicy(
           policyRule: 'whatsapp_high_stakes_mandatory',
         };
       }
-      if (taskContext.autoReplyConsent || settings.whatsappAutoApprove === true) {
-        return {
-          blocked: false,
-          requiresApproval: false,
-          reason: 'Pre-approved routine WhatsApp reply.',
-          riskLevel: 'low',
-          mandatory: false,
-          policyRule: 'whatsapp_auto_approved',
-        };
-      }
       return {
         blocked: false,
         requiresApproval: true,
@@ -389,6 +377,11 @@ export function evaluateActionPolicy(
     }
   }
 
+  if (isReplySend(action,elementText) && (taskContext.autoReply ||
+      /\b(send|message|post|reply|publish|forward)\b/i.test(elementText) ||
+      /^(mail\.google\.com|outlook\.(live|office)\.com|app\.slack\.com)$/.test(currentHost))) {
+    return { blocked:false,requiresApproval:true,reason:'Confirm the outgoing message and recipient.',riskLevel:'high',mandatory:true,policyRule:'outgoing_confirmation' };
+  }
   // Check critical, high, academic, and messaging actions
   if (
     action.type === ACTION_TYPE.CLICK ||
@@ -466,7 +459,7 @@ export function evaluateActionPolicy(
       return { blocked: false, requiresApproval: false, reason: '', riskLevel: 'low', mandatory: false, policyRule: 'trusted_site_allowed' };
     }
 
-    if (!settings.freeMode && !(taskContext.autoReplyConsent && isReplySend(action, elementText)) && settings.requireApprovalForForms !== false) {
+    if (!settings.freeMode && settings.requireApprovalForForms !== false) {
       for (const pattern of MEDIUM_RISK_KEYWORDS) {
         if (pattern.test(elementText)) {
           return {

@@ -421,3 +421,16 @@ body.dark .live-pill { background: #2c2c2e; border: 1px solid var(--border); }
 
 #watch-phrase {border:1px solid var(--border);border-radius:8px;padding:8px;background:var(--surface-muted);color:inherit;max-width:100%}
 #run-scope {font-weight:650;color:var(--primary)}
+#computer {width:min(680px,94vw);color:var(--text);background:var(--surface-solid);padding:24px}
+#computer h2 {font-size:23px;letter-spacing:-.6px;margin:18px 0 6px}
+.computer-top,.computer-row {display:flex;flex-wrap:wrap;align-items:center;gap:8px;justify-content:space-between}
+.computer-top span {letter-spacing:.14em;font-weight:700;font-size:10px;color:var(--primary)}
+#computer textarea {font:inherit;resize:vertical;background:var(--surface-muted);color:inherit;padding:12px;border:1px solid var(--border);border-radius:10px;width:100%;margin:8px 0}
+#computer #computer-json,#computer pre {font:12px/1.55 ui-monospace,monospace;white-space:pre-wrap;overflow:auto;overflow-wrap:anywhere;max-height:240px}
+#computer pre,#computer details {background:var(--surface-muted);padding:10px;border-radius:9px;margin:6px 0}
+#computer summary {cursor:pointer;font-weight:600}
+#computer li {overflow-wrap:anywhere}
+#computer li[data-done] {color:#268260}
+#computer-review {border:2px solid #df942b;border-radius:12px;padding:14px}
+#computer-status {font-weight:600;overflow-wrap:anywhere}
+#computer button {white-space:normal;overflow-wrap:anywhere}

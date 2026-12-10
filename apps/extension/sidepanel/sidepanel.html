@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Operator — Personal AI OS</title>
+    <title>Operator — Computer workspace</title>
     <link rel="stylesheet" href="sidepanel.css" />
   </head>
   <body>
@@ -13,7 +13,7 @@
         <div class="brand">
           <div class="logo-orb" aria-hidden="true"></div>
           <div>
-            <div class="brand-title">Operator 10</div>
+            <div class="brand-title">Operator 11</div>
             <div class="brand-sub" id="backend-status">Checking AI connection…</div>
           </div>
         </div>
@@ -148,7 +148,8 @@
             <span class="hint" id="media-state" role="status"></span>
           </div>
           <div class="composer-meta-row">
-            <button type="button" class="btn btn-xs btn-secondary" id="mac-start">Run on Mac</button>
+            <button type="button" class="btn btn-xs btn-primary" id="computer-open">Computer</button>
+            <button type="button" class="btn btn-xs btn-secondary" id="mac-start">Vision fallback</button>
             <button type="button" class="btn btn-xs btn-secondary" id="mac-check">Check access</button>
             <button type="button" class="btn btn-xs btn-secondary" id="mac-history">Mac history</button>
             <button type="button" class="btn btn-xs btn-secondary" id="mac-tools">Screen tools</button>
@@ -467,7 +468,6 @@
           <div class="field-grid"><button type="button" class="btn btn-secondary" id="connect-mail">Connect Gmail</button><button type="button" class="btn btn-secondary" id="disconnect-mail">Disconnect Gmail</button></div>
           <p id="mail-status" role="status" class="hint"></p>
           <label class="checkbox-row"><input type="checkbox" name="useVision" /><span>Vision mode (capture screenshots)</span></label>
-          <label class="checkbox-row"><input type="checkbox" name="whatsappAutoApprove" /><span>WhatsApp High-Autonomy (auto-send routine replies; still confirms money/legal/deletion)</span></label>
           <label class="checkbox-row"><input type="checkbox" name="freeMode" /><span>Auto-approve low-risk navigation (mandatory safety always stays on)</span></label>
           <label class="checkbox-row"><input type="checkbox" name="requireApprovalForForms" /><span>Require approval for form submissions</span></label>
           <label class="checkbox-row"><input type="checkbox" name="requireApprovalCrossDomain" /><span>Require approval for cross-domain jumps</span></label>
@@ -517,6 +517,23 @@
       </div>
     </div>
 
+    <script type="module" src="computer.js"></script>
+    <dialog id="computer" class="workspace-sheet">
+      <div class="computer-top"><span>OPERATOR / COMPUTER</span><button class="btn btn-xs btn-secondary" id="computer-close">Close</button></div>
+      <h2>Plan a desktop task</h2>
+      <p id="computer-root"></p>
+      <textarea id="computer-goal" aria-label="Computer goal" placeholder="List PDFs in my workspace, or read the unread count in Mail" rows="2"></textarea>
+      <div class="computer-row"><button id="computer-plan" class="btn btn-primary">Plan from goal</button><select id="computer-example" aria-label="Local recipes"><option value="">Local recipes…</option></select></div>
+      <p>Planning sends only the goal to your configured model. Local recipes need no model. Preview before running. Tool results stay local unless a reviewed step transfers data.</p>
+      <details id="computer-editor"><summary>Edit steps</summary><textarea id="computer-json" aria-label="Steps JSON" rows="7">[{"op":"list"}]</textarea></details>
+      <div class="computer-row"><button id="computer-preview" class="btn btn-secondary">Preview</button><button id="computer-run" class="btn btn-primary" disabled>Run plan</button><button id="computer-stop" class="btn btn-secondary">Stop</button></div>
+      <p id="computer-status" role="status"></p>
+      <ol id="computer-steps"></ol>
+      <section id="computer-review" hidden><strong>Review this operation</strong><pre id="computer-detail"></pre><button id="computer-allow" class="btn btn-primary">Allow once</button><button id="computer-deny" class="btn btn-secondary">Cancel</button></section>
+      <section id="computer-results"></section>
+      <details><summary>Saved skills</summary><p>Save a finished plan locally. Text and tool arguments in the plan are saved. Review it again before reuse.</p><button class="btn btn-secondary" id="computer-save" disabled>Save as skill</button><div id="computer-skills"></div></details>
+      <details><summary>Restore files</summary><p>Undo one verified file operation at a time, latest first. Later changes are protected.</p><div id="computer-undo"></div></details>
+    </dialog>
     <dialog id="screen-tools" class="workspace-sheet">
       <button id="screen-close" class="btn btn-xs btn-secondary">Close</button>
       <h2>Screen tools</h2>

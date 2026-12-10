@@ -1,4 +1,5 @@
 import Cocoa
+import PDFKit
 import Vision
 import ApplicationServices
 import ScreenCaptureKit
@@ -146,6 +147,81 @@ func encodedFrame(_ image:CGImage) throws -> String {
     guard ok else {throw Failure("Test window captured but text was not recognized.")}
     send(["ok":true,"width":image.width,"height":image.height,"input":AXIsProcessTrusted()])
 }
+func axAttr(_ e:AXUIElement,_ name:String)->CFTypeRef? {
+    var value:CFTypeRef?
+    return AXUIElementCopyAttributeValue(e,name as CFString,&value) == .success ? value:nil
+}
+func axText(_ e:AXUIElement,_ name:String)->String {
+    return String(((axAttr(e,name) as? String) ?? "").prefix(180))
+}
+func axLabel(_ e:AXUIElement)->String {
+    for name in [kAXTitleAttribute,kAXDescriptionAttribute,kAXPlaceholderValueAttribute,kAXIdentifierAttribute] {
+        let label=axText(e,name)
+        if !label.isEmpty{return label}
+    }
+    return ""
+}
+func walkControls(_ root:AXUIElement)->[(AXUIElement,String,String)]{
+    var queue=[root],index=0
+    var rows:[(AXUIElement,String,String)]=[]
+    while index<queue.count && index<450 && rows.count<120 {
+        let el=queue[index]; index+=1
+        if axText(el,kAXSubroleAttribute)=="AXSecureTextField"{continue}
+        let role=axText(el,kAXRoleAttribute)
+        let label=axLabel(el)
+        if !label.isEmpty && !role.isEmpty {rows.append((el,role,label))}
+        if let children=axAttr(el,kAXChildrenAttribute) as? [AXUIElement] {
+            queue.append(contentsOf:children.prefix(max(0,450-queue.count)))
+        }
+    }
+    return rows
+}
+@MainActor func structured(_ req:Obj) throws -> Obj {
+    guard AXIsProcessTrusted() else {
+        _=AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt":true] as CFDictionary)
+        throw Failure("Enable Accessibility for the Operator launcher and reopen it.")
+    }
+    guard let name=req["app"] as? String,!name.isEmpty else {throw Failure("Specify a running app.")}
+    let apps=NSWorkspace.shared.runningApplications.filter{$0.activationPolicy == .regular && $0.localizedName==name}
+    guard apps.count==1,let target=apps.first else {throw Failure("Open exactly one matching application.")}
+    let app=AXUIElementCreateApplication(target.processIdentifier)
+    AXUIElementSetMessagingTimeout(app,1)
+    let windows=axAttr(app,kAXWindowsAttribute) as? [AXUIElement] ?? []
+    let titles=windows.map{axText($0,kAXTitleAttribute)}
+    let title=req["window"] as? String ?? ""
+    let mode=req["op"] as? String ?? ""
+    if mode=="windows" {return ["app":name,"windows":titles]}
+    let matches=windows.filter{title.isEmpty || axText($0,kAXTitleAttribute)==title}
+    let root:AXUIElement
+    if title=="@menu" {
+        guard let menu=axAttr(app,kAXMenuBarAttribute) else {throw Failure("No menu available.")}
+        root=menu as! AXUIElement
+    }else{
+        guard matches.count==1,let win=matches.first else {throw Failure("Provide an exact unique window title from windows.")}
+        root=win
+    }
+    let rows=walkControls(root)
+    if mode=="controls" {return ["app":name,"window":title,"controls":rows.map{["role":$0.1,"label":$0.2]}]}
+    guard let label=req["label"] as? String,!label.isEmpty else {throw Failure("Choose a named control.")}
+    let found=rows.filter{$0.2==label && (req["role"]==nil || req["role"] as? String==$0.1)}
+    guard found.count==1,let row=found.first else {throw Failure("No unique matching accessible control. Reinspect the window.")}
+    let el=row.0
+    guard axText(el,kAXSubroleAttribute) != "AXSecureTextField",!target.isTerminated else {throw Failure("Control unavailable.")}
+    if mode=="setField" {
+        guard ["AXTextArea","AXTextField"].contains(row.1),let text=req["text"] as? String,text.count<8000 else {throw Failure("Unsupported field or value.")}
+        guard AXUIElementSetAttributeValue(el,kAXValueAttribute as CFString,text as CFString) == .success else {throw Failure("The app refused the field change.")}
+        guard axAttr(el,kAXValueAttribute) as? String==text else {throw Failure("Field change unconfirmed. Check before retrying.")}
+        return ["verified":true,"label":label]
+    }
+    if mode=="press" {
+        guard ["AXButton","AXMenuItem","AXCheckBox","AXRadioButton","AXPopUpButton"].contains(row.1) else {throw Failure("Unsupported control role.")}
+        let before=axText(el,kAXTitleAttribute)
+        guard AXUIElementPerformAction(el,kAXPressAction as CFString) == .success else {throw Failure("Press not confirmed. Inspect the app before retrying.")}
+        return ["issued":true,"verified":false,"label":before,"detail":"Press issued. Verify final state separately."]
+    }
+    throw Failure("Unsupported structured operation.")
+}
+
 @main struct Helper {
  @MainActor static func main() async {
     let app=NSApplication.shared
@@ -154,9 +230,25 @@ func encodedFrame(_ image:CGImage) throws -> String {
         if CommandLine.arguments.contains("--status") {
             send(["screen":CGPreflightScreenCaptureAccess(),"input":AXIsProcessTrusted()]);return
         }
-        guard CGPreflightScreenCaptureAccess() else { _=CGRequestScreenCaptureAccess();throw Failure("Allow Screen Recording in Privacy & Security, then reopen Operator.") }
         guard let line=readLine(),let request=try JSONSerialization.jsonObject(with:Data(line.utf8)) as? Obj else {return}
         let mode=request["action"] as? String
+        if mode=="pdfText" {
+            guard let path=request["path"] as? String, let doc=PDFDocument(url:URL(fileURLWithPath:path)), !doc.isLocked,
+                  doc.pageCount<=100,let text=doc.string,!text.isEmpty,text.utf8.count<=131072 else {throw Failure("Use a text PDF up to 100 pages and 128 KiB extracted text.")}
+            send(["text":text,"pages":doc.pageCount]);return
+        }
+        if mode=="clipboardWrite" {
+            guard let text=request["text"] as? String else {throw Failure("Missing clipboard text.")}
+            let board=NSPasteboard.general
+            board.clearContents()
+            guard board.setString(text,forType:.string),board.string(forType:.string)==text else {throw Failure("Clipboard write unverified.")}
+            send(["verified":true]);return
+        }
+        if mode=="structured" {send(try structured(request));return}
+        if mode=="apps" {
+            send(["apps":NSWorkspace.shared.runningApplications.filter{$0.activationPolicy == .regular}.compactMap{$0.localizedName}.sorted()]);return
+        }
+        guard CGPreflightScreenCaptureAccess() else { _=CGRequestScreenCaptureAccess();throw Failure("Allow Screen Recording in Privacy & Security, then reopen Operator.") }
         if mode=="test" {try await selfTest();return}
         if mode=="sources" || mode=="inspect" {
             let list=try await SCShareableContent.excludingDesktopWindows(true,onScreenWindowsOnly:true)

@@ -15,9 +15,10 @@ test('manual agent sending on WhatsApp needs approval by default', () => {
   const r = evaluateActionPolicy(send, box, {}, S, wa, { goal: 'message him' });
   assert.equal(r.requiresApproval, true);
 });
-test('consented auto-reply may send a routine reply', () => {
+test('watch consent still requires confirmation before a routine send', () => {
   const r = evaluateActionPolicy(send, box, {}, S, wa, { autoReply: true, autoReplyConsent: true, goal: 'reply' });
-  assert.equal(r.requiresApproval, false);
+  assert.equal(r.requiresApproval, true);
+  assert.equal(r.mandatory, true);
 });
 test('auto-reply WITHOUT consent still needs approval', () => {
   const r = evaluateActionPolicy(send, box, {}, S, wa, { autoReply: true, autoReplyConsent: false, goal: 'reply' });

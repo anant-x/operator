@@ -61,6 +61,7 @@ async function execute(goal,saved){
     await window.operatorMac({kind:'start',limit,allowed:destinations.map(w=>w.pid),display:Number(get('display-list').value)||undefined});
     await recordJob(job,'Started');
     const history=[];
+    let priorImage=null,unchanged=0;
     for(let i=5;i>0;i--){
       signal.throwIfAborted();
       status.textContent='Switch to your Mac app • '+i+'s';
@@ -72,7 +73,12 @@ async function execute(goal,saved){
       const {app,image,focus,labels}=await window.operatorMac({kind:'capture'});
       job.app=app;
       signal.throwIfAborted();
-      const step=await macStep(settings,{goal,app,focus,labels,destinations,recovery,previous:history.slice(-8)},image,signal);
+      const same=Boolean(priorImage && priorImage===image);
+      unchanged=same?unchanged+1:0;
+      if(unchanged>=2)throw Error('Screen unchanged after two inputs. Inspect the application before continuing.');
+      const step=await macStep(settings,{goal,app,focus,labels,destinations,recovery,previous:history.slice(-8),unchanged:same},same?null:image,signal);
+      priorImage=image;
+      if(same && !['done','help'].includes(step.action) && JSON.stringify(step)===JSON.stringify(history.at(-1)))throw Error('No visible change. Repeating this input could duplicate an action.');
       signal.throwIfAborted();
       if(step.action==='help')throw Error(step.evidence||'Needs your help.');
       if(step.action==='done'){

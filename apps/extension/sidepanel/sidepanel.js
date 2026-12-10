@@ -572,8 +572,13 @@ $('btn-pause').addEventListener('click', () => send(MSG_TYPE.PAUSE_TASK));
 $('btn-resume').addEventListener('click', () => send(MSG_TYPE.RESUME_TASK));
 $('btn-stop').addEventListener('click', () => send(MSG_TYPE.STOP_TASK));
 $('btn-retry').addEventListener('click', () => send(MSG_TYPE.RETRY_TASK));
-$('btn-approve').addEventListener('click', () => send(MSG_TYPE.APPROVE_ACTION));
-$('btn-reject').addEventListener('click', () => send(MSG_TYPE.REJECT_ACTION));
+function reviewCurrent(type) {
+  const taskId = appState?.currentTask?.id;
+  const agent = appState?.parallelState?.agents?.find(a => a.taskId === taskId);
+  if (agent && taskId) return send(type, { agentId: agent.id, taskId });
+}
+$('btn-approve').addEventListener('click', () => reviewCurrent(MSG_TYPE.APPROVE_ACTION));
+$('btn-reject').addEventListener('click', () => reviewCurrent(MSG_TYPE.REJECT_ACTION));
 
 $('permission-mode-select')?.addEventListener('change', async (e) => {
   await send(MSG_TYPE.SET_PERMISSION_MODE, { mode: e.target.value });

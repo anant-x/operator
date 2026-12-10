@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { createServer } from 'node:http';
 const { chromium } = createRequire(import.meta.url)(process.env.OPERATOR_PLAYWRIGHT || 'playwright-core');
 
-test('three incoming WhatsApp turns produce three distinct outgoing replies', { timeout:80000 }, async t => {
+test('three incoming WhatsApp turns require three approved outgoing replies', { timeout:80000 }, async t => {
   const temp = await mkdtemp(join(tmpdir(),'operator-chat-'));
   const server = createServer(async (req,res) => {
     res.setHeader('content-type','application/json');
@@ -52,6 +52,18 @@ test('three incoming WhatsApp turns produce three distinct outgoing replies', { 
   assert.equal(result.routed,'chat_reply',result.error);
   for (const [i,text] of ['lunch?','meet at five?','bring tea?'].entries()) {
     await chat.evaluate(text => window.addMessage(false,text), text);
+    const {id,taskId}=await panel.evaluate(async()=>{
+      for(let n=0;n<200;n++){
+        const {state}=await chrome.runtime.sendMessage({type:'OPERATOR_GET_STATE'});
+        const agent=state.parallelState.agents.find(a=>a.status==='waiting_approval');
+        if(agent)return agent;
+        await new Promise(resolve=>setTimeout(resolve,100));
+      }
+      throw Error('No approval appeared');
+    });
+    assert.equal(await chat.locator('.message-out').count(),i);
+    const response=await panel.evaluate(({id,taskId})=>chrome.runtime.sendMessage({type:'OPERATOR_APPROVE_ACTION',agentId:id,taskId}),{id,taskId});
+    assert.equal(response.task?.id,taskId,response.error);
     await chat.waitForFunction(count => document.querySelectorAll('.message-out').length >= count,i+1,{timeout:16000});
   }
   await chat.waitForTimeout(5100);

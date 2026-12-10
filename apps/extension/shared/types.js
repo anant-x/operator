@@ -324,7 +324,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   universityMode: true,
   onboardingCompleted: false,
   emergencyStop: false,
-  whatsappAutoApprove: false, // sending as you needs per-chat consent (created when you ask for auto-reply)
+  whatsappAutoApprove: false, // legacy field ignored, confirmation required for sends
 });
 
 export const DEFAULT_PROFILE = Object.freeze({

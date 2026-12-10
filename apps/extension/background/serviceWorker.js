@@ -446,7 +446,7 @@ async function routeGoal(goal, options = {}) {
         stopAfterTrigger: false,
       });
       const who = contactFilter || probe.contact || 'the open chat';
-      const answer = `Live auto-reply is ON for ${who}. I'll read each NEW message there and reply in your style, one reply per message, without repeating myself. I never reply to old messages, and I won't answer anything about money, codes/passwords or "are you a bot?" — I'll alert you instead. Keep this tab open. Pause or remove it any time in the Live tab.${contactFilter ? ` (Only the chat with "${contactFilter}" is handled — open it if it isn't.)` : ''}`;
+      const answer = `Reply monitoring is ON for ${who}. I will prepare responses to new messages and ask before sending. I never reply to old messages, and I won't answer anything about money, codes/passwords or "are you a bot?" — I'll alert you instead. Keep this tab open. Pause or remove it any time in the Live tab.${contactFilter ? ` (Only the chat with "${contactFilter}" is handled — open it if it isn't.)` : ''}`;
       return { routed: 'chat_reply', answer, extra: { routed: 'chat_reply', detail: 'Live auto-reply started' } };
     }
   }
@@ -815,9 +815,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse({ ok: true, task: await pool.retry(message.agentId) });
         break;
       case MSG_TYPE.APPROVE_ACTION:
+        if (message.taskId && pool.get(message.agentId)?.store.task?.id !== message.taskId) throw Error('Task changed. Review again.');
         sendResponse({ ok: true, task: await pool.approve(message.agentId) });
         break;
       case MSG_TYPE.REJECT_ACTION:
+        if (message.taskId && pool.get(message.agentId)?.store.task?.id !== message.taskId) throw Error('Task changed. Review again.');
         sendResponse({ ok: true, task: await pool.reject(message.agentId, message.reason) });
         break;
       case MSG_TYPE.USER_REPLY:

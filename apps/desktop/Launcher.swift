@@ -9,7 +9,7 @@ import Carbon
     var closing=false
     func alert(_ message:String) {
         let dialog=NSAlert()
-        dialog.messageText="Operator 10"
+        dialog.messageText="Operator 11"
         dialog.informativeText=message
         dialog.runModal()
     }

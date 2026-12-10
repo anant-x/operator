@@ -1,3 +1,5 @@
+import {desktopTools} from './core/runner.js';
+import {macPlatform} from './core/platform.js';
 import {execFile} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
@@ -97,6 +99,7 @@ export async function connectMac(panel,url,profile){
   };
   const bridge=desktopBridge(panel,url,invoke);
   await panel.exposeBinding('operatorMac',bridge);
+  await panel.exposeBinding('operatorDesktop',desktopTools(panel,url,macPlatform(invoke)));
   const cancel=()=>bridge({page:panel,frame:panel.mainFrame()},{kind:'stop'}).catch(()=>{});
   panel.on('close',cancel);
   panel.on('framenavigated',frame=>{if(frame===panel.mainFrame()) cancel();});
