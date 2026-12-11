@@ -1,0 +1,102 @@
+name: Release
+# Publishes every download the README links to (Chrome extension, full project,
+# Apple silicon app). Runs when main gets a version in package.json that has no
+# release yet, so merging a version bump is all it takes. Tags or a manual run work too.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish (e.g. v12.0.0)
+        required: true
+permissions:
+  contents: write
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      needed: ${{ steps.v.outputs.needed }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" = workflow_dispatch ]; then tag="${{ inputs.tag }}"
+          elif [ "${{ github.ref_type }}" = tag ]; then tag="${{ github.ref_name }}"
+          else tag="v$(node -p "require('./package.json').version")"; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          # On main, skip versions that already have a release with downloads.
+          if [ "${{ github.ref_type }}" != tag ] && [ "${{ github.event_name }}" = push ] && \
+             [ "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets | length' 2>/dev/null || echo 0)" -gt 0 ]; then
+            echo "needed=false" >> "$GITHUB_OUTPUT"; echo "$tag is already published."
+          else echo "needed=true" >> "$GITHUB_OUTPUT"; fi
+  package:
+    needs: check
+    if: needs.check.outputs.needed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - run: npm test
+      - name: Package extension and project
+        run: |
+          v=$(node -p "require('./package.json').version.split('.')[0]")
+          mkdir -p artifacts stage
+          cp -R apps/extension "stage/Operator-v$v-extension"
+          (cd stage && zip -qr "../artifacts/Operator-v$v-extension.zip" "Operator-v$v-extension")
+          git archive --format=zip --prefix="Operator-v$v/" -o "artifacts/Operator-v$v.zip" HEAD
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: artifacts/*
+  mac:
+    needs: check
+    if: needs.check.outputs.needed == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - run: bash scripts/build-mac.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: artifacts/*.zip
+  publish:
+    needs: [check, package, mac]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
+        run: |
+          cd dist && sha256sum *.zip > SHA256SUMS && cat SHA256SUMS
+          notes="Operator ${TAG#v}: full-screen Autopilot, the luxe redesign and bug fixes.
+
+          ### Downloads
+          - **Operator-v*-extension.zip**: unzip, then Chrome Extensions → Developer mode → Load unpacked → select the folder containing manifest.json.
+          - **Operator-v*-mac-arm64.zip**: Apple silicon menu app with Autopilot (macOS 14+, locally signed, not notarized: right-click → Open the first time).
+          - **Operator-v*.zip**: full source project. Run \`npm ci\` then \`npm run desktop\`."
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" *.zip SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" *.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Operator ${TAG#v}" --notes "$notes"
+          fi

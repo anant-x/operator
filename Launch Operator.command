@@ -6,7 +6,7 @@ if ! command -v node >/dev/null || ! command -v npm >/dev/null; then
   read -k 1
   exit 1
 fi
-if [[ ! -d node_modules/playwright-core ]]; then
+if [[ ! -d node_modules/playwright-core || ! -d node_modules/@anthropic-ai/sdk ]]; then
   npm ci --ignore-scripts --no-audit --no-fund
 fi
 if [[ -z "${OPERATOR_CHROMIUM:-}" && -x "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser" ]]; then

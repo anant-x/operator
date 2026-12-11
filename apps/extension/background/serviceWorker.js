@@ -9,7 +9,7 @@ import { AgentPool, splitInstruction, splitIndependent } from './agentPool.js';
 import { TaskNotifier } from './notifier.js';
 import { WatchManager } from './watcher.js';
 import { DotManager } from './dots/dotManager.js';
-import { PolyUCanvasClient } from './canvas/canvasClient.js';
+import { PolyUCanvasClient, normalizeCanvasUrl } from './canvas/canvasClient.js';
 import { parseDocument } from '../shared/files/documentParser.js';
 import { parseDomainList } from '../shared/policy/policyEngine.js';
 import { searchChats } from '../shared/memory.js';
@@ -732,12 +732,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
       case MSG_TYPE.SYNC_CANVAS: {
         const prev = await defaultStore.getCanvasData();
-        const client = new PolyUCanvasClient();
+        const { canvasBaseUrl } = await defaultStore.getSettings();
+        const client = new PolyUCanvasClient({ baseUrl: normalizeCanvasUrl(canvasBaseUrl) });
         const synced = await client.syncAll(prev.assignmentStatuses || {});
         const prevIds = new Set((prev.assignments || []).map((a) => a.id));
         const newOnes = synced.assignments.filter((a) => !prevIds.has(a.id));
         if (newOnes.length > 0) {
-          pushNotification('PolyU Canvas Update', `${newOnes.length} new assignment(s) posted: ${newOnes[0].title}`);
+          pushNotification('Canvas Update', `${newOnes.length} new assignment(s) posted: ${newOnes[0].title}`);
         }
         await defaultStore.saveCanvasData(synced);
         sendResponse({ ok: true, canvasData: synced, state: await emitFull() });

@@ -19,7 +19,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run check
       - run: npm test
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg xvfb xdotool imagemagick
       - run: npx --no-install playwright-core install --with-deps chromium
       - run: node --test --test-concurrency=2 tests/e2e/*.test.js
   native:

@@ -1,6 +1,8 @@
 import {createInterface} from 'node:readline';
 import {desktopTools} from './core/runner.js';
 import {connectMac} from './bridge.js';
+import {autopilotBridge,windowControl} from './autopilot/bridge.js';
+import {linuxDriver,macDriver} from './autopilot/drivers.js';
 import { chromium } from 'playwright-core';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -21,7 +23,19 @@ try {
   if (!worker.url().endsWith('/background/serviceWorker.js')) throw new Error('The dedicated profile did not load Operator.');
   const url = new URL('/sidepanel/sidepanel.html',worker.url()).href;
   const panel = browser.pages().find(p => p.url() === url) || await browser.newPage();
-  if (!headless && process.platform === "darwin") await connectMac(panel,url,profile);
+  let macInvoke;
+  if (!headless && process.platform === "darwin") macInvoke = await connectMac(panel,url,profile);
+  if (!headless) {
+    const win = await windowControl(panel).catch(() => null);
+    await panel.exposeBinding('operatorAutopilot', autopilotBridge(panel, url, {
+      window: win,
+      makeDriver: () => {
+        if (process.platform === 'darwin') return macDriver(macInvoke);
+        if (process.platform === 'linux') return linuxDriver();
+        throw Error('Autopilot currently supports macOS and Linux.');
+      },
+    }));
+  }
   await panel.goto(url);
   if (!headless && process.platform !== 'darwin') {
     await panel.exposeBinding('operatorDesktop',desktopTools(panel,url,async()=>{

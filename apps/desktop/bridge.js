@@ -103,4 +103,5 @@ export async function connectMac(panel,url,profile){
   const cancel=()=>bridge({page:panel,frame:panel.mainFrame()},{kind:'stop'}).catch(()=>{});
   panel.on('close',cancel);
   panel.on('framenavigated',frame=>{if(frame===panel.mainFrame()) cancel();});
+  return invoke;
 }
