@@ -4,6 +4,15 @@ import { DocumentIndex, parseDocument } from '../../shared/files/documentParser.
 
 export const POLYU_CANVAS_BASE = 'https://canvas.polyu.edu.hk';
 
+/** Accept a school Canvas address such as "canvas.school.edu" or "https://school.instructure.com/". */
+export function normalizeCanvasUrl(value) {
+  const raw = String(value || '').trim() || POLYU_CANVAS_BASE;
+  let url;
+  try { url = new URL(/^https?:\/\//i.test(raw) ? raw : 'https://' + raw); } catch { throw new Error('Enter your Canvas address, e.g. https://canvas.school.edu'); }
+  if (url.protocol !== 'https:') throw new Error('Canvas address must use https.');
+  return url.origin;
+}
+
 export function stripHtml(html = '') {
   return String(html || '')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
@@ -52,7 +61,7 @@ export class PolyUCanvasClient {
         headers: { Accept: 'application/json' },
       });
       if (res.status === 401 || res.status === 403) {
-        throw new Error('Not signed in to PolyU Canvas. Please log in at https://canvas.polyu.edu.hk in a tab first.');
+        throw new Error(`Not signed in to Canvas. Please log in at ${this.baseUrl} in a tab first.`);
       }
       if (!res.ok) {
         throw new Error(`Canvas API error (${res.status}) on ${nextUrl}`);

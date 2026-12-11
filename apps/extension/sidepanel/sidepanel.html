@@ -13,7 +13,7 @@
         <div class="brand">
           <div class="logo-orb" aria-hidden="true"></div>
           <div>
-            <div class="brand-title">Operator 11</div>
+            <div class="brand-title">Operator 12</div>
             <div class="brand-sub" id="backend-status">Checking AI connection…</div>
           </div>
         </div>
@@ -51,10 +51,11 @@
 
       <!-- Apple Segmented Control -->
       <div class="segmented-wrap">
-        <nav class="segmented-control" role="tablist" style="grid-template-columns: repeat(5, 1fr);">
+        <nav class="segmented-control" role="tablist" style="grid-template-columns: repeat(6, 1fr);">
           <button class="seg-tab active" data-tab="agent" role="tab">Chat</button>
+          <button class="seg-tab seg-tab-lux" data-tab="autopilot" role="tab">Autopilot</button>
           <button class="seg-tab" data-tab="command" role="tab">Command <span class="seg-badge" id="parallel-active-badge">0</span></button>
-          <button class="seg-tab" data-tab="university" role="tab">PolyU</button>
+          <button class="seg-tab" data-tab="university" role="tab">Canvas</button>
           <button class="seg-tab" data-tab="dots" role="tab">Dots <span class="seg-badge" id="dots-count-badge">3</span></button>
           <button class="seg-tab" data-tab="you" role="tab">Memory</button>
         </nav>
@@ -205,12 +206,99 @@
         <div class="form-footer"><button type="button" class="btn btn-xs btn-secondary hidden" id="btn-dismiss-finished">Clear finished</button></div>
       </main>
 
+      <!-- TAB: AUTOPILOT (full-screen computer agent) -->
+      <main class="tab-panel" id="panel-autopilot">
+        <section class="lux-hero">
+          <div class="lux-crest" aria-hidden="true"><span></span></div>
+          <div>
+            <p class="lux-eyebrow">Operator · Autopilot</p>
+            <h2 class="lux-title">Your computer, handled.</h2>
+            <p class="lux-sub">Operator sees your whole screen and drives the mouse and keyboard on its own: apps, websites, files, downloads, games and coursework. Hold <kbd>Esc</kbd> or press Stop at any time.</p>
+          </div>
+        </section>
+
+        <section class="apple-card lux-card" id="ap-compose">
+          <label class="lux-label" for="ap-goal">What should Operator do?</label>
+          <textarea id="ap-goal" rows="3" placeholder="e.g. Open my Canvas course, download every lecture PDF into a folder called Week 5, then summarise what's due this week."></textarea>
+          <div class="ap-chips">
+            <button type="button" class="chip lux-chip" data-ap="Open my Canvas dashboard, list everything due in the next 7 days with dates, and download all new course files.">Canvas: what's due + files</button>
+            <button type="button" class="chip lux-chip" data-ap="Tidy my Desktop: create folders by file type (Images, Documents, Archives, Other) and move the files into them.">Tidy my Desktop</button>
+            <button type="button" class="chip lux-chip" data-ap="Open play2048.co in the browser and play until you reach 512 or lose, then tell me the score.">Play 2048</button>
+            <button type="button" class="chip lux-chip" data-ap="Search for the three best-reviewed noise-cancelling headphones under $200, compare them in a table and save it as a note.">Research &amp; compare</button>
+          </div>
+          <div class="ap-grid">
+            <label>Autonomy
+              <select id="ap-autonomy">
+                <option value="balanced" selected>Balanced: asks before sending, submitting, deleting</option>
+                <option value="full">Full: acts alone (purchases &amp; logins still ask)</option>
+                <option value="supervised">Supervised: approve every click</option>
+              </select>
+            </label>
+            <label>Intelligence
+              <select id="ap-model">
+                <option value="claude-opus-5-5" selected>Claude Opus 5.5 · best</option>
+                <option value="claude-sonnet-5-5">Claude Sonnet 5.5 · fast</option>
+                <option value="claude-haiku-5-5">Claude Haiku 5.5 · cheapest</option>
+              </select>
+            </label>
+            <label>Depth
+              <select id="ap-effort">
+                <option value="low">Quick</option>
+                <option value="medium" selected>Balanced</option>
+                <option value="high">Thorough</option>
+                <option value="xhigh">Meticulous</option>
+              </select>
+            </label>
+            <label>Time limit (min) <input type="number" id="ap-minutes" min="1" max="240" value="45" /></label>
+            <label>Spend cap (US$) <input type="number" id="ap-cost" min="0.5" max="200" step="0.5" value="10" /></label>
+            <div class="ap-toggles">
+              <label class="checkbox-row"><input type="checkbox" id="ap-hide" checked /><span>Hide Operator while working</span></label>
+              <label class="checkbox-row"><input type="checkbox" id="ap-fast" /><span>Turbo (Opus fast mode, 2× price)</span></label>
+            </div>
+          </div>
+          <div class="ap-actions">
+            <button type="button" class="btn btn-lux" id="ap-start"><span class="lux-glyph" aria-hidden="true">◆</span> Engage Autopilot</button>
+            <button type="button" class="btn btn-danger-lux hidden" id="ap-stop">■ Stop</button>
+          </div>
+          <p class="ap-status" id="ap-status" role="status">Checking this computer…</p>
+        </section>
+
+        <section class="apple-card lux-card hidden" id="ap-live">
+          <div class="ap-meter">
+            <span class="ap-pulse" id="ap-pulse"></span>
+            <strong id="ap-phase">Starting</strong>
+            <span id="ap-stats">0 actions · $0.00 · 0s</span>
+          </div>
+          <div class="ap-screen">
+            <img id="ap-frame" alt="What Autopilot currently sees" />
+            <span class="ap-ping hidden" id="ap-ping"></span>
+          </div>
+          <p class="ap-thought" id="ap-thought"></p>
+        </section>
+
+        <section class="apple-card lux-card">
+          <div class="section-header"><h3 class="apple-h3">Live log</h3><button type="button" class="btn btn-xs btn-secondary" id="ap-clear">Clear</button></div>
+          <ol class="ap-log" id="ap-log"><li class="ap-empty">Runs appear here: every action, file and decision.</li></ol>
+        </section>
+
+        <dialog class="lux-dialog" id="ap-ask">
+          <p class="lux-eyebrow" id="ap-ask-kind">Operator needs you</p>
+          <h3 id="ap-ask-text"></h3>
+          <p class="hint" id="ap-ask-details"></p>
+          <textarea id="ap-ask-answer" rows="2" placeholder="Your answer or a note (optional)"></textarea>
+          <div class="ap-actions">
+            <button type="button" class="btn btn-secondary" id="ap-ask-no">Decline</button>
+            <button type="button" class="btn btn-lux" id="ap-ask-yes">Approve</button>
+          </div>
+        </dialog>
+      </main>
+
       <!-- TAB 2: POLYU UNIVERSITY MODE -->
       <main class="tab-panel" id="panel-university">
         <div class="apple-card settings-form">
           <div class="section-header">
             <div>
-              <h3 class="apple-h3">PolyU Canvas LMS</h3>
+              <h3 class="apple-h3">Canvas LMS</h3>
               <p class="hint" id="canvas-sync-status">Not synced yet · Uses your active browser session</p>
             </div>
             <button type="button" class="btn btn-sm btn-primary btn-pill" id="btn-sync-canvas">Sync Canvas</button>
@@ -452,6 +540,7 @@
             </div>
             <div id="trusted-domains-chips" style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;"></div>
           </div>
+          <label>Your school's Canvas address <input type="url" name="canvasBaseUrl" placeholder="https://canvas.yourschool.edu" /></label>
           <label>Trusted Domains (comma-separated) <input type="text" name="allowedDomains" placeholder="canvas.polyu.edu.hk, github.com" /></label>
           <label>Custom Instructions <textarea name="customInstructions" rows="2" placeholder="Always follow these preferences…"></textarea></label>
           <div class="form-footer" style="justify-content:flex-start"><button type="button" class="btn btn-xs btn-secondary" id="btn-enable-precise">Enable precise mouse control (chess &amp; games)</button><span class="hint" id="precise-status" style="margin:0 0 0 8px"></span></div>
@@ -573,5 +662,6 @@
     <dialog id="mac-log"><button id="mac-close" class="btn btn-xs btn-secondary">Close</button><h2>Mac history</h2><p>Resume from the current screen in the same or another app. Check uncertain actions first.</p><div id="mac-jobs"></div></dialog>
     <script type="module" src="sidepanel.js"></script>
   <script type="module" src="mac.js"></script>
+  <script type="module" src="autopilot.js"></script>
   </body>
 </html>

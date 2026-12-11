@@ -1,10 +1,33 @@
-# Operator · 11.0.0
+# Operator · 12.0.0
 
-Plan and verify file operations, inspect Mac apps by name, check Mail and Calendar, and run browser tasks in dedicated tabs.
+Your personal AI operator. **Autopilot** takes over your whole screen and works like you would, with the mouse and keyboard, across any app. Operator also runs browser tasks in dedicated tabs, plans and verifies file operations, inspects Mac apps by name, and checks Mail and Calendar.
 
-[Chrome extension](https://github.com/anant-x/operator/releases/download/v11.0.0/Operator-v11-extension.zip) · [Full Mac project](https://github.com/anant-x/operator/releases/download/v11.0.0/Operator-v11.zip) · [Run the tests](#verify-the-build)
+[Run from source](#run-autopilot) · [Run the tests](#verify-the-build) · Older builds: [v11 release](https://github.com/anant-x/operator/releases/tag/v11.0.0)
 
-**Install** — Unzip the extension, open Chrome Extensions, enable Developer mode and choose **Load unpacked**. Select the folder containing `manifest.json`. In the full project that folder is `apps/extension`.
+## Autopilot
+
+Autopilot is a full-screen computer agent built on Claude's computer-use tools (`computer_toolset_20260801`, Claude Opus 5.5 by default). It looks at your display, then clicks, types, scrolls, drags and presses shortcuts on its own until the goal is done. You can ask it to download files, tidy folders, work through Canvas, play browser games, research and compare, fill forms or move data between apps.
+
+- **Autonomy:**
+  - *Balanced* (default) asks before it sends, submits, deletes or changes accounts.
+  - *Full* acts alone.
+  - *Supervised* asks you to approve every input.
+
+  In every mode, purchases and credentials always come back to you, so a web page cannot trick it into spending money or leaking logins. It also never types into password fields.
+- **Stop instantly:** hold <kbd>Esc</kbd> (macOS), press **Stop**, or use **Pause all** or its shortcut. Every run also has a time limit and a spending cap, and the panel shows live cost.
+- **Speed:** each turn can batch several actions, and a fresh screenshot comes back automatically after the last one. The `open` tool launches apps and URLs directly. Pick a depth (Quick → Meticulous), a model (Opus, Sonnet or Haiku) and optional Turbo (Opus fast mode).
+- **Tools beyond the mouse:** `download_file` saves straight to `~/Downloads/Operator`, `save_screenshot` saves the screen or a region, and `remember` keeps preferences in `~/.operator/autopilot-memory.json` (secrets are refused). It asks you when it needs information, a CAPTCHA or 2FA.
+- **Live view:** a mirror of what it sees, a click indicator, its reasoning summary, and a full action log.
+- **Coursework:** it will organise, download, research, explain and draft. It asks before submitting anything graded. Follow your school's academic integrity rules.
+
+### Run Autopilot
+
+1. Run `Launch Operator.command` (macOS) or `npm ci && npm run desktop` (macOS/Linux X11 with `xdotool` and ImageMagick installed).
+2. Add your Claude key: in **Settings** choose *Anthropic (Claude)* and paste it, or sign in with `ant auth login`, or export `ANTHROPIC_API_KEY` before launching.
+3. On macOS, allow **Screen Recording** and **Accessibility** for the launcher when asked.
+4. Open the **Autopilot** tab, describe the task, and press **Engage Autopilot**. With *Hide Operator while working* on, the Operator window minimises so Claude sees your desktop. It comes back when Claude needs you.
+
+Screenshots of your display go to the Anthropic API while a run is active. Close or hide private windows first.
 
 ## Choose a workspace
 

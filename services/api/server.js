@@ -1,9 +1,15 @@
 import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { registerJobs } from './jobs.js';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { openDb, tx } from './db.js';
 
+const safeEqual = (a, b) => {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const x = crypto.createHash('sha256').update(a).digest(), y = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(x, y) && a.length === b.length;
+};
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const now = () => Date.now();
 const uid = (p) => `${p}_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
@@ -207,7 +213,7 @@ export function createApi({ dbPath = ':memory:', adminKey, rateLimit = { max: 12
       const params = r.re.exec(url.pathname.replace(/^\/api\/v1(?=\/)/, '')).groups || {};
       const query = Object.fromEntries(url.searchParams);
       const isPublicOrAdmin = r.pub === true;
-      const admin = req.headers['x-admin-key'] === adminKey;
+      const admin = safeEqual(req.headers['x-admin-key'], adminKey);
       let auth = null;
       if (!isPublicOrAdmin) auth = authDevice(req);
       if (limited(auth ? auth.deviceId : (req.socket.remoteAddress || 'ip'))) throw new HttpError(429, 'rate limited');
@@ -239,7 +245,7 @@ export function createApi({ dbPath = ':memory:', adminKey, rateLimit = { max: 12
   return { server, db, listen: (port = 0, host = '127.0.0.1') => new Promise((ok,fail) => server.once('error',fail).listen(port, host, () => ok(server.address().port))), close: () => new Promise((ok) => { server.close(() => { db.close(); ok(); }); server.closeAllConnections?.(); }) };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const key = process.env.OPERATOR_ADMIN_KEY;
   if (!key) { console.error('Set OPERATOR_ADMIN_KEY'); process.exit(1); }
   const api = createApi({ dbPath: process.env.OPERATOR_DB || './operator.db', adminKey: key });

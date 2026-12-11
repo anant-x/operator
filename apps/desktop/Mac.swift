@@ -222,6 +222,142 @@ func walkControls(_ root:AXUIElement)->[(AXUIElement,String,String)]{
     throw Failure("Unsupported structured operation.")
 }
 
+// MARK: Autopilot ("auto") mode — full-display capture and direct input.
+// Hold Esc at any time to stop. Password fields are never typed into.
+let autoKeys:[String:CGKeyCode]=["a":0,"s":1,"d":2,"f":3,"h":4,"g":5,"z":6,"x":7,"c":8,"v":9,"b":11,"q":12,"w":13,"e":14,"r":15,"y":16,"t":17,"1":18,"2":19,"3":20,"4":21,"6":22,"5":23,"=":24,"equal":24,"9":25,"7":26,"-":27,"minus":27,"8":28,"0":29,"]":30,"o":31,"u":32,"[":33,"i":34,"p":35,"Return":36,"l":37,"j":38,"'":39,"k":40,";":41,"\\":42,",":43,"comma":43,"/":44,"slash":44,"n":45,"m":46,".":47,"period":47,"Tab":48,"space":49,"`":50,"BackSpace":51,"Escape":53,"Caps_Lock":57,"F17":64,"F18":79,"F19":80,"F20":90,"F5":96,"F6":97,"F7":98,"F3":99,"F8":100,"F9":101,"F11":103,"F13":105,"F16":106,"F14":107,"F10":109,"F12":111,"F15":113,"Insert":114,"Home":115,"Page_Up":116,"Delete":117,"F4":118,"End":119,"F2":120,"Page_Down":121,"F1":122,"Left":123,"Right":124,"Down":125,"Up":126]
+func autoStopCheck() throws {
+    if CGEventSource.keyState(.hidSystemState,key:53) {throw Failure("Stopped: Esc is held down.")}
+}
+func autoFlags(_ mods:[String]) -> CGEventFlags {
+    var f:CGEventFlags=[]
+    for m in mods { switch m { case "super": f.insert(.maskCommand); case "ctrl": f.insert(.maskControl); case "alt": f.insert(.maskAlternate); case "shift": f.insert(.maskShift); case "fn": f.insert(.maskSecondaryFn); default: break } }
+    return f
+}
+func autoSecureFocus() -> Bool {
+    var element:CFTypeRef?
+    guard AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(),kAXFocusedUIElementAttribute as CFString,&element) == .success, let element else {return false}
+    var role:CFTypeRef?
+    AXUIElementCopyAttributeValue(element as! AXUIElement,kAXSubroleAttribute as CFString,&role)
+    return role as? String == "AXSecureTextField"
+}
+func autoPoint(_ o:Obj) -> CGPoint? {
+    guard let x=o["x"] as? Double,let y=o["y"] as? Double else {return nil}
+    return CGPoint(x:x,y:y)
+}
+func autoCurrent() -> CGPoint { CGEvent(source:nil)?.location ?? .zero }
+func autoMouse(_ type:CGEventType,_ p:CGPoint,_ button:CGMouseButton,_ clicks:Int64,_ flags:CGEventFlags) {
+    let e=CGEvent(mouseEventSource:nil,mouseType:type,mouseCursorPosition:p,mouseButton:button)
+    e?.setIntegerValueField(.mouseEventClickState,value:clicks)
+    if !flags.isEmpty {e?.flags=flags}
+    e?.post(tap:.cghidEventTap)
+}
+func autoKey(_ key:String,_ flags:CGEventFlags) {
+    let code=autoKeys[key] ?? autoKeys[key.lowercased()]
+    for down in [true,false] {
+        let e=CGEvent(keyboardEventSource:nil,virtualKey:code ?? 0,keyDown:down)
+        if code==nil { let chars=Array(key.utf16); e?.keyboardSetUnicodeString(stringLength:chars.count,unicodeString:chars) }
+        e?.flags=flags
+        e?.post(tap:.cghidEventTap)
+        usleep(6000)
+    }
+}
+@MainActor func autoMode(_ o:Obj) async throws -> Obj {
+    let op=o["op"] as? String ?? ""
+    let displayID=o["display"] as? UInt32 ?? CGMainDisplayID()
+    let bounds=CGDisplayBounds(displayID)
+    if op=="capture" {
+        guard CGPreflightScreenCaptureAccess() else { _=CGRequestScreenCaptureAccess();throw Failure("Allow Screen Recording for Operator in System Settings → Privacy & Security, then reopen it.") }
+        let list=try await SCShareableContent.excludingDesktopWindows(false,onScreenWindowsOnly:true)
+        guard let display=list.displays.first(where:{$0.displayID==displayID}) else {throw Failure("Display unavailable.")}
+        let config=SCStreamConfiguration()
+        var src=CGRect(x:0,y:0,width:bounds.width,height:bounds.height)
+        var maxScale=1.0
+        if let r=o["region"] as? [Double], r.count==4, r[2]>0, r[3]>0 {
+            src=CGRect(x:r[0]-bounds.minX,y:r[1]-bounds.minY,width:r[2],height:r[3]).intersection(CGRect(x:0,y:0,width:bounds.width,height:bounds.height))
+            guard !src.isNull, src.width>=1, src.height>=1 else {throw Failure("Zoom region is off screen.")}
+            config.sourceRect=src
+            maxScale=2.0
+        }
+        let s=min(maxScale,1920/src.width,1200/src.height)
+        config.width=max(1,Int(src.width*s)); config.height=max(1,Int(src.height*s))
+        config.showsCursor=true
+        let image=try await SCScreenshotManager.captureImage(contentFilter:SCContentFilter(display:display,excludingWindows:[]),configuration:config)
+        guard let data=NSBitmapImageRep(cgImage:image).representation(using:.jpeg,properties:[.compressionFactor:0.8]) else {throw Failure("Capture failed.")}
+        return ["image":data.base64EncodedString(),"width":image.width,"height":image.height,"display":displayID,
+                "bounds":["x":bounds.minX,"y":bounds.minY,"width":bounds.width,"height":bounds.height]]
+    }
+    if op=="cursor" { let p=autoCurrent(); return ["x":p.x,"y":p.y] }
+    guard AXIsProcessTrusted() else {
+        _=AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt":true] as CFDictionary)
+        throw Failure("Allow Accessibility for Operator in System Settings → Privacy & Security, then reopen it.")
+    }
+    try autoStopCheck()
+    let flags=autoFlags(o["mods"] as? [String] ?? [])
+    let target=autoPoint(o)
+    switch op {
+    case "move":
+        guard let p=target else {throw Failure("Missing point.")}
+        autoMouse(.mouseMoved,p,.left,1,[])
+    case "click":
+        let p=target ?? autoCurrent()
+        let button=o["button"] as? String ?? "left"
+        let count=max(1,min(3,o["count"] as? Int ?? 1))
+        let (down,up,b):(CGEventType,CGEventType,CGMouseButton) = button=="right" ? (.rightMouseDown,.rightMouseUp,.right) : button=="middle" ? (.otherMouseDown,.otherMouseUp,.center) : (.leftMouseDown,.leftMouseUp,.left)
+        autoMouse(.mouseMoved,p,.left,1,[]); usleep(30000)
+        for i in 1...count { try autoStopCheck(); autoMouse(down,p,b,Int64(i),flags); autoMouse(up,p,b,Int64(i),flags); if i<count {usleep(60000)} }
+    case "down": autoMouse(.leftMouseDown,autoCurrent(),.left,1,flags)
+    case "up": autoMouse(.leftMouseUp,autoCurrent(),.left,1,flags)
+    case "drag":
+        guard let p=target,let tx=o["toX"] as? Double,let ty=o["toY"] as? Double else {throw Failure("Missing drag points.")}
+        let q=CGPoint(x:tx,y:ty)
+        autoMouse(.mouseMoved,p,.left,1,[]); usleep(30000)
+        autoMouse(.leftMouseDown,p,.left,1,flags)
+        var cur=p
+        defer { autoMouse(.leftMouseUp,cur,.left,1,flags) }
+        for i in 1...24 {
+            try autoStopCheck()
+            cur=CGPoint(x:p.x+(q.x-p.x)*CGFloat(i)/24,y:p.y+(q.y-p.y)*CGFloat(i)/24)
+            autoMouse(.leftMouseDragged,cur,.left,1,flags); usleep(10000)
+        }
+    case "scroll":
+        if let p=target { autoMouse(.mouseMoved,p,.left,1,[]); usleep(20000) }
+        let n=Int32(max(1,min(30,o["amount"] as? Int ?? 3)))
+        let dir=o["direction"] as? String ?? "down"
+        let (dy,dx):(Int32,Int32) = dir=="up" ? (n,0) : dir=="down" ? (-n,0) : dir=="left" ? (0,n) : (0,-n)
+        let e=CGEvent(scrollWheelEvent2Source:nil,units:.line,wheelCount:2,wheel1:dy,wheel2:dx,wheel3:0)
+        if !flags.isEmpty {e?.flags=flags}
+        e?.post(tap:.cghidEventTap)
+    case "type":
+        guard let text=o["text"] as? String,!text.isEmpty,text.count<=20000 else {throw Failure("Invalid text.")}
+        if autoSecureFocus() {throw Failure("A password field is focused. Ask the owner to type credentials themselves.")}
+        for c in text {
+            try autoStopCheck()
+            if c=="\n" || c=="\r\n" { autoKey("Return",[]); continue }
+            if c=="\t" { autoKey("Tab",[]); continue }
+            let chars=Array(String(c).utf16)
+            for down in [true,false] {
+                let e=CGEvent(keyboardEventSource:nil,virtualKey:0,keyDown:down)
+                e?.keyboardSetUnicodeString(stringLength:chars.count,unicodeString:chars)
+                e?.post(tap:.cghidEventTap)
+            }
+            usleep(5000)
+        }
+    case "key":
+        guard let key=o["key"] as? String,!key.isEmpty else {throw Failure("Missing key.")}
+        let repeatCount=max(1,min(50,o["repeat"] as? Int ?? 1))
+        for _ in 1...repeatCount { try autoStopCheck(); autoKey(key,flags); usleep(30000) }
+    case "hold":
+        guard let key=o["key"] as? String,let code=autoKeys[key] ?? autoKeys[key.lowercased()] else {throw Failure("Unsupported key to hold.")}
+        let seconds=max(0.05,min(10,o["duration"] as? Double ?? 0.5))
+        let down=CGEvent(keyboardEventSource:nil,virtualKey:code,keyDown:true); down?.flags=flags; down?.post(tap:.cghidEventTap)
+        defer { let up=CGEvent(keyboardEventSource:nil,virtualKey:code,keyDown:false); up?.flags=flags; up?.post(tap:.cghidEventTap) }
+        let end=Date().addingTimeInterval(seconds)
+        while Date()<end { try autoStopCheck(); usleep(20000) }
+    default: throw Failure("Unknown Autopilot operation.")
+    }
+    return ["ok":true]
+}
+
 @main struct Helper {
  @MainActor static func main() async {
     let app=NSApplication.shared
@@ -245,6 +381,7 @@ func walkControls(_ root:AXUIElement)->[(AXUIElement,String,String)]{
             send(["verified":true]);return
         }
         if mode=="structured" {send(try structured(request));return}
+        if mode=="auto" {send(try await autoMode(request));return}
         if mode=="apps" {
             send(["apps":NSWorkspace.shared.runningApplications.filter{$0.activationPolicy == .regular}.compactMap{$0.localizedName}.sorted()]);return
         }

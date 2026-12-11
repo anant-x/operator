@@ -449,8 +449,7 @@ async function callProviderRaw(settings, systemPrompt, userPrompt, fetchImpl, im
         },
         body: JSON.stringify({
           model,
-          max_tokens: 3000,
-          temperature: 0.2,
+          max_tokens: 16000,
           system: systemPrompt,
           messages: [
             {
@@ -472,7 +471,9 @@ async function callProviderRaw(settings, systemPrompt, userPrompt, fetchImpl, im
       throw new Error(`Anthropic API error (${res.status}): ${errText.slice(0, 200)}`);
     }
     const data = await res.json();
-    return data?.content?.[0]?.text || '';
+    if (data?.stop_reason === 'refusal') throw new Error('Claude declined this request.');
+    // With adaptive thinking the first block can be a thinking block; join the text blocks.
+    return (data?.content || []).filter((b) => b?.type === 'text').map((b) => b.text).join('') || '';
   }
 
   const headers = { 'Content-Type': 'application/json' };
