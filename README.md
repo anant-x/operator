@@ -2,7 +2,9 @@
 
 Your personal AI operator. **Autopilot** takes over your whole screen and works like you would, with the mouse and keyboard, across any app. Operator also runs browser tasks in dedicated tabs, plans and verifies file operations, inspects Mac apps by name, and checks Mail and Calendar.
 
-[Run from source](#run-autopilot) · [Run the tests](#verify-the-build) · Older builds: [v11 release](https://github.com/anant-x/operator/releases/tag/v11.0.0)
+[Chrome extension](https://github.com/anant-x/operator/releases/download/v12.0.0/Operator-v12-extension.zip) · [Mac app (Apple silicon)](https://github.com/anant-x/operator/releases/download/v12.0.0/Operator-v12-mac-arm64.zip) · [Full project](https://github.com/anant-x/operator/releases/download/v12.0.0/Operator-v12.zip) · [All releases](https://github.com/anant-x/operator/releases) · [Run the tests](#verify-the-build)
+
+**Install the extension:** unzip it, open `chrome://extensions`, turn on Developer mode, choose **Load unpacked** and select the unzipped `Operator-v12-extension` folder (the one containing `manifest.json`). Autopilot needs the Mac app or the full project, because the extension alone cannot control your screen.
 
 ## Autopilot
 
@@ -42,7 +44,7 @@ Screenshots of your display go to the Anthropic API while a run is active. Close
 
 ## Install the Mac launcher
 
-[Download Operator.app for Apple silicon](https://github.com/anant-x/operator/releases/download/v11.0.0/Operator-v11-mac-arm64.zip). This is a locally signed development build for macOS 14 or newer. It has no Apple notarization. Install Node.js 24.2+ in a standard Homebrew location and Brave in Applications, or install the matching Playwright Chromium. The menu item opens the workspace, pauses work and quits the dedicated browser. The source launcher and packaged app share the default profile, so use one at a time. If Gatekeeper blocks the download, build locally from reviewed source with `npm ci` and `npm run build:mac`.
+[Download Operator.app for Apple silicon](https://github.com/anant-x/operator/releases/download/v12.0.0/Operator-v12-mac-arm64.zip). This is a locally signed development build for macOS 14 or newer. It has no Apple notarization. Install Node.js 24.2+ in a standard Homebrew location and Brave in Applications, or install the matching Playwright Chromium. The menu item opens the workspace, pauses work and quits the dedicated browser. The source launcher and packaged app share the default profile, so use one at a time. If Gatekeeper blocks the download, build locally from reviewed source with `npm ci` and `npm run build:mac`.
 
 **Check access** reports permissions for the running helper. macOS treats different builds or launchers separately. Use **Screen tools → Test capture** to capture only a generated test window and verify OCR without an AI account. Use **List windows & displays** to choose a monitor or review allowed app destinations for the next task. Screen Recording and Accessibility are controlled by macOS. Only grant them to a build you trust.
 

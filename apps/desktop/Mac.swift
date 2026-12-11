@@ -278,7 +278,7 @@ func autoKey(_ key:String,_ flags:CGEventFlags) {
             config.sourceRect=src
             maxScale=2.0
         }
-        let s=min(maxScale,1920/src.width,1200/src.height)
+        let s:CGFloat=min(CGFloat(maxScale),1920/src.width,1200/src.height)
         config.width=max(1,Int(src.width*s)); config.height=max(1,Int(src.height*s))
         config.showsCursor=true
         let image=try await SCScreenshotManager.captureImage(contentFilter:SCContentFilter(display:display,excludingWindows:[]),configuration:config)

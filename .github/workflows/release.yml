@@ -1,0 +1,76 @@
+name: Release
+# Push a tag like v12.0.0 (or run manually) to build and publish every download
+# the README links to: Chrome extension, full project and the Apple silicon app.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish (e.g. v12.0.0)
+        required: true
+permissions:
+  contents: write
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - run: npm test
+      - name: Package extension and project
+        run: |
+          v=$(node -p "require('./package.json').version.split('.')[0]")
+          mkdir -p artifacts stage
+          cp -R apps/extension "stage/Operator-v$v-extension"
+          (cd stage && zip -qr "../artifacts/Operator-v$v-extension.zip" "Operator-v$v-extension")
+          git archive --format=zip --prefix="Operator-v$v/" -o "artifacts/Operator-v$v.zip" HEAD
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: artifacts/*
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - run: bash scripts/build-mac.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: artifacts/*.zip
+  publish:
+    needs: [package, mac]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          cd dist && sha256sum *.zip > SHA256SUMS && cat SHA256SUMS
+          notes="Operator ${TAG#v}: full-screen Autopilot, the luxe redesign and bug fixes.
+
+          ### Downloads
+          - **Operator-v*-extension.zip**: unzip, then Chrome Extensions → Developer mode → Load unpacked → select the folder containing manifest.json.
+          - **Operator-v*-mac-arm64.zip**: Apple silicon menu app with Autopilot (macOS 14+, locally signed, not notarized: right-click → Open the first time).
+          - **Operator-v*.zip**: full source project. Run \`npm ci\` then \`npm run desktop\`."
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" *.zip SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" *.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Operator ${TAG#v}" --notes "$notes"
+          fi

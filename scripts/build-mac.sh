@@ -22,7 +22,7 @@ cat > "$contents/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>Operator</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>12.0.0</string>
-<key>CFBundleVersion</key><string>11</string>
+<key>CFBundleVersion</key><string>12</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><true/>
 <key>NSScreenCaptureUsageDescription</key><string>Capture your selected display or window for Operator tasks.</string>
@@ -34,5 +34,6 @@ swiftc -parse-as-library apps/desktop/Launcher.swift -o "$contents/MacOS/Operato
 codesign --force --sign - "$contents/Helpers/OperatorMac"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
-ditto -c -k --keepParent "$app" "artifacts/Operator-v11-mac-$(uname -m).zip"
+major=$(node -p "require('./package.json').version.split('.')[0]")
+ditto -c -k --keepParent "$app" "artifacts/Operator-v$major-mac-$(uname -m).zip"
 echo "$app"
