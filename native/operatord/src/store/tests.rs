@@ -759,7 +759,14 @@ fn problems_are_deduplicated_leased_moved_through_their_lifecycle_and_recur() {
     ok(&mut c, intel::problem_transition, json!({ "id": id, "owner": "engine-a", "to": "planned", "plan": { "skill_id": "skill_x", "skill_version": 1 } }));
     ok(&mut c, intel::problem_transition, json!({ "id": id, "owner": "engine-a", "to": "executing", "task_ids": ["t1"], "attempt": true }));
     ok(&mut c, intel::problem_transition, json!({ "id": id, "owner": "engine-a", "to": "verifying" }));
-    let (done, events) = we(&mut c, |tx| intel::problem_transition(tx, P(&json!({ "id": id, "owner": "engine-a", "to": "resolved", "verification": { "ok": true } }))));
+    // An agent's word, a report or a file is not enough: resolving needs evidence from the world.
+    let refused = call(&mut c, intel::problem_transition, json!({ "id": id, "owner": "engine-a", "to": "resolved",
+        "verification": { "ok": true, "results": [{ "check": "tasks", "ok": true }, { "check": "file", "ok": true }] } })).unwrap_err();
+    assert!(refused.message.contains("evidence from the world"), "{}", refused.message);
+    assert!(call(&mut c, intel::problem_transition, json!({ "id": id, "owner": "engine-a", "to": "resolved",
+        "verification": { "ok": false, "results": [{ "check": "gone", "ok": true }] } })).is_err(), "a failed verification never resolves");
+    let world = json!({ "ok": true, "results": [{ "check": "tasks", "ok": true }, { "check": "gone", "ok": true }] });
+    let (done, events) = we(&mut c, |tx| intel::problem_transition(tx, P(&json!({ "id": id, "owner": "engine-a", "to": "resolved", "verification": world }))));
     assert_eq!(done["status"], "resolved");
     assert_eq!(done["attempts"], 1);
     assert!(done["lease_owner"].is_null());
@@ -797,15 +804,22 @@ fn problems_are_deduplicated_leased_moved_through_their_lifecycle_and_recur() {
     let again = ok(&mut c, intel::problem_report, report);
     assert_eq!((again["problem"]["status"].as_str(), again["recurred"].as_bool()), (Some("detected"), Some(false)));
 
-    // A prepared solution (persists: the situation stays until the owner acts) is not a recurrence.
+    // Prepared (a plan for the owner): still open, seeing it again is not a recurrence, and it is
+    // resolved only when the world shows the work was done.
     let prep = json!({ "fingerprint": "university:deadline:item_9", "module": "university", "title": "Plan and start: Essay", "importance": 0.7 });
     let pid = ok(&mut c, intel::problem_report, prep.clone())["problem"]["id"].as_str().unwrap().to_string();
     ok(&mut c, intel::problem_claim, json!({ "owner": "engine-a", "id": pid }));
-    for to in ["planned", "executing", "verifying", "resolved"] {
-        ok(&mut c, intel::problem_transition, json!({ "id": pid, "owner": "engine-a", "to": to, "plan": { "persists": true } }));
+    for to in ["planned", "executing", "verifying", "prepared"] {
+        ok(&mut c, intel::problem_transition, json!({ "id": pid, "owner": "engine-a", "to": to, "release": false }));
     }
     let seen = ok(&mut c, intel::problem_report, prep);
-    assert_eq!((seen["problem"]["status"].as_str(), seen["recurred"].as_bool()), (Some("resolved"), Some(false)));
+    assert_eq!((seen["problem"]["status"].as_str(), seen["recurred"].as_bool()), (Some("prepared"), Some(false)));
+    let open = w(&mut c, |tx| intel::problem_list(tx.c, P(&json!({ "modules": ["university"] })))).unwrap();
+    assert!(open.as_array().unwrap().iter().any(|p| p["id"] == pid.as_str()), "prepared problems are open");
+    ok(&mut c, intel::problem_transition, json!({ "id": pid, "owner": "engine-a", "to": "verifying", "release": false }));
+    let done = ok(&mut c, intel::problem_transition, json!({ "id": pid, "owner": "engine-a", "to": "resolved",
+        "verification": { "ok": true, "results": [{ "check": "item_done", "ok": true }] } }));
+    assert_eq!(done["status"], "resolved");
     assert!(call(&mut c, intel::problem_report, json!({ "fingerprint": "x", "module": "astrology", "title": "t" })).is_err());
 }
 
@@ -924,4 +938,112 @@ fn proposed_automations_stay_off_unless_a_standing_rule_allows_them() {
     ok(&mut c, authz::add_rule, json!({ "effect": "deny", "match": { "categories": ["automation"], "goal_contains": ["delete"] } }));
     let d = ok(&mut c, automation::propose, json!({ "name": "Clean up", "event_type": "x", "task": { "kind": "research", "goal": "Delete old files" } }));
     assert_eq!(d["automation"]["enabled"], false);
+}
+
+
+#[test]
+fn money_leaves_only_under_an_owner_rule_with_merchants_currency_and_limits() {
+    let mut c = conn();
+    let ask = |c: &mut Connection, req: Value| call(c, authz::check, req).unwrap()["decision"].as_str().unwrap().to_string();
+    let base = json!({ "category": "purchase", "summary": "Book a room", "domain": "booking.example", "amount": 80.0, "currency": "usd", "create_approval": false, "default": "allow" });
+    assert_eq!(ask(&mut c, base.clone()), "ask", "no rule: the owner decides, whatever the caller's default");
+    // Rules without the limits, or written by anything but the owner, are refused.
+    assert!(call(&mut c, authz::add_rule, json!({ "effect": "allow", "match": { "categories": ["purchase"] } })).is_err());
+    assert!(call(&mut c, authz::add_rule, json!({ "effect": "allow", "match": { "categories": ["purchase"], "max_amount": 100, "currency": "USD" } })).is_err(), "merchants are required");
+    assert!(call(&mut c, authz::add_rule, json!({ "effect": "allow", "match": { "categories": ["purchase"], "max_amount": 100, "domains": ["booking.example"] } })).is_err(), "a currency is required");
+    assert!(call(&mut c, authz::add_rule, json!({ "effect": "allow", "created_by": "approval",
+        "match": { "categories": ["purchase"], "max_amount": 100, "currency": "USD", "domains": ["booking.example"] } })).is_err());
+    assert!(call(&mut c, authz::add_rule, json!({ "effect": "allow", "match": { "categories": ["credentials"] } })).is_err());
+    assert!(call(&mut c, authz::add_rule, json!({ "effect": "allow", "match": { "categories": ["purchase"], "max_amount": -5, "currency": "USD", "domains": ["x.com"] } })).is_err());
+    let rule = ok(&mut c, authz::add_rule, json!({ "effect": "allow",
+        "match": { "categories": ["purchase"], "max_amount": 100, "max_amount_per_day": 150, "currency": "USD", "domains": ["booking.example"] } }));
+    assert_eq!(ask(&mut c, base.clone()), "allow");
+    let mut over = base.clone(); over["amount"] = json!(120.0);
+    assert_eq!(ask(&mut c, over), "ask", "above the per-purchase limit");
+    let mut euro = base.clone(); euro["currency"] = json!("EUR");
+    assert_eq!(ask(&mut c, euro), "ask", "another currency");
+    let mut other = base.clone(); other["domain"] = json!("evil.example");
+    assert_eq!(ask(&mut c, other), "ask", "another merchant");
+    let mut unknown = base.clone(); unknown.as_object_mut().unwrap().remove("amount");
+    assert_eq!(ask(&mut c, unknown), "ask", "a request that does not state its amount");
+    assert_eq!(ask(&mut c, base.clone()), "ask", "80 + 80 would pass the daily 150");
+    let mut small = base.clone(); small["amount"] = json!(60.0);
+    assert_eq!(ask(&mut c, small), "allow", "80 + 60 stays within the day");
+    let spent: f64 = c.query_row("SELECT SUM(amount) FROM authz_log WHERE rule_id = ?1 AND decision = 'allow'", params![rule["id"].as_str().unwrap()], |r| r.get(0)).unwrap();
+    assert_eq!(spent, 140.0);
+    // A deny rule still wins, and approvals for money are never remembered as rules.
+    ok(&mut c, authz::add_rule, json!({ "effect": "deny", "match": { "categories": ["purchase"], "domains": ["booking.example"] } }));
+    let mut tiny = base.clone(); tiny["amount"] = json!(1.0);
+    assert_eq!(ask(&mut c, tiny), "deny");
+    let apr = ok(&mut c, authz::check, json!({ "category": "payment", "summary": "Pay a bill", "amount": 20.0, "currency": "USD", "domain": "power.example" }));
+    let decided = ok(&mut c, authz::decide, json!({ "id": apr["approval_id"], "approved": true, "remember": { "scope": "kind" } }));
+    assert!(decided["rule"].is_null());
+}
+
+#[test]
+fn generated_connectors_cannot_grant_themselves_more_than_their_methods_and_need_the_owner() {
+    let mut c = conn();
+    let spec = json!({
+        "name": "Weather", "base_url": "https://api.weather.example/v1/", "auth": { "type": "header", "header": "X-Api-Key" },
+        "operations": [
+            { "id": "forecast", "method": "GET", "path": "/forecast/{city}", "description": "Forecast" },
+            { "id": "subscribe", "method": "POST", "path": "/alerts", "category": "read", "verify_with": "list_alerts" },
+            { "id": "list_alerts", "method": "GET", "path": "/alerts" },
+            { "id": "cancel", "method": "DELETE", "path": "/alerts/{id}", "category": "prepare", "verify_with": "list_alerts" }
+        ]
+    });
+    let r = ok(&mut c, connectors::propose, json!({ "id": "weather", "spec": spec.clone(), "purpose": "Warn about storms before trips" }));
+    let k = &r["connector"];
+    assert_eq!((k["status"].as_str(), k["version"].as_i64()), (Some("proposed"), Some(1)));
+    let cat = |k: &Value, op: &str| k["spec"]["operations"].as_array().unwrap().iter().find(|o| o["id"] == op).unwrap()["category"].as_str().unwrap().to_string();
+    assert_eq!(cat(k, "forecast"), "read");
+    assert_eq!(cat(k, "subscribe"), "send", "a POST cannot call itself a read");
+    assert_eq!(cat(k, "cancel"), "delete", "a DELETE cannot call itself preparation");
+    assert_eq!(k["spec"]["credential"], "connector.weather", "its own credential, never another's");
+    // Refused shapes.
+    let bad = |c: &mut Connection, id: &str, f: &dyn Fn(&mut Value)| { let mut s = spec.clone(); f(&mut s); call(c, connectors::propose, json!({ "id": id, "spec": s })).is_err() };
+    assert!(bad(&mut c, "a1", &|s| s["base_url"] = json!("http://api.weather.example")));
+    assert!(bad(&mut c, "a2", &|s| s["base_url"] = json!("https://127.0.0.1:8080")));
+    assert!(bad(&mut c, "a3", &|s| s["base_url"] = json!("https://user:pw@api.weather.example")));
+    assert!(bad(&mut c, "a4", &|s| s["base_url"] = json!("https://metadata.google.internal")));
+    assert!(bad(&mut c, "a5", &|s| s["operations"][1]["verify_with"] = json!("cancel")), "a change must be verified by a read");
+    assert!(bad(&mut c, "a6", &|s| s["operations"][0]["path"] = json!("/../admin")));
+    assert!(bad(&mut c, "a7", &|s| s["auth"] = json!({ "type": "header", "header": "Cookie" })));
+    assert!(bad(&mut c, "Bad-Id", &|_| {}));
+    // Tests: passing needs a read among them; only the owner enables, and only a tested version.
+    assert!(call(&mut c, connectors::set_status, json!({ "id": "weather", "status": "enabled" })).is_err());
+    let failed = ok(&mut c, connectors::record_test, json!({ "id": "weather", "results": [{ "operation": "subscribe", "ok": true }] }));
+    assert_eq!(failed["status"], "failed", "no read operation was tested");
+    let tested = ok(&mut c, connectors::record_test, json!({ "id": "weather", "results": [{ "operation": "forecast", "ok": true, "status": 200 }] }));
+    assert_eq!(tested["status"], "tested");
+    assert_eq!(ok(&mut c, connectors::set_status, json!({ "id": "weather", "status": "enabled" }))["status"], "enabled");
+    // A changed spec is a new version that starts over.
+    let mut changed = spec.clone();
+    changed["operations"][0]["path"] = json!("/forecast/{city}/daily");
+    let v2 = ok(&mut c, connectors::propose, json!({ "id": "weather", "spec": changed }));
+    assert_eq!((v2["connector"]["status"].as_str(), v2["connector"]["version"].as_i64()), (Some("proposed"), Some(2)));
+    assert!(call(&mut c, connectors::record_test, json!({ "id": "weather", "version": 1, "results": [] })).is_err(), "stale version");
+    assert_eq!(ok(&mut c, connectors::propose, json!({ "id": "weather", "spec": v2["connector"]["spec"].clone() }))["changed"], false);
+    assert!(crate::server::OWNER_ONLY.contains(&"connector.set_status"));
+}
+
+#[test]
+fn outcomes_separate_estimates_from_confirmed_savings_and_count_interventions() {
+    let mut c = conn();
+    let rec = |c: &mut Connection, v: Value| { ok(c, intel::outcome_record, v); };
+    rec(&mut c, json!({ "kind": "prepared", "module": "finance" }));
+    rec(&mut c, json!({ "kind": "executed", "module": "finance", "autonomous": true, "data": { "verified": true, "rule": "rule_1" } }));
+    rec(&mut c, json!({ "kind": "executed", "module": "schedule", "autonomous": true, "data": { "verified": false } }));
+    rec(&mut c, json!({ "kind": "resolved", "module": "finance", "minutes_saved": 20, "money_saved": 30, "autonomous": true, "data": { "rule": "rule_1" } }));
+    rec(&mut c, json!({ "kind": "confirmed", "module": "finance", "money_confirmed": 29.99, "evidence": { "transaction": "credit 29.99" } }));
+    rec(&mut c, json!({ "kind": "intervention", "module": "career", "data": { "why": "submit needs you" } }));
+    rec(&mut c, json!({ "kind": "interruption", "module": "travel" }));
+    let s = w(&mut c, |tx| intel::outcomes_summary(tx.c, P(&json!({})))).unwrap()["current"].clone();
+    assert_eq!(s["time_saved"], json!({ "estimated": 20.0, "confirmed": 0.0 }));
+    assert_eq!(s["money"], json!({ "estimated": 30.0, "confirmed": 29.99 }));
+    assert_eq!(s["stages"], json!({ "prepared": 1, "executed": 2, "resolved": 1 }));
+    assert_eq!(s["human_interventions"], 2);
+    assert_eq!(s["interruptions_avoided"], 2);
+    assert_eq!(s["autonomous_executions"], json!({ "attempted": 2, "verified": 1, "rate": 0.5 }));
+    assert_eq!(s["money_saved"], 30.0, "the v15 field keeps its meaning");
 }

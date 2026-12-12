@@ -101,6 +101,10 @@ export const DAEMON_CONTRACT = {
   "authz.check": {
    "owner": false,
    "params": {
+    "amount": {
+     "type": "number",
+     "required": false
+    },
     "app": {
      "type": "string",
      "required": false
@@ -275,6 +279,71 @@ export const DAEMON_CONTRACT = {
     "now": {
      "type": "number",
      "required": false
+    }
+   }
+  },
+  "connector.get": {
+   "owner": false,
+   "params": {
+    "id": {
+     "type": "string",
+     "required": true
+    }
+   }
+  },
+  "connector.list": {
+   "owner": false,
+   "params": {
+    "status": {
+     "type": "strings",
+     "required": false
+    }
+   }
+  },
+  "connector.propose": {
+   "owner": false,
+   "params": {
+    "id": {
+     "type": "string",
+     "required": true
+    },
+    "purpose": {
+     "type": "string",
+     "required": false
+    },
+    "spec": {
+     "type": "any",
+     "required": false
+    }
+   }
+  },
+  "connector.record_test": {
+   "owner": false,
+   "params": {
+    "id": {
+     "type": "string",
+     "required": true
+    },
+    "results": {
+     "type": "any",
+     "required": false
+    },
+    "version": {
+     "type": "number",
+     "required": false
+    }
+   }
+  },
+  "connector.set_status": {
+   "owner": true,
+   "params": {
+    "id": {
+     "type": "string",
+     "required": true
+    },
+    "status": {
+     "type": "string",
+     "required": true
     }
    }
   },

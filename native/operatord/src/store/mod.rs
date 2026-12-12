@@ -1,5 +1,6 @@
 pub mod authz;
 pub mod automation;
+pub mod connectors;
 pub mod events;
 pub mod intel;
 pub mod items;

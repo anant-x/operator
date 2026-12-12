@@ -230,6 +230,8 @@ const MIGRATIONS: &[&str] = &[
     crate::store::world::SCHEMA,
     // 6: objectives, problems, the skill library and outcomes
     crate::store::intel::SCHEMA,
+    // 7: generated connectors, confirmed savings, amounts in the authorization log
+    crate::store::connectors::SCHEMA,
 ];
 
 /// Test builds (feature update-test) add one migration, so update tests can move the schema.

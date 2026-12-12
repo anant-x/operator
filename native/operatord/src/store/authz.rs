@@ -1,7 +1,8 @@
 //! Standing authorization, decided by the daemon rather than by any model. Workers ask before a
 //! consequential action; rules match on category, agent kind, app, domain, goal words, time of
-//! day, weekday, a single task, and a daily budget. Deny rules win; purchases and credentials
-//! always go to the owner; then allow rules; then the caller's default for its autonomy mode.
+//! day, weekday, a single task, a daily budget, and an amount. Deny rules win; credentials and
+//! questions always go to the owner; money leaves only under a rule the owner wrote with a
+//! merchant, a currency and a maximum amount; then allow rules; then the caller's default.
 //! An `ask` creates an approval the owner answers from any client, optionally remembering it.
 
 use crate::db::{optional, Tx};
@@ -11,9 +12,22 @@ use crate::util::{local_day_start, local_hour_weekday, truncate};
 use rusqlite::{params, Connection, Row};
 use serde_json::{json, Value};
 
-/// Always decided by the owner: no standing rule can pre-authorize these. `question` is an
-/// agent asking the owner for information only they have.
-pub const FLOORS: [&str; 3] = ["purchase", "credentials", "question"];
+/// Never pre-authorized by any rule. `question` is an agent asking the owner for information
+/// only they have.
+pub const ABSOLUTE: [&str; 2] = ["credentials", "question"];
+/// Money leaving the owner's account. Pre-authorized only by an allow rule the owner wrote that
+/// names the merchants (domains), a currency and a maximum amount, and only for a request that
+/// states its amount; never by the caller's default or by a remembered approval.
+pub const MONEY: [&str; 2] = ["purchase", "payment"];
+/// Never remembered from an approval: each standing rule for these is written by the owner.
+pub const FLOORS: [&str; 4] = ["purchase", "credentials", "question", "payment"];
+
+/// An allow rule that may cover money: it limits the merchants, the currency and the amount.
+fn money_rule(m: &Value) -> bool {
+    m.get("max_amount").and_then(Value::as_f64).map_or(false, |a| a > 0.0)
+        && P(m).opt_str("currency").map_or(false, |c| c.len() == 3)
+        && !lower_list(m, "domains").is_empty()
+}
 
 fn lower_list(v: &Value, key: &str) -> Vec<String> {
     P(v).strs(key).into_iter().map(|s| s.to_lowercase()).collect()
@@ -53,6 +67,15 @@ fn rule_matches(m: &Value, req: &Value, now: i64) -> Option<usize> {
         }
         score += 1;
     }
+    if let Some(max) = m.get("max_amount").and_then(Value::as_f64) {
+        // A rule with a limit covers only requests that state an amount within it, in its currency.
+        let amount = P(req).opt_f64("amount")?;
+        let want = P(m).opt_str("currency").unwrap_or("").to_uppercase();
+        if !(amount >= 0.0) || amount > max || want.is_empty() || want != P(req).opt_str("currency").unwrap_or("").to_uppercase() {
+            return None;
+        }
+        score += 1;
+    }
     if let Some(task) = P(m).opt_str("task_id") {
         if P(req).opt_str("task_id") != Some(task) {
             return None;
@@ -87,10 +110,33 @@ pub fn add_rule(tx: &mut Tx, p: P) -> R<Value> {
     if !m.is_object() {
         return Err(RpcError::bad("match must be an object"));
     }
+    if let Some(max) = m.get("max_amount") {
+        if !max.as_f64().map_or(false, |a| a > 0.0 && a.is_finite()) {
+            return Err(RpcError::bad("max_amount must be a positive number"));
+        }
+        if !P(&m).opt_str("currency").map_or(false, |c| c.len() == 3 && c.chars().all(|x| x.is_ascii_alphabetic())) {
+            return Err(RpcError::bad("a rule with max_amount names its currency (a three-letter code such as USD)"));
+        }
+    }
+    if let Some(day) = m.get("max_amount_per_day") {
+        if !day.as_f64().map_or(false, |a| a > 0.0 && a.is_finite()) || m.get("max_amount").is_none() {
+            return Err(RpcError::bad("max_amount_per_day must be a positive number, alongside max_amount"));
+        }
+    }
     if effect == "allow" {
         let cats = lower_list(&m, "categories");
-        if cats.iter().any(|c| FLOORS.contains(&c.as_str())) {
-            return Err(RpcError::forbidden("purchases and credentials cannot be pre-authorized"));
+        if cats.iter().any(|c| ABSOLUTE.contains(&c.as_str())) {
+            return Err(RpcError::forbidden("credentials and questions for the owner cannot be pre-authorized"));
+        }
+        if cats.iter().any(|c| MONEY.contains(&c.as_str())) {
+            if p.opt_str("created_by").unwrap_or("owner") != "owner" {
+                return Err(RpcError::forbidden("only the owner writes standing rules for spending money"));
+            }
+            if !money_rule(&m) {
+                return Err(RpcError::forbidden(
+                    "a standing rule for purchases or payments names the merchants (domains), a currency and max_amount",
+                ));
+            }
         }
     }
     let id = crate::util::new_id("rule");
@@ -127,9 +173,10 @@ pub fn list_rules(c: &Connection) -> R<Value> {
 
 fn log(tx: &Tx, rule: Option<&str>, req: &Value, decision: &str) -> R<()> {
     tx.c.execute(
-        "INSERT INTO authz_log (at, rule_id, task_id, kind, category, decision, summary) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO authz_log (at, rule_id, task_id, kind, category, decision, summary, amount, currency) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![tx.now, rule, P(req).opt_str("task_id"), P(req).opt_str("kind"), P(req).opt_str("category"), decision,
-                P(req).opt_str("summary").map(|s| truncate(s, 300))],
+                P(req).opt_str("summary").map(|s| truncate(s, 300)), P(req).opt_f64("amount"),
+                P(req).opt_str("currency").map(str::to_uppercase)],
     )?;
     Ok(())
 }
@@ -153,8 +200,18 @@ pub fn check(tx: &mut Tx, p: P) -> R<Value> {
             _ => 2,
         };
         if slot == 1 {
-            if FLOORS.contains(&category.as_str()) {
+            if ABSOLUTE.contains(&category.as_str()) || (MONEY.contains(&category.as_str()) && !money_rule(&m)) {
                 continue;
+            }
+            if let (Some(day), Some(amount)) = (m.get("max_amount_per_day").and_then(Value::as_f64), p.opt_f64("amount")) {
+                let spent: f64 = tx.c.query_row(
+                    "SELECT COALESCE(SUM(amount), 0) FROM authz_log WHERE rule_id = ?1 AND decision = 'allow' AND at >= ?2",
+                    params![id, local_day_start(tx.now)],
+                    |r| r.get(0),
+                )?;
+                if spent + amount > day + 1e-9 {
+                    continue;
+                }
             }
             if let Some(max) = m.get("max_per_day").and_then(Value::as_i64) {
                 let used: i64 = tx.c.query_row(
@@ -174,8 +231,10 @@ pub fn check(tx: &mut Tx, p: P) -> R<Value> {
     let default = p.opt_str("default").unwrap_or("ask");
     let (decision, reason, rule): (&str, String, Option<String>) = if let Some((_, id, _)) = &best[0] {
         ("deny", "Refused by a standing rule.".into(), Some(id.clone()))
-    } else if FLOORS.contains(&category.as_str()) {
-        ("ask", "Purchases and credentials are always confirmed by you.".into(), None)
+    } else if ABSOLUTE.contains(&category.as_str()) {
+        ("ask", "Credentials and questions for you are always yours to answer.".into(), None)
+    } else if MONEY.contains(&category.as_str()) && best[1].is_none() {
+        ("ask", "Spending money needs your approval unless a rule you wrote covers this merchant and amount.".into(), None)
     } else if let Some((_, id, _)) = &best[1] {
         ("allow", "Pre-authorized by a standing rule.".into(), Some(id.clone()))
     } else if let Some((_, id, _)) = &best[2] {
