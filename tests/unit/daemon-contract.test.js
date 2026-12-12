@@ -55,12 +55,12 @@ test('every daemon method the code calls is in the contract, and the panel allow
   const root = new URL('../../', import.meta.url).pathname;
   const called = new Set();
   for (const f of [...sources(join(root, 'apps/core')), ...sources(join(root, 'packages')), join(root, 'apps/desktop/start.js')]) {
-    for (const m of readFileSync(f, 'utf8').matchAll(/\b(?:client|owner|daemon|agent|core\.owner|this\.client|this\.owner|ctx\.client|this\.daemon)\.call\('([a-z_]+(?:\.[a-z_]+)+|briefing|health)'/g)) called.add(m[1]);
+    for (const m of readFileSync(f, 'utf8').matchAll(/\b(?:client|owner|daemon|agent|core\.owner|this\.client|this\.owner|ctx\.client|this\.daemon|ctx|c|this\.ctx)\.call\('([a-z_]+(?:\.[a-z_]+)+|briefing|health)'/g)) called.add(m[1]);
   }
   assert.ok(called.size > 30, `found ${called.size} call sites`);
   const missing = [...called].filter((m) => !DAEMON_CONTRACT.methods[m]);
   assert.deepEqual(missing, []);
-  const bridgeOnly = new Set(['memory.import', 'awareness.dom', 'connector.ingest', 'briefing.request']);
+  const bridgeOnly = new Set(['memory.import', 'awareness.dom', 'connector.ingest', 'briefing.request', 'intel.ask', 'intel.decide']);
   assert.deepEqual([...PANEL_METHODS].filter((m) => !bridgeOnly.has(m) && !DAEMON_CONTRACT.methods[m]), []);
 });
 

@@ -81,9 +81,15 @@ export const PANEL_METHODS = new Set([
   'memory.search', 'memory.get', 'memory.stats', 'memory.correct', 'memory.forget', 'memory.import',
   'journal.list', 'event.list', 'conversation.list', 'conversation.get', 'awareness.dom',
   'connector.ingest', 'briefing.request', 'kv.get',
+  // Life: the world model, objectives, problems, skills and outcomes (the owner's view and controls).
+  'world.overview', 'world.search', 'world.get', 'world.upsert', 'world.forget',
+  'objective.list', 'objective.upsert', 'objective.remove',
+  'problem.list', 'problem.get', 'problem.dismiss', 'problem.reopen',
+  'skill.list', 'skill.get', 'skill.set_status', 'outcomes.summary',
+  'intel.ask', 'intel.decide',
 ]);
 // The only stored values the panel reads.
-const PANEL_KV = new Set(['briefing:latest', 'proactive:status']);
+const PANEL_KV = new Set(['briefing:latest', 'proactive:status', 'intel:status']);
 
 /**
  * The page binding `operatorCore(method, params)` for the dedicated side panel only. Browser
@@ -103,6 +109,16 @@ export function coreBridge(panel, url, core, { importMemory } = {}) {
     }
     if (method === 'connector.ingest') return ingestRecords(core.owner, String(params.source || ''), params.records);
     if (method === 'briefing.request') return core.owner.call('event.publish', { type: 'briefing.requested', data: {} });
+    // Questions and decisions go to the intelligence engine; its answer arrives as an intel.answer event.
+    if (method === 'intel.ask') {
+      return core.owner.call('event.publish', { type: 'intel.ask', data: { id: String(params.id || '').slice(0, 64), question: String(params.question || '').slice(0, 2000) } });
+    }
+    if (method === 'intel.decide') {
+      const list = (v, n) => (Array.isArray(v) ? v.slice(0, n).map((x) => String(x).slice(0, 200)) : []);
+      return core.owner.call('event.publish', { type: 'intel.decide', data: { question: String(params.question || '').slice(0, 500), options: list(params.options, 8),
+        criteria: list(params.criteria, 8), context: String(params.context || '').slice(0, 1500) } });
+    }
+    if (method === 'world.upsert') return core.owner.call('world.upsert', { ...params, source: 'owner' });
     if (method === 'kv.get') {
       if (!PANEL_KV.has(params.key)) throw Error('That value is not available to the panel.');
       return core.owner.call('kv.get', { key: params.key });
