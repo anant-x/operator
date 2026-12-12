@@ -6,6 +6,10 @@ description = "Operator core daemon: task registry, scheduler, event bus, locks,
 license = "MIT"
 publish = false
 
+[features]
+# Test builds only: one extra migration, used to test updates that change the database schema.
+update-test = []
+
 [dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal", "process", "fs"] }
 serde = { version = "1", features = ["derive"] }

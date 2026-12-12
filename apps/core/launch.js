@@ -3,7 +3,7 @@
 // reconnects to them. Without a daemon binary the launcher keeps its in-process Autopilot.
 import { readFile, rename, writeFile, mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { connect, daemonPaths, ensureDaemon, findDaemonBinary } from '../../packages/daemon-client/index.js';
+import { connect, daemonPaths, describeBinary, ensureDaemon, findDaemonBinary, stopDaemon } from '../../packages/daemon-client/index.js';
 import { ingestRecords } from './ingest.js';
 
 export const HOST_NAME = 'agent-host';
@@ -20,7 +20,8 @@ const PASS = ['OPERATOR_HOME', 'OPERATOR_DAEMON_DIR', 'OPERATOR_PROFILE', 'OPERA
 export function hostSpec({ env = process.env, node = process.execPath } = {}) {
   const passEnv = {};
   for (const k of PASS) if (env[k]) passEnv[k] = env[k];
-  return { name: HOST_NAME, command: node, args: [HOST], env: passEnv, restart: 'always', max_restarts: 10, enabled: true };
+  // stop_timeout_ms: on shutdown the host hands running tasks back with their checkpoints first.
+  return { name: HOST_NAME, command: node, args: [HOST], env: passEnv, restart: 'always', max_restarts: 10, enabled: true, stop_timeout_ms: 20000 };
 }
 
 /** Puts the agent host into workers.json (keeping other entries). Returns true when the file changed. */
@@ -45,10 +46,22 @@ export async function ensureWorkersFile(paths, spec) {
  */
 export async function startCore({ env = process.env, spec = hostSpec({ env }), log = () => {} } = {}) {
   const paths = daemonPaths(env);
-  if (!findDaemonBinary(env)) return { available: false, reason: 'operatord is not built (cargo build --release in native/operatord).' };
+  const binary = findDaemonBinary(env);
+  if (!binary) return { available: false, reason: 'operatord is not built (cargo build --release in native/operatord).' };
   const changed = await ensureWorkersFile(paths, spec);
-  const { started } = await ensureDaemon({ env, paths });
-  const owner = await connect({ role: 'owner', client: { name: 'launcher', pid: process.pid }, env, paths });
+  let { started } = await ensureDaemon({ env, paths, binary });
+  let owner = await connect({ role: 'owner', client: { name: 'launcher', pid: process.pid }, env, paths });
+  // A daemon left running by an earlier version of the app is replaced by this one's, after it
+  // hands its running tasks back (they resume from their checkpoints).
+  const want = await describeBinary(binary);
+  const health = await owner.call('health');
+  if (!started && want && (health.version !== want.version || (want.build !== null && String(health.build ?? '0') !== want.build))) {
+    log(`Operator core ${health.version} (${health.build ?? '?'}) is not this app's ${want.version} (${want.build ?? '?'}); restarting it.`);
+    await stopDaemon({ env, paths, client: owner });
+    owner.close();
+    ({ started } = await ensureDaemon({ env, paths, binary }));
+    owner = await connect({ role: 'owner', client: { name: 'launcher', pid: process.pid }, env, paths });
+  }
   // A daemon that was already running reads the new entry now; a host that had given up retries.
   const host = (await owner.call('process.list')).find((p) => p.name === HOST_NAME);
   if (!started && (changed || !host || ['failed', 'exited'].includes(host.status))) await owner.call('process.reload');

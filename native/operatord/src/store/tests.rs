@@ -639,3 +639,51 @@ fn subtasks_a_device_creates_stay_on_that_device_and_end_when_it_is_revoked() {
     let again = lease(&mut c, "research-1", json!({ "kinds": ["research"] }));
     assert_eq!(ids(&again), vec![parent]);
 }
+
+#[test]
+fn a_newer_schema_is_refused_and_a_failed_migration_keeps_the_last_good_version() {
+    let dir = std::env::temp_dir().join(format!("opd-schema-{}", crate::util::new_id("t")));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("operator.db");
+    {
+        let mut c = Connection::open(&path).unwrap();
+        assert_eq!(db::migrate(&mut c).unwrap(), db::SCHEMA_VERSION);
+        c.execute("INSERT INTO kv (key, value, updated_at) VALUES ('keep', '1', 0)", []).unwrap();
+    }
+    // A consistent copy, and its schema, without opening it for writing.
+    let copy = dir.join("copy.db");
+    db::backup(&path, &copy).unwrap();
+    assert_eq!(db::file_schema(&copy).unwrap(), db::SCHEMA_VERSION);
+    assert!(db::backup(&path, &copy).is_err(), "never overwrites a backup");
+    let kept: String = Connection::open(&copy).unwrap().query_row("SELECT value FROM kv WHERE key = 'keep'", [], |r| r.get(0)).unwrap();
+    assert_eq!(kept, "1");
+    assert_eq!(db::file_schema(&dir.join("missing.db")).unwrap(), 0);
+
+    // From a newer operatord: refused, untouched.
+    {
+        let c = Connection::open(&copy).unwrap();
+        c.pragma_update(None, "user_version", db::SCHEMA_VERSION + 1).unwrap();
+    }
+    let mut c = Connection::open(&copy).unwrap();
+    let err = db::migrate(&mut c).unwrap_err();
+    assert!(err.contains("newer than this operatord"), "{err}");
+    assert_eq!(db::schema_version(&c).unwrap(), db::SCHEMA_VERSION + 1);
+    drop(c);
+
+    // A migration that fails (here: the last one's table name is taken by a view) leaves the
+    // database at the version before it, with nothing half-applied.
+    let old = dir.join("old.db");
+    db::backup(&path, &old).unwrap();
+    {
+        let c = Connection::open(&old).unwrap();
+        c.execute_batch("DROP TABLE remote_devices; CREATE VIEW remote_devices AS SELECT 1 AS id;").unwrap();
+        c.pragma_update(None, "user_version", db::SCHEMA_VERSION - 1).unwrap();
+    }
+    let mut c = Connection::open(&old).unwrap();
+    let err = db::migrate(&mut c).unwrap_err();
+    assert!(err.contains(&format!("migration {} failed", db::SCHEMA_VERSION)), "{err}");
+    assert_eq!(db::schema_version(&c).unwrap(), db::SCHEMA_VERSION - 1);
+    let kept: String = c.query_row("SELECT value FROM kv WHERE key = 'keep'", [], |r| r.get(0)).unwrap();
+    assert_eq!(kept, "1");
+    let _ = std::fs::remove_dir_all(&dir);
+}

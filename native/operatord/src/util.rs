@@ -1,7 +1,16 @@
 use serde_json::Value;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The release version and build number, stamped by the release build (OPERATOR_VERSION,
+/// OPERATOR_BUILD); a plain `cargo build` reports the crate version and build 0.
+pub const VERSION: &str = match option_env!("OPERATOR_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
+pub const BUILD: &str = match option_env!("OPERATOR_BUILD") {
+    Some(b) => b,
+    None => "0",
+};
 /// Bumped when a request or response shape changes incompatibly. Clients send theirs in `hello`.
 pub const PROTOCOL: i64 = 1;
 

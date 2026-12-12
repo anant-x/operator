@@ -735,7 +735,7 @@ pub async fn dispatch(state: &Arc<State>, source: &str, method: &str, params: Va
 }
 
 async fn health(state: &Arc<State>) -> R<Value> {
-    let (counts, workers, locks, seq, approvals) = state
+    let (counts, workers, locks, seq, approvals, schema) = state
         .read(|c| {
             Ok((
                 tasks::counts(c)?,
@@ -743,12 +743,14 @@ async fn health(state: &Arc<State>) -> R<Value> {
                 locks::list(c)?,
                 events::latest_seq(c)?,
                 authz::list_approvals(c, P(&json!({ "status": "pending" })))?,
+                crate::db::schema_version(c)?,
             ))
         })
         .await?;
     let online = workers.as_array().map_or(0, |w| w.iter().filter(|x| x["status"] == "online").count());
     Ok(json!({
-        "ok": true, "version": VERSION, "protocol": PROTOCOL, "pid": std::process::id(),
+        "ok": true, "version": VERSION, "build": crate::util::BUILD, "protocol": PROTOCOL, "pid": std::process::id(),
+        "schema": schema, "schema_supported": crate::db::SCHEMA_VERSION,
         "uptime_ms": state.started.elapsed().as_millis() as i64, "started_at": state.started_at_ms,
         "connections": state.connections.load(Ordering::Relaxed), "requests": state.requests.load(Ordering::Relaxed),
         "tasks": counts, "workers": { "online": online, "list": workers }, "locks": locks, "event_seq": seq,

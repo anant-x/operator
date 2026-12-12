@@ -68,7 +68,7 @@ impl Db {
 
     fn start(mut conn: Connection) -> Result<Db, String> {
         configure(&conn).map_err(|e| e.to_string())?;
-        migrate(&mut conn).map_err(|e| e.to_string())?;
+        migrate(&mut conn)?;
         let (tx, rx) = mpsc::channel::<Job>();
         std::thread::Builder::new()
             .name("operatord-db".into())
@@ -228,18 +228,77 @@ const MIGRATIONS: &[&str] = &[
     crate::store::remote::SCHEMA,
 ];
 
-pub fn migrate(c: &mut Connection) -> rusqlite::Result<()> {
-    let version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    for (i, sql) in MIGRATIONS.iter().enumerate() {
+/// Test builds (feature update-test) add one migration, so update tests can move the schema.
+#[cfg(feature = "update-test")]
+const EXTRA: &[&str] = &["CREATE TABLE update_probe (id INTEGER PRIMARY KEY, note TEXT);"];
+#[cfg(not(feature = "update-test"))]
+const EXTRA: &[&str] = &[];
+
+/// The schema this build writes. A database at a higher version came from a newer operatord.
+pub const SCHEMA_VERSION: i64 = (MIGRATIONS.len() + EXTRA.len()) as i64;
+
+pub fn schema_version(c: &Connection) -> rusqlite::Result<i64> {
+    c.query_row("PRAGMA user_version", [], |r| r.get(0))
+}
+
+/// Brings the database to SCHEMA_VERSION, one transaction per migration, so a failed migration
+/// leaves the database at the last good version. Refuses a database from a newer operatord rather
+/// than writing to a schema it does not know (after a rolled-back update, for example).
+pub fn migrate(c: &mut Connection) -> Result<i64, String> {
+    let version = schema_version(c).map_err(|e| e.to_string())?;
+    if version > SCHEMA_VERSION {
+        return Err(format!(
+            "database schema {version} is newer than this operatord supports ({SCHEMA_VERSION}); install the newer Operator or restore the backup taken before the update"
+        ));
+    }
+    for (i, sql) in MIGRATIONS.iter().chain(EXTRA.iter()).enumerate() {
         let target = (i + 1) as i64;
         if version < target {
-            let t = c.transaction()?;
-            t.execute_batch(sql)?;
-            t.pragma_update(None, "user_version", target)?;
-            t.commit()?;
+            let step = |c: &mut Connection| -> rusqlite::Result<()> {
+                let t = c.transaction()?;
+                t.execute_batch(sql)?;
+                t.pragma_update(None, "user_version", target)?;
+                t.commit()
+            };
+            step(c).map_err(|e| format!("migration {target} failed: {e}"))?;
         }
     }
+    Ok(SCHEMA_VERSION)
+}
+
+/// A consistent copy of the database at `to` (VACUUM INTO), safe while the daemon is writing.
+pub fn backup(from: &Path, to: &Path) -> Result<(), String> {
+    use rusqlite::OpenFlags;
+    if to.exists() {
+        return Err(format!("{} already exists", to.display()));
+    }
+    let c = Connection::open_with_flags(from, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+        .map_err(|e| format!("open {}: {e}", from.display()))?;
+    c.busy_timeout(std::time::Duration::from_secs(10)).map_err(|e| e.to_string())?;
+    let tmp = to.with_extension("partial");
+    let _ = std::fs::remove_file(&tmp);
+    c.execute("VACUUM INTO ?1", params![tmp.to_string_lossy()]).map_err(|e| format!("backup: {e}"))?;
+    drop(c);
+    std::fs::rename(&tmp, to).map_err(|e| e.to_string())?;
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o600));
     Ok(())
+}
+
+/// The schema version of a database file without changing it (0 for a missing file).
+pub fn file_schema(path: &Path) -> Result<i64, String> {
+    use rusqlite::OpenFlags;
+    if !path.exists() {
+        return Ok(0);
+    }
+    let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+        .map_err(|e| format!("open {}: {e}", path.display()))?;
+    schema_version(&c).map_err(|e| e.to_string())
+}
+
+/// Moves the WAL into the database file, so the file alone is complete (on clean shutdown).
+pub fn checkpoint(c: &Connection) -> rusqlite::Result<()> {
+    c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
 }
 
 pub fn kv_get(c: &Connection, key: &str) -> R<Option<Value>> {

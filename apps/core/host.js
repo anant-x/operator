@@ -143,7 +143,9 @@ async function main() {
   console.log(`Operator agent host ready: ${host.workers.map((w) => `${w.name}×${w.capacity}`).join(', ') || 'no workers'}`);
   for (const n of host.notes) console.log('  note: ' + n);
   const lost = () => process.exit(1);
-  const shutdown = async () => { host.client.off('closed', lost); await host.stop(); process.exit(0); };
+  // Running tasks get a short grace period, then go back to the queue with their checkpoints
+  // (inside the daemon's stop window for this process).
+  const shutdown = async () => { host.client.off('closed', lost); await host.stop({ graceMs: int(env.OPERATOR_STOP_GRACE_MS, 3000) }); process.exit(0); };
   process.once('SIGTERM', shutdown);
   process.once('SIGINT', shutdown);
   host.client.on('closed', lost);
