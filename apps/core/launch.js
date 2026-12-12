@@ -63,7 +63,7 @@ export const PANEL_METHODS = new Set([
   'automation.list', 'automation.add', 'automation.remove', 'automation.set_enabled',
   'item.list', 'item.accept', 'item.update', 'item.upsert',
   'memory.search', 'memory.get', 'memory.stats', 'memory.correct', 'memory.forget', 'memory.import',
-  'journal.list', 'event.list', 'conversation.list', 'conversation.get',
+  'journal.list', 'event.list', 'conversation.list', 'conversation.get', 'awareness.dom',
 ]);
 
 /**
@@ -76,6 +76,12 @@ export function coreBridge(panel, url, core, { importMemory } = {}) {
     if (!core?.available) throw Error(core?.reason || 'Operator core is not running.');
     if (!PANEL_METHODS.has(method)) throw Error(`${method} is not available to the panel.`);
     if (method === 'memory.import') return importMemory ? importMemory(core.owner, params.records || []) : { imported: 0 };
+    if (method === 'awareness.dom') {
+      // The active browser tab, fused with what the desktop monitor sees. Address and title only.
+      const url = String(params.url || '').slice(0, 500);
+      if (!/^https?:\/\//i.test(url)) return { ok: false };
+      return core.owner.call('event.publish', { type: 'screen.dom', data: { url, title: String(params.title || '').slice(0, 200) } });
+    }
     return core.owner.call(method, params || {});
   };
 }

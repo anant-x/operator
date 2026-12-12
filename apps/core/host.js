@@ -17,6 +17,7 @@ import { createRouter, resolveKey } from '../../packages/providers/index.js';
 import { canRunVirtualDisplays, DisplayPool } from './displays.js';
 import { migrateDesktopMemory } from './knowledge.js';
 import { browserWorker, desktopWorker, physicalDisplay, toolWorker } from './workers.js';
+import { AwarenessMonitor, linuxObserver, macObserver } from './awareness.js';
 
 const int = (v, d) => (Number.isFinite(Number(v)) && v !== undefined && v !== '' ? Number(v) : d);
 
@@ -33,7 +34,8 @@ const int = (v, d) => (Number.isFinite(Number(v)) && v !== undefined && v !== ''
  */
 export async function startHost({ env = process.env, home = env.HOME || homedir(), browser = true, desktop = true, tool = true,
   virtualDisplays = int(env.OPERATOR_VIRTUAL_DISPLAYS, 0), browserCapacity = int(env.OPERATOR_BROWSER_AGENTS, 3),
-  toolCapacity = int(env.OPERATOR_TOOL_AGENTS, 4), invoke, anthropic, router, physical, launch, settings = {}, log = (m) => console.error(m) } = {}) {
+  toolCapacity = int(env.OPERATOR_TOOL_AGENTS, 4), invoke, anthropic, router, physical, launch, settings = {},
+  monitorSeconds = int(env.OPERATOR_MONITOR_SECONDS, 5), observer, log = (m) => console.error(m) } = {}) {
   const client = await connect({ role: 'agent', client: { name: 'agent-host', pid: process.pid }, env });
 
   // The desktop memory file becomes part of the daemon's knowledge base, once.
@@ -73,16 +75,28 @@ export async function startHost({ env = process.env, home = env.HOME || homedir(
     notes.push('Browser and desktop agents use computer use, which needs an Anthropic key.');
   }
 
+  // Desktop awareness: local-only monitoring of the selected display (observer null disables it).
+  let monitor = null;
+  if (monitorSeconds > 0 && observer !== null) {
+    const display = env.OPERATOR_MONITOR_DISPLAY;
+    const obs = observer
+      ?? (process.platform === 'darwin' && invoke ? macObserver(invoke, { display: display ? Number(display) : undefined })
+        : process.platform === 'linux' && (display || env.DISPLAY) ? await linuxObserver({ display: display || env.DISPLAY }) : null);
+    if (obs) monitor = await new AwarenessMonitor({ client, observer: obs, intervalMs: monitorSeconds * 1000, log }).start();
+    else notes.push('Desktop awareness needs a display (macOS, or Linux with DISPLAY).');
+  }
+
   for (const w of workers) await w.start();
   const summary = workers.map((w) => ({ name: w.name, kinds: w.kinds, capacity: w.capacity, capabilities: w.capabilities }));
-  await client.call('event.publish', { type: 'host.started', data: { pid: process.pid, workers: summary, providers: Object.keys(router.providers), notes } }).catch(() => {});
+  await client.call('event.publish', { type: 'host.started', data: { pid: process.pid, workers: summary, providers: Object.keys(router.providers), notes, awareness: monitor ? { interval_ms: monitor.intervalMs, ...(monitor.observer.capabilities || {}) } : null } }).catch(() => {});
 
   let stopped = false;
   return {
-    client, router, workers, pool, notes, anthropic,
+    client, router, workers, pool, notes, anthropic, monitor,
     async stop({ graceMs = 10000 } = {}) {
       if (stopped) return;
       stopped = true;
+      monitor?.stop();
       await Promise.all(workers.map((w) => w.stop({ graceMs }).catch(() => {})));
       pool?.stop();
       client.close();

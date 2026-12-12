@@ -607,3 +607,14 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: rgba(21
 .segmented-control[role="tablist"] { display: flex !important; gap: 2px; }
 .segmented-control .seg-tab { flex: 1 1 auto; padding-left: 6px; padding-right: 6px; overflow: visible; text-overflow: clip; }
 .segmented-control .seg-tab .seg-badge { margin-left: 3px; }
+
+/* Today tab (Operator core) */
+.core-heading { margin: 14px 0 6px; }
+.core-list { display: flex; flex-direction: column; gap: 6px; }
+.core-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 9px 11px; border-radius: 12px; border: 1px solid var(--border, rgba(127,127,127,.3)); }
+.core-main { flex: 1 1 180px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.core-main strong { font-size: 12.5px; font-weight: 600; overflow-wrap: anywhere; }
+.core-main .hint { margin: 0; font-size: 11px; overflow-wrap: anywhere; }
+.core-actions { display: flex; gap: 6px; }
+.core-approval .core-answer, .core-approval .core-remember { flex: 1 1 100%; font-size: 12px; }
+.core-empty { margin: 2px 0; }

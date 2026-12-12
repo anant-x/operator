@@ -26,7 +26,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run check
       # Displays and a browser first, so the computer-use agent tests run instead of skipping.
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg xvfb xdotool imagemagick
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg xvfb xdotool imagemagick tesseract-ocr
       - run: npx --no-install playwright-core install --with-deps chromium
       - run: npm test
       - run: node --test --test-concurrency=2 tests/e2e/*.test.js

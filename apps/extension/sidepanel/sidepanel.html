@@ -51,8 +51,9 @@
 
       <!-- Apple Segmented Control -->
       <div class="segmented-wrap">
-        <nav class="segmented-control" role="tablist" style="grid-template-columns: repeat(6, 1fr);">
+        <nav class="segmented-control" role="tablist" style="grid-template-columns: repeat(7, 1fr);">
           <button class="seg-tab active" data-tab="agent" role="tab">Chat</button>
+          <button class="seg-tab" data-tab="today" role="tab">Today</button>
           <button class="seg-tab seg-tab-lux" data-tab="autopilot" role="tab">Autopilot</button>
           <button class="seg-tab" data-tab="command" role="tab">Command <span class="seg-badge" id="parallel-active-badge">0</span></button>
           <button class="seg-tab" data-tab="university" role="tab">Canvas</button>
@@ -172,6 +173,46 @@
       </main>
 
       <!-- TAB 2: MULTI-TASK COMMAND CENTER -->
+      <main class="tab-panel" id="panel-today">
+        <div class="section-header">
+          <div>
+            <h3 class="apple-h3">Today</h3>
+            <p class="hint" id="core-status" aria-live="polite">Connecting to Operator…</p>
+          </div>
+          <button type="button" class="btn btn-sm btn-secondary btn-pill" id="core-refresh">Refresh</button>
+        </div>
+        <form class="apple-card settings-form" id="core-task-form">
+          <label>Give Operator a task <textarea name="goal" rows="2" placeholder="e.g. Find three flights to Denver under $300 next Friday" required></textarea></label>
+          <div class="field-grid">
+            <label>Agent
+              <select name="kind">
+                <option value="research" selected>Research</option>
+                <option value="browser">Browser</option>
+                <option value="desktop">Desktop</option>
+                <option value="communication">Communication</option>
+                <option value="development">Development</option>
+                <option value="api">API</option>
+              </select>
+            </label>
+            <label>Priority
+              <select name="priority">
+                <option value="0" selected>Normal</option>
+                <option value="10">High</option>
+                <option value="-10">Low</option>
+              </select>
+            </label>
+          </div>
+          <div class="form-footer"><button type="submit" class="btn btn-sm btn-primary">Start</button></div>
+        </form>
+        <h4 class="apple-h4 core-heading">Needs you</h4>
+        <div class="core-list" id="core-approvals"></div>
+        <h4 class="apple-h4 core-heading">Commitments and deadlines</h4>
+        <div class="core-list" id="core-commitments"></div>
+        <h4 class="apple-h4 core-heading">Agents</h4>
+        <p class="hint" id="core-agents"></p>
+        <div class="core-list" id="core-tasks"></div>
+      </main>
+
       <main class="tab-panel" id="panel-command">
         <section class="apple-card hidden" id="follow-up-card"><h3>Suggested follow-ups</h3><div id="follow-ups"></div></section>
         <div class="apple-card settings-form">
@@ -697,5 +738,6 @@
     <script type="module" src="sidepanel.js"></script>
   <script type="module" src="mac.js"></script>
   <script type="module" src="autopilot.js"></script>
+  <script type="module" src="core.js"></script>
   </body>
 </html>
