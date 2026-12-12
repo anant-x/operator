@@ -618,3 +618,8 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: rgba(21
 .core-actions { display: flex; gap: 6px; }
 .core-approval .core-answer, .core-approval .core-remember { flex: 1 1 100%; font-size: 12px; }
 .core-empty { margin: 2px 0; }
+
+.core-briefing { margin: 10px 0; }
+.core-briefing .section-header { margin-bottom: 4px; }
+.core-briefing-text { white-space: pre-wrap; font-size: 12.5px; line-height: 1.45; margin: 0 0 6px; }
+.core-link { font-size: 12px; align-self: center; }

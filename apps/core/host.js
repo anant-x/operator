@@ -13,11 +13,12 @@ import Anthropic from '@anthropic-ai/sdk';
 import { homedir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { connect, ensureDaemon } from '../../packages/daemon-client/index.js';
-import { createRouter, resolveKey } from '../../packages/providers/index.js';
+import { createRouter, redactText, resolveKey } from '../../packages/providers/index.js';
 import { canRunVirtualDisplays, DisplayPool } from './displays.js';
 import { migrateDesktopMemory } from './knowledge.js';
 import { browserWorker, desktopWorker, physicalDisplay, toolWorker } from './workers.js';
 import { AwarenessMonitor, linuxObserver, macObserver } from './awareness.js';
+import { buildConnectors, loadProactiveConfig, ProactiveEngine } from './proactive.js';
 
 const int = (v, d) => (Number.isFinite(Number(v)) && v !== undefined && v !== '' ? Number(v) : d);
 
@@ -35,7 +36,8 @@ const int = (v, d) => (Number.isFinite(Number(v)) && v !== undefined && v !== ''
 export async function startHost({ env = process.env, home = env.HOME || homedir(), browser = true, desktop = true, tool = true,
   virtualDisplays = int(env.OPERATOR_VIRTUAL_DISPLAYS, 0), browserCapacity = int(env.OPERATOR_BROWSER_AGENTS, 3),
   toolCapacity = int(env.OPERATOR_TOOL_AGENTS, 4), invoke, anthropic, router, physical, launch, settings = {},
-  monitorSeconds = int(env.OPERATOR_MONITOR_SECONDS, 5), observer, log = (m) => console.error(m) } = {}) {
+  monitorSeconds = int(env.OPERATOR_MONITOR_SECONDS, 5), observer, proactive = env.OPERATOR_PROACTIVE !== '0', proactiveConfig, notify, fetch: fetchImpl,
+  log = (m) => console.error(m) } = {}) {
   const client = await connect({ role: 'agent', client: { name: 'agent-host', pid: process.pid }, env });
 
   // The desktop memory file becomes part of the daemon's knowledge base, once.
@@ -86,17 +88,29 @@ export async function startHost({ env = process.env, home = env.HOME || homedir(
     else notes.push('Desktop awareness needs a display (macOS, or Linux with DISPLAY).');
   }
 
+  // Proactive intelligence: connectors, suggestions, notifications and the daily briefing.
+  let engine = null;
+  if (proactive) {
+    try {
+      const config = proactiveConfig ?? await loadProactiveConfig({ home, env });
+      const built = await buildConnectors(config, { resolveKey: (p) => resolveKey(p, { env }), home, redact: (t) => redactText(t).text });
+      notes.push(...built.notes);
+      engine = await new ProactiveEngine({ client, connectors: built.connectors, router, config, log, ...(notify !== undefined ? { notify } : {}), ...(fetchImpl ? { fetch: fetchImpl } : {}) }).start();
+    } catch (e) { notes.push('Proactive engine: ' + e.message); }
+  }
+
   for (const w of workers) await w.start();
   const summary = workers.map((w) => ({ name: w.name, kinds: w.kinds, capacity: w.capacity, capabilities: w.capabilities }));
-  await client.call('event.publish', { type: 'host.started', data: { pid: process.pid, workers: summary, providers: Object.keys(router.providers), notes, awareness: monitor ? { interval_ms: monitor.intervalMs, ...(monitor.observer.capabilities || {}) } : null } }).catch(() => {});
+  await client.call('event.publish', { type: 'host.started', data: { pid: process.pid, workers: summary, providers: Object.keys(router.providers), notes, connectors: engine ? engine.connectors.map((c) => c.name) : null, awareness: monitor ? { interval_ms: monitor.intervalMs, ...(monitor.observer.capabilities || {}) } : null } }).catch(() => {});
 
   let stopped = false;
   return {
-    client, router, workers, pool, notes, anthropic, monitor,
+    client, router, workers, pool, notes, anthropic, monitor, engine,
     async stop({ graceMs = 10000 } = {}) {
       if (stopped) return;
       stopped = true;
       monitor?.stop();
+      await engine?.stop();
       await Promise.all(workers.map((w) => w.stop({ graceMs }).catch(() => {})));
       pool?.stop();
       client.close();

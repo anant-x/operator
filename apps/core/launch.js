@@ -4,6 +4,7 @@
 import { readFile, rename, writeFile, mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { connect, daemonPaths, ensureDaemon, findDaemonBinary } from '../../packages/daemon-client/index.js';
+import { ingestRecords } from './ingest.js';
 
 export const HOST_NAME = 'agent-host';
 const HOST = fileURLToPath(new URL('./host.js', import.meta.url));
@@ -12,7 +13,9 @@ const HOST = fileURLToPath(new URL('./host.js', import.meta.url));
 // (or the daemon's own environment) and are not written to workers.json.
 const PASS = ['OPERATOR_HOME', 'OPERATOR_DAEMON_DIR', 'OPERATOR_PROFILE', 'OPERATOR_CHROMIUM', 'OPERATOR_BUNDLED_HELPER', 'OPERATOR_VIRTUAL_DISPLAYS',
   'OPERATOR_BROWSER_AGENTS', 'OPERATOR_TOOL_AGENTS', 'OPERATOR_LOCAL_MODEL_URL', 'OPERATOR_LOCAL_MODEL', 'OPERATOR_OPENAI_MODEL',
-  'OPERATOR_GEMINI_MODEL', 'OPERATOR_MONITOR_SECONDS', 'DISPLAY', 'PATH', 'HOME', 'LANG'];
+  'OPERATOR_GEMINI_MODEL', 'OPERATOR_MONITOR_SECONDS', 'OPERATOR_MONITOR_DISPLAY', 'OPERATOR_PROACTIVE', 'DISPLAY', 'PATH', 'HOME', 'LANG', 'TZ',
+  // Desktop notifications on Linux go over the session bus.
+  'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR'];
 
 export function hostSpec({ env = process.env, node = process.execPath } = {}) {
   const passEnv = {};
@@ -64,7 +67,10 @@ export const PANEL_METHODS = new Set([
   'item.list', 'item.accept', 'item.update', 'item.upsert',
   'memory.search', 'memory.get', 'memory.stats', 'memory.correct', 'memory.forget', 'memory.import',
   'journal.list', 'event.list', 'conversation.list', 'conversation.get', 'awareness.dom',
+  'connector.ingest', 'briefing.request', 'kv.get',
 ]);
+// The only stored values the panel reads.
+const PANEL_KV = new Set(['briefing:latest', 'proactive:status']);
 
 /**
  * The page binding `operatorCore(method, params)` for the dedicated side panel only. Browser
@@ -81,6 +87,12 @@ export function coreBridge(panel, url, core, { importMemory } = {}) {
       const url = String(params.url || '').slice(0, 500);
       if (!/^https?:\/\//i.test(url)) return { ok: false };
       return core.owner.call('event.publish', { type: 'screen.dom', data: { url, title: String(params.title || '').slice(0, 200) } });
+    }
+    if (method === 'connector.ingest') return ingestRecords(core.owner, String(params.source || ''), params.records);
+    if (method === 'briefing.request') return core.owner.call('event.publish', { type: 'briefing.requested', data: {} });
+    if (method === 'kv.get') {
+      if (!PANEL_KV.has(params.key)) throw Error('That value is not available to the panel.');
+      return core.owner.call('kv.get', { key: params.key });
     }
     return core.owner.call(method, params || {});
   };
