@@ -3,6 +3,13 @@
 // and from bills in the inbox: duplicate charges, subscriptions and their price rises,
 // subscriptions worth reviewing, unusual charges and bills coming due. Savings are recorded only
 // when they show up in the statements (a refund, a subscription that stopped charging).
+//
+// Where Gmail is connected, a duplicate charge gets a refund request sent to the merchant (the
+// owner's policy sees the message first); the problem is resolved only when the refund appears on
+// a statement, and that refund is the confirmed saving. Where the owner allows subscription
+// changes, a price rise or a subscription worth reviewing is compared and then downgraded or
+// cancelled in the owner's browser, after the owner approves that change; it is resolved when
+// the next charge is lower or a full billing cycle passes without one. Paying is never automatic.
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import { clip, DAY, fingerprint, hash } from '../common.js';
@@ -118,6 +125,41 @@ export async function loadStatements(paths = []) {
 
 const median = (xs) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[Math.floor(s.length / 2)] : 0; };
 const usd = (n) => `$${n.toFixed(2)}`;
+const day = (ms) => new Date(ms).toISOString().slice(0, 10);
+const dupKey = (merchant, amount, date) => `dup:${merchant}:${amount.toFixed(2)}:${day(date)}`;
+const CYCLE_DAYS = { weekly: 7, monthly: 31, yearly: 366 };
+
+/**
+ * Evidence from the statements that a solution worked: the refund of a duplicate charge, or a
+ * subscription's next charge lower than before (or none for a full cycle, on statements recent
+ * enough to show it). A refund found here is recorded as a confirmed saving, once.
+ */
+export async function transactionCheck(ctx, { problem, plan = {} }, spec = {}) {
+  const ev = problem.evidence || {};
+  const txs = await loadStatements(ctx.moduleConfig('finance').statements || []);
+  if (spec.kind === 'refund') {
+    const r = txs.find((t) => t.amount < 0 && t.merchant === ev.merchant && Math.abs(-t.amount - ev.amount) < 0.005 && t.date >= (ev.dates?.[1] ?? 0));
+    if (!r) return { ok: false, detail: 'no refund on the statements yet', pending: true };
+    await ctx.saving(dupKey(ev.merchant, ev.amount, ev.dates[0]), { module: 'finance', money: ev.amount, confirmed: true, problem_id: problem.id, data: { merchant: ev.merchant, refund_date: r.date } });
+    return { ok: true, detail: `refund of ${usd(-r.amount)} from ${ev.merchant} on ${day(r.date)}`, recorded: true };
+  }
+  if (spec.kind === 'lower') {
+    const since = plan.executed_at || plan.started_at || 0;
+    const before = Number(ev.to ?? ev.amount) || 0;
+    const next = txs.find((t) => t.amount > 0 && t.merchant === ev.merchant && t.date > since);
+    if (next) {
+      if (next.amount >= before - 0.005) return { ok: false, detail: `still charged ${usd(next.amount)} on ${day(next.date)}` };
+      await ctx.saving(`lower:${ev.merchant}:${day(next.date)}`, { module: 'finance', money: Math.round((before - next.amount) * 100) / 100, confirmed: true, problem_id: problem.id, data: { merchant: ev.merchant, from: before, to: next.amount } });
+      return { ok: true, detail: `${ev.merchant} now charges ${usd(next.amount)} instead of ${usd(before)}`, recorded: true };
+    }
+    const cycle = (CYCLE_DAYS[ev.cadence] || 31) + 5;
+    const newest = txs.at(-1)?.date || 0;
+    // A cycle without a charge counts only on statements that reach past when it was due.
+    if (newest - since > cycle * DAY) return { ok: true, detail: `no ${ev.merchant} charge for a full billing cycle: it stopped` };
+    return { ok: false, detail: newest - since > 0 ? 'waiting for the next billing date' : 'waiting for a newer statement', pending: true };
+  }
+  return { ok: false, detail: `unknown transaction check ${spec.kind}` };
+}
 
 /** Subscriptions: a merchant charging a similar amount at a steady monthly or yearly interval. */
 export function findSubscriptions(txs) {
@@ -156,9 +198,9 @@ export default {
       for (let j = i + 1; j < charges.length && charges[j].date - charges[i].date <= 3 * DAY; j++) {
         const [a, b] = [charges[i], charges[j]];
         if (a.merchant !== b.merchant || Math.abs(a.amount - b.amount) > 0.005 || a.amount < (cfg.duplicateMin ?? 2)) continue;
-        const key = `dup:${a.merchant}:${a.amount.toFixed(2)}:${new Date(a.date).toISOString().slice(0, 10)}`;
+        const key = dupKey(a.merchant, a.amount, a.date);
         const refund = refunds.find((r) => r.merchant === a.merchant && Math.abs(-r.amount - a.amount) < 0.005 && r.date >= b.date);
-        if (refund) { await ctx.saving(key, { module: 'finance', money: a.amount, data: { merchant: a.merchant, refund_date: refund.date } }); continue; }
+        if (refund) { await ctx.saving(key, { module: 'finance', money: a.amount, confirmed: true, data: { merchant: a.merchant, refund_date: refund.date } }); continue; }
         if (now - b.date > 90 * DAY) continue;
         out.push({ fingerprint: fingerprint('finance', key), kind: 'problem', title: `Possible duplicate charge: ${a.merchant} ${usd(a.amount)} twice`,
           detail: `${new Date(a.date).toDateString()} and ${new Date(b.date).toDateString()}: "${clip(a.description, 80)}"`, importance: Math.min(0.9, 0.5 + a.amount / 400),
@@ -174,7 +216,8 @@ export default {
         importance: Math.min(1, 0.3 + s.yearly / 1000), attrs: { amount: s.amount, cadence: s.cadence, last_charge: new Date(s.last_charge).toISOString(), charges: s.charges, yearly: Math.round(s.yearly * 100) / 100 } }).catch(() => {});
       if (stopped) {
         // It stopped after Operator flagged it for review: a saving that really happened.
-        if (e?.attrs?.reviewed_at) await ctx.saving(`stopped:${s.merchant}`, { module: 'finance', money: Math.round(s.yearly * 100) / 100, data: { merchant: s.merchant, annualized: true } });
+        // A year of it is a projection: estimated, not confirmed.
+        if (e?.attrs?.reviewed_at || e?.attrs?.changed_at) await ctx.saving(`stopped:${s.merchant}`, { module: 'finance', money: Math.round(s.yearly * 100) / 100, data: { merchant: s.merchant, annualized: true } });
         continue;
       }
       if (s.amount > s.previous * 1.05 && s.amount - s.previous >= 0.5) {
@@ -206,20 +249,48 @@ export default {
     return out;
   },
 
-  async plan(pb) {
+  checks: { transaction: transactionCheck },
+
+  async plan(pb, ctx) {
     const what = pb.fingerprint.split(':')[1];
+    const cfg = ctx?.moduleConfig('finance') || {};
+    const ev = pb.evidence || {};
+    const refund = [{ type: 'transaction', kind: 'refund' }];
     if (what === 'dup') {
-      return [{ id: 'dispute', title: 'Draft a refund request with the transaction details', category: 'prepare', confidence: 0.75, risk: 0.05, value_minutes: 20,
+      const send = ['gmail.send', 'gmail.search'].every((n) => ctx?.actions?.usable(n)) ? [{
+        id: 'request_refund', title: `Ask ${ev.merchant} for a refund of the duplicate charge`, category: 'finance.refund_request', gated: true, confidence: 0.7, risk: 0.15,
+        value_minutes: 25, money: ev.amount,
+        steps: [{ ref: 'refund', kind: 'communication', goal: 'The owner was charged twice by {{evidence.merchant}} ({{detail}}), {{evidence.amount}} each time. Find the merchant\'s customer-support email address: first in the owner\'s mail (app_action gmail.search, for example receipts from {{evidence.merchant}}), otherwise on the merchant\'s official website. Send one short, polite request to refund the duplicate charge, with both dates and the amount, using app_action gmail.send {to, subject, body}. Never include card numbers. If no support address can be found with confidence, send nothing and say what you found.' }],
+        verify: [{ type: 'tasks' }, { type: 'action', action: 'gmail.send' }],
+        // Asking is done work; the money back on a statement is the resolution.
+        resolves: refund, settle_hours: (cfg.refundWaitDays ?? 30) * 24,
+        skill: { id: 'finance.request_refund', name: 'Ask a merchant to refund a duplicate charge', prerequisites: ['Gmail connected', 'both transactions from the statement'] } }] : [];
+      return [...send, { id: 'dispute', title: 'Draft a refund request with the transaction details', category: 'prepare', confidence: 0.75, risk: 0.05, value_minutes: 20, money: ev.amount,
         steps: [{ ref: 'draft', kind: 'communication', goal: 'The owner may have been charged twice by {{evidence.merchant}} ({{detail}}). Draft a short refund request to the merchant (and a fallback dispute note for the bank) with both transactions. Save DRAFT.md. Do not send anything.' }],
         verify: [{ type: 'tasks' }, { type: 'file', ref: 'draft', pattern: '^DRAFT\\.md$' }],
+        resolves: refund, prepared_days: cfg.refundWaitDays ?? 30,
         skill: { id: 'finance.duplicate_refund', name: 'Request a refund for a duplicate charge', prerequisites: ['both transactions from the statement'] } }];
     }
     if (what === 'price' || what === 'review') {
-      return [{ id: 'compare_plans', title: 'Compare plans and alternatives, and how to downgrade or cancel', category: 'prepare', confidence: 0.75, risk: 0.05, value_minutes: 25,
+      const cycle = CYCLE_DAYS[ev.cadence] || 31;
+      // Changing a subscription happens in the owner's signed-in browser, only where they allow it; the owner approves each change.
+      const change = cfg.allowSubscriptionChanges ? [{
+        id: 'downgrade', title: `Downgrade or cancel ${ev.merchant}, as the comparison recommends`, category: 'finance.subscription_change', confidence: 0.6, risk: 0.3, value_minutes: 30,
+        // An estimate until the statements show it: a year of the rise, or half a year's cost for a downgrade or cancellation.
+        money: Math.round((what === 'price' ? (ev.to - ev.from) * (ev.yearly / ev.to) : ev.yearly / 2) * 100) / 100, sequential: true,
+        steps: [{ ref: 'compare', kind: 'research', goal: 'The owner pays {{evidence.merchant}} {{evidence.amount}}{{evidence.to}} ({{evidence.cadence}}). Research its current plans and cheaper alternatives. Write SUBSCRIPTION.md ending with exactly one recommendation: keep, downgrade to a named plan, or cancel.' },
+          { ref: 'change', kind: 'browser', goal: 'In the owner\'s signed-in browser, open the {{evidence.merchant}} account settings and carry out the recommendation from the previous step: downgrade to the named plan, or cancel. If it says keep, change nothing. Stop before anything that charges money, asks for a password or offers a paid upgrade. Finish with the confirmation the site shows.' }],
+        verify: [{ type: 'tasks' }],
+        resolves: [{ type: 'transaction', kind: 'lower' }], settle_hours: (cycle + 7) * 24,
+        skill: { id: 'finance.subscription_change', name: 'Downgrade or cancel a subscription', prerequisites: ['a signed-in browser', 'the owner\'s approval of the change'] },
+        after: async (c, p) => { await c.call('world.upsert', { type: 'subscription', key: p.evidence?.merchant, name: p.evidence?.merchant, source: 'agent:finance', attrs: { changed_at: new Date(c.now).toISOString() } }).catch(() => {}); } }] : [];
+      return [...change, { id: 'compare_plans', title: 'Compare plans and alternatives, and how to downgrade or cancel', category: 'prepare', confidence: 0.75, risk: 0.05, value_minutes: 25,
         steps: [{ ref: 'compare', kind: 'research', goal: 'The owner pays {{evidence.merchant}} {{evidence.amount}}{{evidence.to}} ({{evidence.cadence}}). Research its current plans, cheaper alternatives and exactly how to downgrade or cancel. Write SUBSCRIPTION.md ending with a recommendation. Do not change or cancel anything.' }],
         verify: [{ type: 'tasks' }, { type: 'file', ref: 'compare', pattern: '^SUBSCRIPTION\\.md$' }],
+        // A comparison prepares a decision; it is resolved when the next charge shows it was acted on.
+        resolves: [{ type: 'transaction', kind: 'lower' }], prepared_days: cycle + 7,
         skill: { id: 'finance.subscription_review', name: 'Review a subscription' },
-        after: async (c, p) => { await c.call('world.upsert', { type: 'subscription', key: p.evidence?.merchant, name: p.evidence?.merchant, source: 'agent:finance', attrs: { reviewed_at: new Date(c.now).toISOString() } }).catch(() => {}); } }];
+        staged: async (c, p) => { await c.call('world.upsert', { type: 'subscription', key: p.evidence?.merchant, name: p.evidence?.merchant, source: 'agent:finance', attrs: { reviewed_at: new Date(c.now).toISOString() } }).catch(() => {}); } }];
     }
     if (what === 'unusual') {
       return [{ id: 'explain_charge', title: 'Find out what the charge is and how to dispute it if it is wrong', category: 'prepare', confidence: 0.7, risk: 0.05, value_minutes: 15,

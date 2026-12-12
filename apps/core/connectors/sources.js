@@ -61,7 +61,7 @@ export function githubConnector({ token, api = 'https://api.github.com', interva
           if (!failing.length) continue;
           items.push({ kind: 'notice', title: `Checks failing on ${repo}#${pr.number}: ${clip(failing.join(', '), 120)}`, external_id: `checks:${repo}#${pr.number}`,
             importance: 0.8, transient: true, event: 'connector.github.checks_failed',
-            data: { url: pr.html_url, repo, number: pr.number, sha, failing,
+            data: { url: pr.html_url, repo, number: pr.number, sha, head: full.head?.ref || null, base: full.base?.ref || null, failing,
               task: { kind: 'development', goal: `Find out why the checks ${failing.join(', ')} fail on ${pr.html_url} (commit ${sha}). Read the check runs and logs through the GitHub API with GET requests only and write DIAGNOSIS.md in the workspace with the cause and a proposed fix.` },
               always: { event_type: 'connector.github.checks_failed', name: 'Diagnose failing checks on my pull requests',
                 task: { kind: 'development', goal: 'Find out why checks fail on {{data.url}} ({{data.title}}). Read the check runs and logs through the GitHub API with GET requests only and write DIAGNOSIS.md in the workspace with the cause and a proposed fix.' } } } });

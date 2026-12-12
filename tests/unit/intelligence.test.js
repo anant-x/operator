@@ -395,6 +395,124 @@ test('checks: an agent\'s claim is not a verified task, a deadline that passed i
   assert.deepEqual(v.results.at(-1), { ok: false, check: 'nonsense', detail: 'unknown check' });
 });
 
+// ------------------------------------------------------------------------------- outcomes in the world
+
+test('finance: a refund on the statement resolves a duplicate charge and is the confirmed saving, once; a subscription change is judged by the next charge', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'op-fin2-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'card.csv');
+  const rows = ['Date,Description,Debit,Credit', '2026-12-01,CAMPUS BOOKSTORE #123,45.50,', '2026-12-02,CAMPUS BOOKSTORE #123,45.50,'];
+  writeFileSync(file, rows.join('\n'));
+  const ctx = ctxFor({}, { config: { finance: { statements: [dir] } } });
+  const dup = { id: 'prb_dup', evidence: { merchant: 'campus bookstore', amount: 45.5, dates: [Date.UTC(2026, 11, 1), Date.UTC(2026, 11, 2)] } };
+  const refund = () => CHECKS.transaction(ctx, { problem: dup, module: finance, plan: { started_at: NOW - DAY } }, { type: 'transaction', kind: 'refund' });
+  assert.deepEqual(await refund(), { check: 'transaction', ok: false, detail: 'no refund on the statements yet', pending: true });
+  writeFileSync(file, [...rows, '2026-12-11,CAMPUS BOOKSTORE #123,,45.50'].join('\n'));
+  const r = await refund();
+  assert.equal(r.ok, true);
+  assert.equal(r.recorded, true, 'the check recorded the saving itself, so the resolution does not count it again');
+  assert.match(r.detail, /refund of \$45\.50 from campus bookstore on 2026-12-11/);
+  const savings = () => ctx.client.writes.filter(([m, p]) => m === 'outcome.record' && p.kind === 'saving');
+  assert.deepEqual(savings().map(([, p]) => [p.money_saved, p.money_confirmed, p.problem_id, p.data.confirmed]), [[45.5, 45.5, 'prb_dup', true]]);
+  // The detector sees the same refund on its next pass: still one saving.
+  ctx.reset();
+  assert.deepEqual((await finance.detect(ctx)).filter((c) => c.fingerprint.includes('dup')), [], 'refunded: no longer a problem');
+  await refund();
+  assert.equal(savings().length, 1);
+  // A problem the module does not read statements for is never resolved by a transaction.
+  assert.equal((await CHECKS.transaction(ctx, { problem: dup, module: travel }, { kind: 'refund' })).ok, false);
+
+  // A subscription that went up: changed on Dec 4, judged by what the statements show after that.
+  const price = { id: 'prb_price', evidence: { merchant: 'spotify stockholm', from: 10.99, to: 12.99, cadence: 'monthly', yearly: 155.88 } };
+  const sub = ['Date,Description,Debit,Credit', ...['2026-09-03', '2026-10-03', '2026-11-03'].map((d) => `${d},SPOTIFY STOCKHOLM,10.99,`), '2026-12-03,SPOTIFY STOCKHOLM,12.99,'];
+  const lower = (now = NOW) => CHECKS.transaction(new Context({ client: ctx.client, config: { finance: { statements: [join(dir, 'sub.csv')] } }, home: tmpdir(), now: () => now }),
+    { problem: price, module: finance, plan: { executed_at: Date.UTC(2026, 11, 4) } }, { kind: 'lower' });
+  writeFileSync(join(dir, 'sub.csv'), sub.join('\n'));
+  assert.deepEqual(await lower(), { check: 'transaction', ok: false, detail: 'waiting for a newer statement', pending: true });
+  writeFileSync(join(dir, 'sub.csv'), [...sub, '2027-01-03,SPOTIFY STOCKHOLM,12.99,'].join('\n'));
+  assert.deepEqual(await lower(), { check: 'transaction', ok: false, detail: 'still charged $12.99 on 2027-01-03' }, 'the change did not take: a final failure');
+  writeFileSync(join(dir, 'sub.csv'), [...sub, '2027-01-03,SPOTIFY STOCKHOLM,5.99,'].join('\n'));
+  const cheaper = await lower();
+  assert.equal(cheaper.ok, true);
+  assert.match(cheaper.detail, /now charges \$5\.99 instead of \$12\.99/);
+  assert.deepEqual(savings().at(-1)[1].money_confirmed, 7, 'one billing cycle of difference, seen on the statement');
+  writeFileSync(join(dir, 'sub.csv'), [...sub, '2027-01-05,CAFE AROMA,4.00,'].join('\n'));
+  assert.equal((await lower()).pending, true, 'a statement that does not yet reach past the next billing date proves nothing');
+  writeFileSync(join(dir, 'sub.csv'), [...sub, '2027-01-05,CAFE AROMA,4.00,', '2027-01-20,CAFE AROMA,4.00,'].join('\n'));
+  assert.deepEqual(await lower(), { check: 'transaction', ok: true, detail: 'no spotify stockholm charge for a full billing cycle: it stopped' });
+});
+
+test('travel and career: a booking or an application is resolved by the other side\'s confirmation, before the trip or the deadline', async () => {
+  const trip = item({ kind: 'travel', title: 'Conference in Lisbon', due_at: NOW + 5 * DAY, data: { end: NOW + 8 * DAY } });
+  const stay = { evidence: { item: trip.id, start: trip.due_at, end: trip.data.end } };
+  const db = { items: [trip] };
+  const at = (now) => new Context({ client: fakeDaemon(db), config: {}, home: tmpdir(), now: () => now });
+  const check = (now = NOW) => CHECKS.confirmation(at(now), { problem: stay, module: travel, plan: { started_at: NOW - DAY } }, { type: 'confirmation' });
+  assert.deepEqual(await check(), { check: 'confirmation', ok: false, detail: 'no booking confirmation yet', pending: true });
+  db.items.push(item({ kind: 'notice', title: 'Booking confirmed: Porto Riverside Hotel', created_at: NOW - HOUR }));
+  assert.equal((await check()).pending, true, 'a hotel in another city does not house this trip');
+  assert.deepEqual(await check(NOW + 6 * DAY), { check: 'confirmation', ok: false, detail: 'the trip started without a booking confirmation' });
+  db.items.push(item({ kind: 'message', title: 'Your reservation is confirmed: Hotel Alfama, Lisbon', created_at: NOW - HOUR }));
+  assert.deepEqual(await check(), { check: 'confirmation', ok: true, detail: 'booked: Your reservation is confirmed: Hotel Alfama, Lisbon' });
+
+  const apply = { title: 'Apply: Machine learning intern at Acme Robotics', due_at: NOW + 10 * DAY };
+  const items = [];
+  const receipt = (now = NOW) => CHECKS.confirmation(new Context({ client: fakeDaemon({ items }), config: {}, home: tmpdir(), now: () => now }),
+    { problem: apply, module: career, plan: { started_at: NOW - DAY } }, { type: 'confirmation' });
+  assert.equal((await receipt()).pending, true);
+  items.push(item({ kind: 'message', title: 'Thank you for applying to Globex', created_at: NOW - HOUR }));
+  assert.equal((await receipt()).pending, true, 'another employer\'s receipt');
+  assert.deepEqual(await receipt(NOW + 11 * DAY), { check: 'confirmation', ok: false, detail: 'the deadline passed without a receipt' });
+  items.push(item({ kind: 'message', title: 'Acme Robotics: we have received your application', created_at: NOW - HOUR }));
+  assert.equal((await receipt()).ok, true);
+});
+
+test('career: each application has a lifecycle in the world model, from discovery to the employer\'s answer', async () => {
+  const goal = { id: 'ent_g', type: 'goal', name: 'Machine learning internship', attrs: {} };
+  const fresh = item({ kind: 'opportunity', title: 'Machine learning intern', detail: 'Summer internship', data: { url: 'https://jobs.example/ml' } });
+  const sent = item({ kind: 'opportunity', title: 'Machine learning internship at Initech', detail: 'Summer' });
+  const entities = [goal,
+    { id: 'ent_sent', type: 'application', key: `opportunity:${sent.id}`, name: sent.title, attrs: { stage: 'submitted', applied_at: new Date(NOW - 5 * DAY).toISOString(), contact: 'recruiter@initech.example' } }];
+  const answer = item({ kind: 'message', title: 'Interview invitation', created_at: NOW - 2 * HOUR, data: { from: 'Talent <talent@initech.example>' } });
+  const ctx = ctxFor({ items: [fresh, sent, answer], entities });
+  const found = await career.detect(ctx);
+  assert.deepEqual(fps(found), [`career:apply:${fresh.id}`], 'an application already submitted is not found again');
+  const upserts = ctx.client.writes.filter(([m, p]) => m === 'world.upsert' && p.type === 'application').map(([, p]) => p);
+  assert.deepEqual(upserts.map((p) => [p.key, p.attrs.stage]), [[`opportunity:${fresh.id}`, 'discovered'], ['opportunity:' + sent.id, 'answered']]);
+  assert.equal(upserts[1].attrs.response, 'Interview invitation');
+});
+
+test('plans act where the owner connected the application and allowed it, and otherwise prepare; both are resolved only by the world', async () => {
+  const actions = (ok) => ({ usable: () => ok });
+  const ctxWith = (config, ok = true) => new Context({ client: fakeDaemon({}), config, home: tmpdir(), now: () => NOW, actions: actions(ok) });
+  const dup = { fingerprint: fingerprint('finance', 'dup:campus bookstore:45.50:2026-12-01'), evidence: { merchant: 'campus bookstore', amount: 45.5 } };
+  const [ask, draft] = await finance.plan(dup, ctxWith({}));
+  assert.deepEqual([ask.id, ask.category, ask.gated, ask.money, ask.resolves], ['request_refund', 'finance.refund_request', true, 45.5, [{ type: 'transaction', kind: 'refund' }]]);
+  assert.deepEqual(ask.verify.map((v) => v.action || v.type), ['tasks', 'gmail.send']);
+  assert.deepEqual(draft.resolves, ask.resolves, 'a draft is a stage; the refund is the resolution');
+  assert.deepEqual((await finance.plan(dup, ctxWith({}, false))).map((o) => o.id), ['dispute'], 'nothing is sent without Gmail connected');
+
+  const price = { fingerprint: fingerprint('finance', 'price', 'spotify', '12.99'), evidence: { merchant: 'spotify', from: 10.99, to: 12.99, cadence: 'monthly', yearly: 155.88 } };
+  assert.deepEqual((await finance.plan(price, ctxWith({}))).map((o) => o.id), ['compare_plans'], 'changing a subscription needs the owner\'s say-so');
+  const [change] = await finance.plan(price, ctxWith({ finance: { allowSubscriptionChanges: true } }));
+  assert.deepEqual([change.id, change.category, Boolean(change.gated), change.money, change.resolves], ['downgrade', 'finance.subscription_change', false, 24, [{ type: 'transaction', kind: 'lower' }]]);
+
+  const stay = { fingerprint: fingerprint('travel', 'stay', 'itm_t'), evidence: { item: 'itm_t', start: NOW + 5 * DAY, end: NOW + 8 * DAY } };
+  assert.deepEqual((await travel.plan(stay, ctxWith({ travel: { allowBooking: true } }))).map((o) => o.id), ['find_stay'], 'no nightly limit, no booking');
+  const [book, shortlist] = await travel.plan(stay, ctxWith({ travel: { allowBooking: true, maxNightly: 120, currency: 'eur' } }));
+  assert.deepEqual([book.id, book.category, book.spend], ['book_stay', 'purchase', { amount: 360, currency: 'EUR' }]);
+  assert.deepEqual([shortlist.resolves, book.resolves], [[{ type: 'confirmation' }], [{ type: 'confirmation' }]]);
+
+  const posting = { fingerprint: fingerprint('career', 'apply', 'itm_p'), title: 'Apply: ML intern', due_at: NOW + 10 * DAY, item_id: 'itm_p', evidence: { item: 'itm_p', url: 'https://jobs.example/ml' } };
+  assert.deepEqual((await career.plan(posting, ctxWith({}))).map((o) => [o.id, o.resolves[0].type]), [['application_pack', 'confirmation']]);
+  assert.deepEqual((await career.plan(posting, ctxWith({ career: { allowSubmit: true } }))).map((o) => [o.id, o.category]), [['submit', 'career.submit'], ['application_pack', 'prepare']]);
+  const follow = { fingerprint: fingerprint('career', 'followup', 'ent_a'), title: 'Follow up on your application: Acme', entity_ids: ['ent_a'], evidence: { contact: 'Recruiter@Acme.example' } };
+  const [nudge] = await career.plan(follow, ctxWith({}));
+  assert.deepEqual([nudge.id, nudge.gated, nudge.resolves], ['followup_send', true, [{ type: 'reply', within_days: 14 }]]);
+  assert.match(nudge.steps[0].goal, /recruiter@acme\.example/);
+  assert.deepEqual((await career.plan({ ...follow, evidence: { contact: 'via the portal' } }, ctxWith({}))).map((o) => o.id), ['followup_draft']);
+});
+
 test('an engine runs one tick at a time, however its timer and kicks interleave', async () => {
   // The daemon's lease cannot tell two passes of the same engine apart, so two overlapping ticks would both advance the
   // same problem (and, for example, record one solution as two successes).

@@ -196,6 +196,8 @@ export class IntelligenceEngine {
   async tick() {
     const now = this.now();
     this.ctx.reset();
+    // Which applications can be acted in right now (generated connectors, stored credentials).
+    await this.actions?.refresh?.().catch((e) => this.error('actions', e));
     if (now - this.worldAt >= (this.config.worldMinutes ?? 10) * MIN) {
       this.worldAt = now;
       await syncWorld(this.ctx).catch((e) => this.error('world model', e));
@@ -339,9 +341,13 @@ export class IntelligenceEngine {
     // Application actions are authorized one by one as they run, each with its own app, domain
     // and amount: the policy decides about the real action, not about a description of a plan.
     if (plan.actions?.length && !o.owner) return this.execute(pb, { autonomous: true });
-    const safeDefault = !o.owner && plan.category === 'prepare' && this.autonomy === 'prepare' ? 'allow' : 'ask';
+    // Preparation, and agent work whose every outside effect (a push, a sent message) is authorized
+    // by the policy action by action as it happens, starts without asking unless a rule says otherwise.
+    const safeDefault = !o.owner && (plan.category === 'prepare' || o.gated) && this.autonomy === 'prepare' ? 'allow' : 'ask';
     const check = await this.client.call('authz.check', {
       category: plan.category, kind: pb.module, summary, goal: clip(plan.steps.map((s) => s.goal).join('\n') || o.title, 4000), default: safeDefault,
+      // Spending states its limit: the owner sees it, and only a rule within it could ever cover it.
+      ...(o.spend ? { amount: o.spend.amount, currency: o.spend.currency } : {}),
       create_approval: true, expires_ms: 3 * DAY, problem_id: pb.id, option: o.id,
     });
     if (check.decision === 'deny') {

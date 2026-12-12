@@ -28,7 +28,10 @@ export async function verify(eng, pb, tasks) {
 export async function finish(eng, pb, v, tasks = []) {
   const plan = pb.plan, o = plan.option;
   const verification = { ok: v.ok, results: v.results, at: eng.now() };
-  const verdict = classify(v);
+  let verdict = classify(v);
+  // A solution that names what resolves it (the essay handed in, CI green) is resolved by that
+  // evidence alone: sessions on the calendar are confirmed work, not the deadline met.
+  if (verdict === 'resolved' && o.resolves?.length && !o.resolves.every((r) => v.results.some((x) => x.check === r.type && x.ok))) verdict = 'waiting';
   // Something outside Operator changed, confirmed where it changed: that execution is counted
   // once, whatever the checks then say about the problem itself.
   const changed = await changedTheWorld(eng, pb, plan, tasks);
@@ -43,6 +46,9 @@ export async function finish(eng, pb, v, tasks = []) {
   next = await askConfirmation(eng, pb, next);
   await eng.move(pb, 'prepared', { plan: next, verification, next_check: eng.now() + followUpMs(eng, stage, v), note: stage === 'executed' ? `done; waiting for ${resolves.map((r) => r.type).join(', ')}` : `prepared; resolved when ${resolves.map((r) => r.type).join(', ')}` });
   if (stage === 'prepared') await record(eng, pb, next, 'prepared', v);
+  // What the stage means for the owner's records (an application prepared or submitted), now that it holds.
+  const live = (await eng.mod(pb.module)?.plan(pb, eng.ctx).catch(() => []))?.find((x) => x.id === o.id);
+  if (live?.staged) await live.staged(eng.ctx, pb, stage).catch((e) => eng.error(`staged ${o.id}`, e));
 }
 
 async function record(eng, pb, plan, stage, v) {
@@ -103,7 +109,9 @@ export async function resolve(eng, pb, verification, tasks = []) {
   const minutes = o.owner || o.saves === 'per_run' ? 0 : Number(plan.value_minutes) || 0;
   const confirmedMoney = verification.results.reduce((s, r) => s + (r.ok && Number.isFinite(r.amount) ? Math.abs(r.amount) : 0), 0);
   const evidence = verification.results.filter((r) => r.ok).map((r) => ({ check: r.check, detail: clip(r.detail, 200) }));
-  await eng.client.call('outcome.record', { kind: 'resolved', problem_id: pb.id, minutes_saved: minutes, money_saved: Number(plan.money) || 0,
+  // A check that found the money where it is recorded (a refund on the statement) recorded that saving itself, once.
+  const moneyRecorded = verification.results.some((r) => r.ok && r.recorded);
+  await eng.client.call('outcome.record', { kind: 'resolved', problem_id: pb.id, minutes_saved: minutes, money_saved: moneyRecorded ? 0 : Number(plan.money) || 0,
     ...(confirmedMoney ? { money_confirmed: confirmedMoney } : {}), evidence,
     autonomous: Boolean(plan.autonomous) && !byOwner, skill_id: solved.skill_id, skill_version: solved.skill_version,
     data: { option: o.id, attempts: pb.attempts, consulted: Boolean(plan.consulted?.length), owner_action: byOwner, stage: plan.stage || 'direct',

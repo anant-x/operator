@@ -1,7 +1,9 @@
 // End-to-end resolution under a real operatord: agents act in other systems through typed
 // application actions, the owner's policy authorizes each change, the journal records it once,
 // and success is read back from the other system (here a fake GitHub with a real git remote and a
-// CI that actually runs the tests). The model is scripted; everything around it is real.
+// CI that actually runs the tests). The model is scripted; everything around it is real. The last
+// test runs the whole loop from the development module: a failing pull request is detected,
+// fixed, pushed, and resolved only when CI passes on Operator's commit.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -12,6 +14,8 @@ import { call, checker, provider, routerFor } from '../helpers/scripted.js';
 import { fakeGitHub } from '../helpers/fake-apps.js';
 import { toolWorker } from '../../apps/core/workers.js';
 import { ActionRunner, Credentials } from '../../apps/core/actions/index.js';
+import { IntelligenceEngine } from '../../apps/core/intelligence/engine.js';
+import development from '../../apps/core/intelligence/modules/development.js';
 import { startDaemon, skipWithoutDaemon, until } from '../helpers/daemon.js';
 
 async function setup(t) {
@@ -114,4 +118,55 @@ test('a push the owner has not authorized waits for the owner and happens only a
   assert.match(refused.error, /does not push to main/);
   assert.equal((await owner.call('approval.list', { status: 'pending' })).filter((a) => a.task_id === direct.id).length, 0, 'not even asked');
   assert.equal(execFileSync('git', ['rev-list', '--count', 'main'], { cwd: gh.bare, encoding: 'utf8' }).trim(), '1', 'main is untouched');
+});
+
+test('the development module fixes the owner\'s failing pull request by itself and calls it resolved only when CI passes on the commit it pushed', { timeout: 90000 }, async (t) => {
+  if (skipWithoutDaemon(t)) return;
+  const { home, agent, owner, gh, actions, workers } = await setup(t);
+  const repoArgs = (v) => ({ repo: /repository (\S+),/.exec(v.goal)?.[1], ref: /branch (\S+)\)/.exec(v.goal)?.[1] });
+  const alpha = provider('alpha', (v) => {
+    const { repo, ref } = repoArgs(v);
+    const s = v.step;
+    if (s === 0) return { toolCalls: [call('app_action', { action: 'github.failed_logs', input: { repo, ref } })] };
+    if (s === 1) return { toolCalls: [call('app_action', { action: 'github.working_copy', input: { repo, base: ref, branch: ref } })] };
+    if (s === 2) return { toolCalls: [call('write_file', { path: 'repo/sum.js', content: FIXED })] };
+    if (s === 3) return { toolCalls: [call('run_command', { command: 'node', args: ['test.js'], cwd: 'repo' })] };
+    if (s === 4) return { toolCalls: [call('app_action', { action: 'github.push_branch', input: { repo, branch: ref, message: 'Fix sum: add instead of subtract' } })] };
+    return { toolCalls: [call('task_complete', { summary: 'Pushed a fix for the failing test', evidence: v.lastText })] };
+  });
+  const beta = checker((v) => /Done and confirmed: .*feature/.test(v.all));
+  workers.push(await toolWorker(agent, { router: routerFor(agent, alpha, beta), home, capacity: 1, actions }).start());
+  await owner.call('authz.rules.add', { effect: 'allow', match: { categories: ['execute', 'system'], apps: ['node'] }, note: 'tests' });
+  await owner.call('authz.rules.add', { effect: 'allow', match: { categories: ['code.push'], domains: ['github.com'] }, note: 'push fixes' });
+
+  // CI is still running on whatever Operator pushes, until the test lets it finish.
+  const before = gh.sha('feature');
+  let running = true;
+  gh.state.ciOverride = (commit) => (running && commit !== before ? { status: 'in_progress', conclusion: null, log: '' } : null);
+
+  // What the GitHub connector reports for the owner's pull request.
+  await owner.call('item.upsert', { kind: 'notice', source: 'github', external_id: 'checks:owner/app#7', title: 'Checks failing on owner/app#7: test', importance: 0.8,
+    data: { url: 'https://github.com/owner/app/pull/7', repo: 'owner/app', number: 7, sha: before, head: 'feature', base: 'main', failing: ['test'] } });
+  const engine = await new IntelligenceEngine({ client: agent, router: null, home, modules: [development], tickMs: 300, actions,
+    config: { worldMinutes: 0, pollSeconds: 1, ciPollMinutes: 0.01, executedRecheckMinutes: 0.01 } }).start();
+  t.after(() => engine.stop());
+
+  const list = (status) => owner.call('problem.list', { status: [status], limit: 20 });
+  const waiting = await until(async () => (await list('prepared')).find((p) => p.module === 'development'), { timeoutMs: 60000, everyMs: 200, message: 'the fix to be pushed' });
+  assert.equal(waiting.plan.option_id, 'fix_checks');
+  assert.equal(waiting.plan.stage, 'executed', 'the fix is in the world, its effect not yet known');
+  assert.deepEqual(waiting.plan.resolves, [{ type: 'ci' }]);
+  assert.match(waiting.verification.results.find((r) => r.check === 'ci').detail, /running/);
+  assert.notEqual(gh.sha('feature'), before, 'pushed to the pull request\'s branch');
+  assert.equal(execFileSync('git', ['show', `${gh.sha('feature')}:sum.js`], { cwd: gh.bare, encoding: 'utf8' }), FIXED);
+
+  running = false;
+  const pb = await until(async () => (await list('resolved')).find((p) => p.id === waiting.id), { timeoutMs: 30000, everyMs: 200, message: 'resolved once CI passes' });
+  assert.match(pb.verification.results[0].detail, /passed on/);
+  assert.equal(pb.plan.autonomous, true);
+  const s = (await owner.call('outcomes.summary', { since: Date.now() - 86400000 })).current;
+  assert.equal(s.problems_resolved, 1);
+  assert.equal(s.stages.executed, 1);
+  assert.deepEqual(s.autonomous_executions, { attempted: 1, verified: 1, rate: 1 });
+  assert.equal(s.interruptions, 0, 'the owner\'s rules covered the test run and the push');
 });

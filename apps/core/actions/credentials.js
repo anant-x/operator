@@ -53,5 +53,16 @@ export class Credentials {
     return token;
   }
 
+  /**
+   * Whether a connector has a credential stored, without using it or asking anyone: plans offer
+   * an application action only where it can run. A generated connector without a credential
+   * name needs none.
+   */
+  async has(connector, spec = null) {
+    if (connector === 'github') return Boolean(await this.secret('github'));
+    if (connector === 'google') return Boolean(await this.secret('google')) || Boolean(this.env.GOOGLE_REFRESH_TOKEN);
+    return spec?.credential ? Boolean(await this.secret(spec.credential)) : true;
+  }
+
   forget(account) { this.tokens.delete(account); }
 }

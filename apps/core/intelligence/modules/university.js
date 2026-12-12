@@ -1,10 +1,44 @@
 // University management and academic planning: assignment deadlines, crunch weeks where several
 // fall together, exams, and missing submissions. Works from the Canvas items the connector and
 // the extension keep current, and from courses in the world model.
-import { clip, DAY, fingerprint, iso } from '../common.js';
+//
+// Where Google Calendar is connected, a deadline gets study sessions booked at free times before
+// it (asked about once, as one change), read back from the calendar, and the problem stays open
+// until the work is handed in: sessions are executed work, not a resolution.
+import { clip, DAY, fingerprint, fmtWhen, HOUR, iso } from '../common.js';
 
 const EXAM = /\b(exam|midterm|final|quiz|test)\b/i;
 const courseOf = (it) => it.data?.course || (/^([^:]{2,80}):\s/.exec(it.title)?.[1] ?? '');
+
+/** Study sessions at free times, spread over the days before a deadline, or null if they cannot be booked from here. */
+export async function sessionsOption(pb, ctx, exam) {
+  const act = ctx.actions;
+  if (!pb.due_at || !['calendar.free_slots', 'calendar.create_event'].every((n) => act?.usable(n))) return null;
+  const cfg = ctx.moduleConfig('university');
+  const minutes = cfg.sessionMinutes ?? 90;
+  // Assignments are finished a day early; exam study ends the evening before.
+  const from = ctx.now + 2 * HOUR, until = pb.due_at - (exam ? 12 : 24) * HOUR;
+  if (until - from < minutes * 60000) return null;
+  const want = Math.max(1, Math.min(cfg.sessions ?? (exam ? 4 : 3), Math.floor((until - from) / DAY) || 1));
+  const picked = [];
+  for (let k = 0; k < want; k++) {
+    const start = from + Math.floor((k * (until - from)) / want);
+    const end = Math.min(until, start + DAY);
+    const [slot] = (await act.run('calendar.free_slots', { from: iso(start), to: iso(end), minutes }, {})).result;
+    if (slot && !picked.some((p) => p.start === slot.start)) picked.push(slot);
+  }
+  if (!picked.length) return null;
+  const title = clip(pb.title.replace(/^(Plan and start|Prepare for):\s*/i, ''), 160);
+  return { id: 'study_sessions', title: `Book ${picked.length} study session${picked.length > 1 ? 's' : ''} before ${fmtWhen(pb.due_at)}`, category: 'calendar.change',
+    confidence: 0.8, risk: 0.05, value_minutes: exam ? 30 : 25, steps: [],
+    actions: picked.map((slot, i) => ({ action: 'calendar.create_event', input: { summary: clip(`Study: ${title}${picked.length > 1 ? ` (${i + 1}/${picked.length})` : ''}`, 300), start: slot.start, end: slot.end,
+      description: clip(`For "${pb.title}", due ${fmtWhen(pb.due_at)}.${pb.evidence?.url ? ` ${pb.evidence.url}` : ''}`, 4000) } })),
+    verify: [{ type: 'calendar' }],
+    // Booked sessions change the calendar; the problem is solved when the work is handed in.
+    resolves: [{ type: 'item_done' }], settle_hours: Math.ceil((pb.due_at - ctx.now) / HOUR) + 48,
+    skill: { id: exam ? 'university.exam_sessions' : 'university.study_sessions', name: exam ? 'Book exam study sessions' : 'Book study sessions before a deadline',
+      prerequisites: ['Google Calendar connected', 'the deadline'] } };
+}
 
 export default {
   name: 'university', area: 'university', intervalMs: 30 * 60000, monitorMs: 7 * DAY,
@@ -74,7 +108,8 @@ export default {
       : [{ ref: 'plan', kind: 'research', goal: exam
         ? 'Prepare a study plan for "{{title}}" ({{evidence.course}}) on {{due}}: topics to review, practice material, and daily sessions ending the day before. Write PLAN.md and add a commitment with a due date for each session.'
         : 'Prepare a work plan for "{{title}}" ({{evidence.course}}), due {{due}}. Find the requirements (assignment page: {{evidence.url}}), list the steps and a schedule that finishes a day early. Write PLAN.md and add a commitment with a due date for each milestone.' }];
-    return [{ id: exam ? 'study_plan' : 'work_plan', title: exam ? 'Make a study plan with daily sessions' : 'Plan the work with milestones that finish a day early',
+    const sessions = await sessionsOption(pb, ctx, exam).catch(() => null);
+    return [...(sessions ? [sessions] : []), { id: exam ? 'study_plan' : 'work_plan', title: exam ? 'Make a study plan with daily sessions' : 'Plan the work with milestones that finish a day early',
       category: 'prepare', confidence: suggestion ? 0.85 : 0.75, risk: 0.05, value_minutes: exam ? 30 : 25, steps,
       verify: [{ type: 'tasks' }, { type: 'file', ref: 'plan', pattern: '^PLAN\\.md$' }, { type: 'commitments', min: 1 }],
       skill: { id: exam ? 'university.study_plan' : 'university.work_plan', name: exam ? 'Plan exam study sessions' : 'Plan an assignment early',

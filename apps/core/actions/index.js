@@ -83,6 +83,7 @@ export class ActionRunner {
     this.credentials = credentials || new Credentials({ fetch: fetchImpl });
     this.fetch = fetchImpl; this.home = home; this.config = config; this.now = now; this.log = log;
     this.loadConnectors = loadConnectors; this.refreshMs = refreshMs; this.loadedAt = 0;
+    this.connected = null; this.connectedAt = 0; // connector -> credential stored (null: not looked at yet)
     this.apis = {
       github: new GitHub({ credentials: this.credentials, fetch: fetchImpl, home, ...(config.github || {}), exec }),
       google: new Google({ credentials: this.credentials, fetch: fetchImpl, ...(config.google || {}) }),
@@ -98,14 +99,33 @@ export class ActionRunner {
     for (const d of declarativeActions(specs, { credentials: this.credentials, fetch: this.fetch })) this.defs.set(d.name, d);
   }
 
-  /** Reloads the enabled generated connectors from the daemon (at most once a minute). */
+  /**
+   * Reloads the enabled generated connectors from the daemon and looks at which connectors have
+   * a credential stored (each at most once a minute).
+   */
   async refresh({ force = false } = {}) {
-    if (!this.loadConnectors || (!force && this.now() - this.loadedAt < this.refreshMs)) return;
-    try { this.setConnectors(await this.loadConnectors()); this.loadedAt = this.now(); }
-    catch (e) { this.log(`Generated connectors not loaded: ${e.message}`); }
+    if (this.loadConnectors && (force || this.now() - this.loadedAt >= this.refreshMs)) {
+      try { this.setConnectors(await this.loadConnectors()); this.loadedAt = this.now(); }
+      catch (e) { this.log(`Generated connectors not loaded: ${e.message}`); }
+    }
+    if (force || !this.connected || this.now() - this.connectedAt >= this.refreshMs) {
+      const specs = new Map();
+      for (const d of this.defs.values()) if (!specs.has(d.connector)) specs.set(d.connector, d.api || null);
+      const next = new Map();
+      for (const [c, spec] of specs) next.set(c, await this.credentials.has(c, spec).catch(() => false));
+      this.connected = next; this.connectedAt = this.now();
+    }
   }
 
   has(name) { return this.defs.has(name); }
+  /**
+   * The action exists and its connector has a credential stored: what plans offer. Before the
+   * first refresh nothing is known, and a plan finds out when the action runs.
+   */
+  usable(name) {
+    const d = this.defs.get(name);
+    return Boolean(d) && this.connected?.get(d.connector) !== false;
+  }
   changes(name) { const d = this.defs.get(name); return Boolean(d && !d.read); }
   def(name) {
     const d = this.defs.get(name);
@@ -130,6 +150,20 @@ export class ActionRunner {
    * @param {string} env.key          a stable prefix for idempotency (the task or problem and attempt)
    * @returns {Promise<{ok:boolean, result:any, verification:{ok:boolean, detail:string, evidence:any}|null, duplicate?:boolean, reconciled?:string}>}
    */
+  /**
+   * What running an action would ask the owner's policy, without doing anything: its inputs are
+   * checked and its own preconditions applied (which may refuse it outright). Used to ask once for
+   * a plan of several changes.
+   */
+  async preview(name, input = {}) {
+    const def = this.def(name);
+    const problems = validate(def.input, input);
+    if (problems.length) throw new ApiError(`${name}: ${problems.join('; ')}`);
+    if (def.read) return null;
+    const req = await def.authorize(def.api || this.apis[def.connector], input, this);
+    return { app: def.connector, ...req, summary: String(req.summary).slice(0, 900) };
+  }
+
   async run(name, input = {}, env) {
     const def = this.def(name);
     const problems = validate(def.input, input);
@@ -211,7 +245,9 @@ export function engineEnv(client, { key, problemId, kind, option = null, summary
     async authorize(req) {
       if (approved) {
         const a = await client.call('approval.get', { id: approved }).catch(() => null);
-        if (a?.status === 'approved' && a.category === req.category && a.summary === String(req.summary).slice(0, 1000)) {
+        const summary = String(req.summary).slice(0, 1000);
+        // The approval covers exactly what it named: this action, or this action in the list asked about together.
+        if (a?.status === 'approved' && a.category === req.category && (a.summary === summary || (Array.isArray(a.context?.batch) && a.context.batch.includes(String(req.summary))))) {
           decisions.push({ by: 'owner', approval_id: a.id, category: req.category });
           return { decision: 'allow', approval_id: a.id };
         }
@@ -237,6 +273,17 @@ export function engineEnv(client, { key, problemId, kind, option = null, summary
         await client.call('journal.verify', { id: begun.action.id, verified: Boolean(v.verified), evidence: v.evidence ?? null, by: worker }).catch(() => {});
       }
       return { duplicate: false, action: begun.action, result };
+    },
+    /** Asks once about several changes of one kind; the approval then covers each of them by name. */
+    async authorizeBatch(reqs) {
+      const summaries = reqs.map((r) => String(r.summary));
+      const domains = [...new Set(reqs.map((r) => r.domain).filter(Boolean))];
+      const d = await client.call('authz.check', { category: reqs[0].category, app: reqs[0].app, ...(domains.length === 1 ? { domain: domains[0] } : {}), kind, goal: context,
+        summary: `${reqs.length} changes: ${summaries.map((x, i) => `${i + 1}) ${x}`).join(' ')}`.slice(0, 1000), batch: summaries, problem_id: problemId, ...(option ? { option } : {}),
+        create_approval: true, expires_ms: 3 * 86400000, default: 'ask', action: true });
+      if (d.decision === 'deny') throw new NotAuthorizedError(`${d.reason} (${reqs[0].category})`, { denied: true });
+      if (d.decision !== 'allow') throw new NotAuthorizedError(`Waiting for the owner: ${reqs.length} changes`, { pending: d.approval_id });
+      return d;
     },
     reconcile: (id, outcome, evidence) => client.call('journal.reconcile', { id, outcome, evidence }),
     verified: (id, ok, evidence) => client.call('journal.verify', { id, verified: ok, evidence, by: worker }),

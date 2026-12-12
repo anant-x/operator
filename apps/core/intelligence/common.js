@@ -84,15 +84,16 @@ export class Context {
     return path;
   }
   /**
-   * Records a saving that showed up in the owner's data (a refund, a subscription that stopped),
-   * once per key however often the detector sees it.
+   * Records a saving that showed up in the owner's data, once per key however often it is seen. `confirmed`: the money itself was seen where it is recorded (a
+   * refund on the statement); a projection (a year of a cancelled subscription) stays an estimate.
    */
-  async saving(key, { module, money = 0, minutes = 0, data = {} }) {
+  async saving(key, { module, money = 0, minutes = 0, data = {}, confirmed = false, problem_id = null }) {
     const seen = (await this.call('kv.get', { key: 'intel:savings' }).catch(() => null))?.value || {};
     if (seen[key]) return false;
     seen[key] = this.now;
     await this.call('kv.set', { key: 'intel:savings', value: seen });
-    await this.call('outcome.record', { kind: 'saving', module, money_saved: money, minutes_saved: minutes, data: { key, ...data } });
+    await this.call('outcome.record', { kind: 'saving', module, money_saved: money, minutes_saved: minutes, ...(confirmed ? { money_confirmed: money } : {}),
+      ...(problem_id ? { problem_id } : {}), data: { key, confirmed, ...data } });
     return true;
   }
   /**

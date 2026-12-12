@@ -37,7 +37,7 @@ export function taskGraph(pb, steps, { attempt, sequential = false, context = ''
 }
 
 /** What of an option can be stored with the problem (no functions). */
-export const storable = (o) => JSON.parse(JSON.stringify({ ...o, after: undefined, local: o.local ? { ...o.local } : undefined }));
+export const storable = (o) => JSON.parse(JSON.stringify({ ...o, after: undefined, staged: undefined, local: o.local ? { ...o.local } : undefined }));
 
 /**
  * Application actions with their inputs filled from the problem ({{evidence.repo}} …). A value
@@ -65,7 +65,7 @@ export async function options(eng, pb, m) {
   const tried = new Set(newOccurrence ? [] : prior.tried || []);
   let list = await m.plan(pb, eng.ctx).catch((e) => { eng.error(`plan ${m.name}`, e); return []; });
   // Options that need application actions Operator cannot run (not connected) are not options.
-  list = list.filter((o) => !o.actions?.length || (eng.actions && o.actions.every((a) => eng.actions.has(a.action))));
+  list = list.filter((o) => !o.actions?.length || (eng.actions && o.actions.every((a) => eng.actions.usable(a.action))));
   const what = pb.fingerprint.split(':')[1];
   const skills = await eng.client.call('skill.list', { modules: [m.name], status: ['active', 'degraded'] }).catch(() => []);
   const byId = new Map(skills.map((s) => [s.id, s]));

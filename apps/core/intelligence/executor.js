@@ -42,6 +42,23 @@ export async function runActions(eng, pb, plan) {
   // already happened (before a crash, or before the owner approved the next one) is never repeated.
   const env = engineEnv(eng.client, { key: `problem:${pb.id}:${o.id}:${pb.occurrences}`, problemId: pb.id, kind: pb.module, option: o.id, summary: pb.title, approved: plan.approval_id || null });
   const results = [];
+  // Several changes of one kind not yet approved: the owner is asked once, about all of them by name.
+  if (plan.actions.length > 1 && !plan.approval_id) {
+    const reqs = [];
+    for (const a of plan.actions) {
+      try { const req = await eng.actions.preview(a.action, a.input); if (req) reqs.push(req); }
+      catch (e) { return { results: [{ action: a.action, ok: false, verified: false, detail: clip(e.message, 300) }], decisions: env.decisions }; }
+    }
+    // Money is never asked about in bulk: each payment is checked with its own amount and merchant.
+    if (reqs.length > 1 && reqs.every((r) => r.category === reqs[0].category) && !['purchase', 'payment'].includes(reqs[0].category)) {
+      try { await env.authorizeBatch(reqs); }
+      catch (e) {
+        if (!(e instanceof NotAuthorizedError)) throw e;
+        if (e.pending) return { results, pending: e.pending, decisions: env.decisions, waiting_for: `${reqs.length} ${reqs[0].category} changes` };
+        return { results, denied: true, error: e.message, decisions: env.decisions };
+      }
+    }
+  }
   for (const a of plan.actions) {
     try {
       let r;

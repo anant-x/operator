@@ -161,7 +161,7 @@ export const CHECKS = {
   async delivered(ctx, args, spec = {}) {
     const sent = verified(await actionsOf(ctx, args, 'gmail.'));
     if (!sent.length) return { ok: false, check: 'delivered', detail: 'no message was confirmed sent' };
-    const wait = (spec.after_minutes ?? 15) * MIN;
+    const wait = (spec.after_minutes ?? ctx.config?.deliveryWaitMinutes ?? 15) * MIN;
     const young = sent.filter((a) => ctx.now - (a.updated_at || 0) < wait);
     if (young.length) return { ok: false, check: 'delivered', detail: 'waiting to see whether it bounces', pending: true };
     if (!ctx.actions) return { ok: false, check: 'delivered', detail: 'Gmail is not connected' };

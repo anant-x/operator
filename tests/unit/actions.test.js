@@ -382,3 +382,18 @@ test('a restarted agent task settles its interrupted application actions from th
   assert.equal(agent.actionResults[0].verified, true);
   await assert.rejects(agent.execute('run_command', { command: 'node', args: ['-v'], cwd: '../..' }), /inside the task workspace/);
 });
+
+test('plans see which applications can run: an action whose connector has no credential stored is not usable', async () => {
+  const stored = new Map([['github', 'ghp_x']]);
+  const runner = new ActionRunner({ credentials: new Credentials({ read: async (a) => stored.get(a) ?? null, env: {} }), refreshMs: 0 });
+  assert.equal(runner.usable('gmail.send'), true, 'nothing is known before the first look');
+  await runner.refresh({ force: true });
+  assert.deepEqual([runner.usable('github.push_branch'), runner.usable('gmail.send'), runner.usable('calendar.move_event'), runner.usable('nope')], [true, false, false, false]);
+  assert.equal(runner.has('gmail.send'), true, 'still a known action');
+  stored.set('google', JSON.stringify({ client_id: 'c', refresh_token: 'r' }));
+  await runner.refresh();
+  assert.equal(runner.usable('gmail.send'), true, 'connected since');
+  assert.equal(await new Credentials({ read: async () => null, env: { GOOGLE_REFRESH_TOKEN: 'r' } }).has('google'), true);
+  assert.equal(await new Credentials({ read: async () => null, env: {} }).has('connector.subs', { credential: 'connector.subs' }), false);
+  assert.equal(await new Credentials({ read: async () => null, env: {} }).has('connector.open', {}), true, 'a connector that needs no key');
+});
