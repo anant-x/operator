@@ -3,6 +3,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { connect as netConnect } from 'node:net';
+import { connect as tlsConnect } from 'node:tls';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -197,4 +199,45 @@ test('subtasks a device delegates run only on that device, whatever it asks for'
   const subs = (await owner.call('task.list', { parent_id: task.id })).filter((x) => x.parent_id === task.id);
   assert.equal(subs.length, 2);
   for (const s of subs) assert.equal(s.requirements.device, pairing.device_id);
+});
+
+/** Collects newline-delimited replies on a raw socket. */
+function rawLines(sock) {
+  const got = [];
+  let buf = '';
+  sock.setEncoding('utf8');
+  sock.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { got.push(JSON.parse(buf.slice(0, i))); buf = buf.slice(i + 1); } });
+  const closed = new Promise((r) => sock.once('close', r));
+  sock.on('error', () => {});
+  return { got, closed };
+}
+
+test('oversized lines: a hello is refused as soon as it is too big, a large request gets an error and the session goes on', async (t) => {
+  if (skipWithoutDaemon(t)) return;
+  const { d, pairing } = await setup(t);
+  // Unauthenticated, over the network: refused at 64 KB, not after buffering the whole line or the 5 s hello timeout.
+  const tls = tlsConnect({ host: '127.0.0.1', port: pairing.port, rejectUnauthorized: false }); // a test peer that skips the pin on purpose
+  await new Promise((r, j) => { tls.once('secureConnect', r); tls.once('error', j); });
+  const remote = rawLines(tls);
+  const t0 = Date.now();
+  tls.write('{"method":"hello","params":{"device_token":"' + 'a'.repeat(200 * 1024));
+  await remote.closed;
+  assert.ok(Date.now() - t0 < 3000, `closed after ${Date.now() - t0} ms`);
+  assert.equal(remote.got[0]?.error?.code, 'unauthorized');
+  // Authenticated: a request over 8 MB is dropped with an error and the next request on the same connection works.
+  const sock = netConnect(join(d.dir, 'operatord.sock'));
+  await new Promise((r, j) => { sock.once('connect', r); sock.once('error', j); });
+  const local = rawLines(sock);
+  const token = (await readFile(join(d.dir, 'token'), 'utf8')).trim();
+  sock.write(JSON.stringify({ id: 1, method: 'hello', params: { token, client: { name: 'raw' } } }) + '\n');
+  await until(() => local.got.length === 1, { message: 'hello reply' });
+  assert.ok(local.got[0].result, JSON.stringify(local.got[0]));
+  const big = JSON.stringify({ id: 2, method: 'kv.put', params: { key: 'k', value: 'x'.repeat(9 * 1024 * 1024) } });
+  await new Promise((r) => sock.write(big + '\n', r));
+  sock.write(JSON.stringify({ id: 3, method: 'ping', params: {} }) + '\n');
+  await until(() => local.got.length === 3, { timeoutMs: 15000, message: 'error and ping replies' });
+  assert.match(local.got[1].error.message, /larger than 8 MB/);
+  assert.equal(local.got[2].id, 3);
+  assert.ok(local.got[2].result, JSON.stringify(local.got[2]));
+  sock.end();
 });

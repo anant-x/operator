@@ -16,12 +16,80 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{broadcast, mpsc, Notify};
 use tokio::time::{timeout, Duration, Instant};
 
 const MAX_LINE: usize = 8 * 1024 * 1024;
+/// The hello is small; nobody unauthenticated gets to make the daemon buffer more than this.
+const MAX_HELLO: usize = 64 * 1024;
+
+enum Line {
+    Text(String),
+    TooLong,
+    Eof,
+}
+
+/// Newline-delimited reader that never holds more than `max` bytes of one line: the rest of an
+/// oversized line is read and dropped. Cancel-safe (state lives here, not in the future), so it
+/// can sit in a select! next to other branches.
+struct Lines<R> {
+    r: R,
+    buf: Vec<u8>,
+    too_long: bool,
+}
+
+impl<R: AsyncBufRead + Unpin> Lines<R> {
+    fn new(r: R) -> Self {
+        Lines { r, buf: Vec::new(), too_long: false }
+    }
+
+    /// With `drain` false an oversized line is reported as soon as it passes `max` (the caller
+    /// then closes the connection) instead of being read to its end.
+    async fn next(&mut self, max: usize, drain: bool) -> std::io::Result<Line> {
+        loop {
+            let chunk = self.r.fill_buf().await?;
+            if chunk.is_empty() {
+                let out = if self.too_long {
+                    Line::TooLong
+                } else if self.buf.is_empty() {
+                    Line::Eof
+                } else {
+                    Line::Text(String::from_utf8(std::mem::take(&mut self.buf)).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?)
+                };
+                self.too_long = false;
+                return Ok(out);
+            }
+            let (take, done) = match chunk.iter().position(|&b| b == b'\n') {
+                Some(i) => (i, true),
+                None => (chunk.len(), false),
+            };
+            if !self.too_long {
+                if self.buf.len() + take > max {
+                    self.too_long = true;
+                    self.buf = Vec::new();
+                    if !drain {
+                        return Ok(Line::TooLong);
+                    }
+                } else {
+                    self.buf.extend_from_slice(&chunk[..take]);
+                }
+            }
+            self.r.consume(if done { take + 1 } else { take });
+            if done {
+                if std::mem::take(&mut self.too_long) {
+                    return Ok(Line::TooLong);
+                }
+                let mut line = String::from_utf8(std::mem::take(&mut self.buf)).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+                if line.ends_with('\r') {
+                    line.pop();
+                }
+                return Ok(Line::Text(line));
+            }
+        }
+    }
+}
 
 pub struct State {
     pub db: Db,
@@ -184,14 +252,14 @@ where
         }
         let _ = write.shutdown().await;
     });
-    let mut lines = BufReader::with_capacity(64 * 1024, read).lines();
+    let mut lines = Lines::new(BufReader::with_capacity(64 * 1024, read));
     let mut subs: HashMap<String, tokio::task::JoinHandle<()>> = HashMap::new();
     let workers_here: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let deny = |msg: &str| json!({ "id": null, "error": { "code": "unauthorized", "message": msg } }).to_string();
 
     // The first message must be a valid hello within five seconds.
-    let first = match timeout(Duration::from_secs(5), lines.next_line()).await {
-        Ok(Ok(Some(l))) => l,
+    let first = match timeout(Duration::from_secs(5), lines.next(MAX_HELLO, false)).await {
+        Ok(Ok(Line::Text(l))) => l,
         _ => {
             let _ = out.send(deny("expected hello")).await;
             drop(out);
@@ -250,8 +318,12 @@ where
 
     loop {
         let line = tokio::select! {
-            l = lines.next_line() => match l {
-                Ok(Some(l)) => l,
+            l = lines.next(MAX_LINE, true) => match l {
+                Ok(Line::Text(l)) => l,
+                Ok(Line::TooLong) => {
+                    let _ = out.send(reply(&Value::Null, Err(RpcError::bad("request is larger than 8 MB")))).await;
+                    continue;
+                }
                 _ => break,
             },
             r = revoked.recv(), if device.is_some() => {
@@ -271,10 +343,6 @@ where
                 continue;
             }
         };
-        if line.len() > MAX_LINE {
-            let _ = out.send(reply(&Value::Null, Err(RpcError::bad("request is larger than 8 MB")))).await;
-            continue;
-        }
         if line.trim().is_empty() {
             continue;
         }
