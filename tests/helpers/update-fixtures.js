@@ -69,20 +69,22 @@ const write = (file, body, mode) => {
 export function makeSigningIdentity(dir, name = 'Operator Test Signing') {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'req.cnf'), `[req]\ndistinguished_name = dn\nx509_extensions = v3\nprompt = no\n[dn]\nCN = ${name}\n[v3]\nbasicConstraints = critical,CA:false\nkeyUsage = critical,digitalSignature\nextendedKeyUsage = critical,codeSigning\n`);
-  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-sha256', '-days', '30', '-nodes', '-keyout', join(dir, 'key.pem'), '-out', join(dir, 'cert.pem'), '-config', join(dir, 'req.cnf')], { stdio: 'ignore' });
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-sha256', '-days', '30', '-nodes', '-keyout', join(dir, 'key.pem'), '-out', join(dir, 'cert.pem'), '-config', join(dir, 'req.cnf')], { stdio: ['ignore', 'pipe', 'pipe'] });
   const password = 'test-' + Math.random().toString(36).slice(2);
   const v3 = /^OpenSSL 3/.test(execFileSync('openssl', ['version'], { encoding: 'utf8' }));
   execFileSync('openssl', ['pkcs12', '-export', '-inkey', join(dir, 'key.pem'), '-in', join(dir, 'cert.pem'), '-name', name, '-out', join(dir, 'cert.p12'), '-passout', `pass:${password}`,
-    ...(v3 ? ['-keypbe', 'PBE-SHA1-3DES', '-certpbe', 'PBE-SHA1-3DES', '-macalg', 'sha1'] : [])], { stdio: 'ignore' });
+    ...(v3 ? ['-keypbe', 'PBE-SHA1-3DES', '-certpbe', 'PBE-SHA1-3DES', '-macalg', 'sha1'] : [])], { stdio: ['ignore', 'pipe', 'pipe'] });
   const sha1 = execFileSync('openssl', ['x509', '-in', join(dir, 'cert.pem'), '-noout', '-fingerprint', '-sha1'], { encoding: 'utf8' }).split('=')[1].replace(/:/g, '').trim();
   return { p12: readFileSync(join(dir, 'cert.p12')).toString('base64'), password, sha1 };
 }
 
 /** Signs a bundle with scripts/sign-mac.sh (macOS): with `identity`, or ad hoc. */
 export function signBundle(app, identity = null) {
-  execFileSync('bash', [join(ROOT, 'scripts/sign-mac.sh'), app], {
-    stdio: 'ignore', env: { ...process.env, MAC_SIGNING_P12: identity?.p12 || '', MAC_SIGNING_PASSWORD: identity?.password || '' },
-  });
+  try {
+    execFileSync('bash', [join(ROOT, 'scripts/sign-mac.sh'), app], {
+      stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, MAC_SIGNING_P12: identity?.p12 || '', MAC_SIGNING_PASSWORD: identity?.password || '' },
+    });
+  } catch (e) { throw Error(`sign-mac.sh failed (exit ${e.status}): ${String(e.stderr || '').slice(-2000)}${String(e.stdout || '').slice(-500)}`); }
 }
 
 /** Lays out an Operator.app with the real installer script and the given daemon. */

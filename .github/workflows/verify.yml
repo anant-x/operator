@@ -57,6 +57,7 @@ jobs:
       - run: bash scripts/build-mac.sh
       # The update path on macOS: signed bundles, codesign identity checks, ditto, the installer.
       - name: Updates install, verify signatures and roll back on macOS
-        run: node --test --test-concurrency=1 tests/integration/update-install.test.js
+        timeout-minutes: 25
+        run: node --test --test-concurrency=1 --test-force-exit tests/integration/update-install.test.js
         env:
           CI: true

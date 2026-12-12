@@ -67,6 +67,8 @@ async function scenario(t, { publish = [101], modes = {}, healthTimeoutS = 40, f
   const out = join(root, 'out');
   mkdirSync(out, { recursive: true });
   const feed = await startFeed();
+  // Registered first, so a setup step that fails cannot leave the server keeping the run alive.
+  t.after(() => feed.close());
   const keys = feed.keys;
   const app = join(root, 'Applications/Operator.app');
   makeBundle(app, { version: VERSIONS[100], build: 100, daemon: v[100], publicKey: keys.public, feed: feed.feed });
@@ -105,7 +107,6 @@ async function scenario(t, { publish = [101], modes = {}, healthTimeoutS = 40, f
     core?.close();
     const paths = daemonPaths(env);
     if (await isRunning({ paths })) await stopDaemon({ env, paths }).catch(() => {});
-    await feed.close();
     rmSync(root, { recursive: true, force: true });
   });
 
@@ -255,7 +256,7 @@ test('a new version that crashes on launch is rolled back when its checks never 
 test('an update whose migration fails on a copy of the data is never installed', { skip, timeout: 240000 }, async (t) => {
   const s = await scenario(t, { publish: [102] });
   if (!s) return;
-  // The user's database has something migration 5 trips over.
+  // The user's database has something the test build's extra migration trips over.
   await stopDaemon({ env: s.env, paths: daemonPaths(s.env), client: s.core.owner });
   s.core.close();
   const { DatabaseSync } = await import('node:sqlite');
@@ -266,7 +267,7 @@ test('an update whose migration fails on a copy of the data is never installed',
   await s.updater.init();
   const st = await s.updater.check({ manual: true });
   assert.equal(st.state, 'error');
-  assert.match(st.error, /migration fails on a copy of your data: .*migration 5 failed/);
+  assert.match(st.error, new RegExp(`migration fails on a copy of your data: .*migration ${baseSchema(s.v[100]) + 1} failed`));
   assert.equal((await s.installed()).build, 100);
   assert.deepEqual(readFileSync(s.db), before, 'the live database was not touched');
   assert.equal(schemaOf(s.v[100], s.db).user_version, baseSchema(s.v[100]));
