@@ -45,6 +45,7 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - run: cargo build --release --locked --manifest-path native/operatord/Cargo.toml
       - run: npm ci --ignore-scripts
       - run: npm run check
       - run: npm test

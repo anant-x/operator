@@ -154,7 +154,8 @@ export class Autopilot extends EventEmitter {
    */
   constructor({ client, driver, ask, model = DEFAULT_MODEL, effort = 'medium', autonomy = 'balanced', fast = false,
     maxTurns = 150, maxMinutes = 45, maxCostUsd = 10, home = homedir(), settleMs = 450, opener, history = [], pollMs = 500,
-    verify = true, verifierModel, policy, memory, maxRejections = 2 } = {}) {
+    verify = true, verifierModel, policy, memory, maxRejections = 2,
+    journal, extraTools = [], verifier, systemExtra = '' } = {}) {
     super();
     if (!client || !driver || !ask) throw Error('Autopilot needs a client, a driver and an ask handler.');
     if (!AUTONOMY.includes(autonomy)) throw Error('Unknown autonomy level.');
@@ -168,6 +169,15 @@ export class Autopilot extends EventEmitter {
     this.maxRejections = maxRejections;
     this.rejections = 0;
     this.artifacts = []; // files this run saved, fingerprinted for the completion check
+    // Host extension points (used when Autopilot runs as an operatord agent):
+    //   journal(use, description, run) records each effectful tool call with a durable identity;
+    //   extraTools adds host tools ({name, description, input_schema, run(input, agent)});
+    //   verifier replaces the built-in completion check (e.g. a different model provider);
+    //   systemExtra appends host instructions to the system prompt.
+    this.journal = journal || null;
+    this.extraTools = extraTools;
+    this.verifier = verifier || null;
+    this.systemExtra = systemExtra;
     this.opener = opener || ((target) => {
       const cmd = driver.platform === 'darwin' ? '/usr/bin/open' : 'xdg-open';
       const args = driver.platform === 'darwin' && !/^https?:\/\//i.test(target) ? ['-a', target] : [target];
@@ -218,8 +228,9 @@ export class Autopilot extends EventEmitter {
     this.goal = goal.trim();
     if (!this.policy) this.policy = new ExecutionPolicy(await loadPolicy(this.dir));
     const memory = await this.loadMemory(this.goal);
-    const system = systemPrompt({ platform: this.driver.platform, autonomy: this.autonomy, memory });
-    const tools = [{ type: 'computer_toolset_20260801' }, ...CUSTOM_TOOLS];
+    const system = systemPrompt({ platform: this.driver.platform, autonomy: this.autonomy, memory }) + (this.systemExtra ? '\n\n' + this.systemExtra : '');
+    const tools = [{ type: 'computer_toolset_20260801' }, ...CUSTOM_TOOLS,
+      ...this.extraTools.map(({ name, description, input_schema }) => ({ name, description, input_schema }))];
     let nudged = false;
     this.emit('status', { phase: 'starting', goal });
     try {
@@ -316,6 +327,18 @@ export class Autopilot extends EventEmitter {
     this.emit('status', { phase: 'verifying', turn: this.turns, cost: this.cost });
     this.emit('action', { name: 'task_complete', text: 'Checking the result independently' });
     const files = await checkArtifacts(this.artifacts);
+    if (this.verifier) {
+      const image = await this.capture();
+      try {
+        const v = await this.verifier({ goal: this.goal, summary: String(summary), evidence: String(evidence), image, files, signal: this.controller.signal });
+        if (v.costUsd) this.cost += v.costUsd;
+        else if (v.usage) this.cost += estimateCost(v.model || this.verifierModel, v.usage);
+        return { verified: Boolean(v.verified) && files.every((f) => f.intact !== false), reason: v.reason || '' };
+      } catch (error) {
+        if (this.stopped) throw error;
+        return { verified: false, reason: 'The completion check failed: ' + String(error?.message || error).slice(0, 200) };
+      }
+    }
     if (!this.verify) {
       const broken = files.filter((f) => !f.intact);
       return broken.length ? { verified: false, reason: 'A saved file is missing or changed.' } : { verified: true, reason: 'Verification disabled by configuration.' };
@@ -386,7 +409,7 @@ export class Autopilot extends EventEmitter {
 
   /** Runs the execution policy; 'ask' goes to the owner whatever the autonomy level. Throws when refused. */
   async enforce(action, use, describe) {
-    const verdict = this.policy.evaluate({ ...action, autonomy: this.autonomy });
+    const verdict = await this.policy.evaluate({ ...action, autonomy: this.autonomy });
     if (verdict.decision === 'allow') return verdict;
     if (verdict.decision === 'deny') {
       this.emit('action', { name: 'policy', text: 'Refused by policy: ' + verdict.reason });
@@ -409,7 +432,8 @@ export class Autopilot extends EventEmitter {
       if (use.toolset_name === 'computer') result.toolset_name = 'computer';
       if (this.stopped) { results.push({ ...result, content: 'Stopped by the owner.', is_error: true }); continue; }
       try {
-        const content = use.toolset_name === 'computer' ? await this.computer(use) : await this.custom(use);
+        const exec = () => (use.toolset_name === 'computer' ? this.computer(use) : this.custom(use));
+        const content = this.journal ? await this.journal(use, this.describe(use), exec) : await exec();
         // Return a fresh screenshot after the last input action of the turn: saves a round trip.
         if (i === lastComputerIndex) {
           await sleep(this.settleMs);
@@ -501,7 +525,11 @@ export class Autopilot extends EventEmitter {
         return answer ? 'Owner answered: ' + answer : 'The owner did not answer. Continue if you safely can, otherwise stop and explain.';
       }
       case 'request_approval': {
-        const verdict = this.policy.evaluate({ kind: 'approval', category: i.category, autonomy: this.autonomy });
+        const verdict = await this.policy.evaluate({ kind: 'approval', category: i.category, autonomy: this.autonomy, summary: String(i.action || '') });
+        if (verdict.decision === 'deny') {
+          this.emit('action', { name: 'policy', text: 'Refused by policy: ' + verdict.reason });
+          return 'REFUSED by Operator policy: ' + verdict.reason + ' Do not do it.';
+        }
         const human = verdict.decision !== 'allow';
         this.emit('action', { name: 'request_approval', text: `${human ? 'Approval needed' : 'Auto-approved'} (${i.category}): ${i.action}` });
         if (!human) return 'Approved (standing policy). Proceed carefully and verify the result.';
@@ -558,7 +586,12 @@ export class Autopilot extends EventEmitter {
         if (!hits.length) return 'Nothing relevant in memory.';
         return hits.map((r) => `- ${r.text}${r.createdAt ? ` (${new Date(r.createdAt).toISOString().slice(0, 10)})` : ''}`).join('\n');
       }
-      default: throw Error('Unknown tool ' + use.name);
+      default: {
+        const extra = this.extraTools.find((t) => t.name === use.name);
+        if (!extra) throw Error('Unknown tool ' + use.name);
+        this.emit('action', { name: use.name, text: `${use.name} ${JSON.stringify(i).slice(0, 160)}` });
+        return extra.run(i, this, use);
+      }
     }
   }
 

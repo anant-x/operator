@@ -1,0 +1,115 @@
+#!/usr/bin/env node
+// Operator agent host: connects to operatord and runs the agent workers.
+//
+// Runs on its own (launched by Operator or supervised by operatord through workers.json) and
+// keeps working when the browser panel is closed. Tasks come from the daemon; results, events,
+// approvals and memory go back to it.
+//
+//   node apps/core/host.js            start operatord if needed, then serve tasks until stopped
+//
+// Environment: OPERATOR_VIRTUAL_DISPLAYS (Linux: number of Xvfb displays for parallel desktop
+// agents), OPERATOR_BROWSER_AGENTS / OPERATOR_TOOL_AGENTS (concurrency), OPERATOR_HOME.
+import Anthropic from '@anthropic-ai/sdk';
+import { homedir } from 'node:os';
+import { pathToFileURL } from 'node:url';
+import { connect, ensureDaemon } from '../../packages/daemon-client/index.js';
+import { createRouter, resolveKey } from '../../packages/providers/index.js';
+import { canRunVirtualDisplays, DisplayPool } from './displays.js';
+import { migrateDesktopMemory } from './knowledge.js';
+import { browserWorker, desktopWorker, physicalDisplay, toolWorker } from './workers.js';
+
+const int = (v, d) => (Number.isFinite(Number(v)) && v !== undefined && v !== '' ? Number(v) : d);
+
+/**
+ * @param {object} o
+ * @param {Record<string,string|undefined>} [o.env]
+ * @param {string} [o.home]
+ * @param {boolean} [o.browser] @param {boolean} [o.desktop] @param {boolean} [o.tool]
+ * @param {number} [o.virtualDisplays] @param {number} [o.browserCapacity] @param {number} [o.toolCapacity]
+ * @param {Function} [o.invoke]  the macOS helper (desktop agents on the physical display)
+ * @param {any} [o.anthropic]    Anthropic client for computer-use agents (null disables them)
+ * @param {any} [o.router]       provider router (built from configured keys when omitted)
+ * @param {object} [o.physical]  explicit physical display {driver, opener}, or null for none
+ */
+export async function startHost({ env = process.env, home = env.HOME || homedir(), browser = true, desktop = true, tool = true,
+  virtualDisplays = int(env.OPERATOR_VIRTUAL_DISPLAYS, 0), browserCapacity = int(env.OPERATOR_BROWSER_AGENTS, 3),
+  toolCapacity = int(env.OPERATOR_TOOL_AGENTS, 4), invoke, anthropic, router, physical, launch, settings = {}, log = (m) => console.error(m) } = {}) {
+  const client = await connect({ role: 'agent', client: { name: 'agent-host', pid: process.pid }, env });
+
+  // The desktop memory file becomes part of the daemon's knowledge base, once.
+  try {
+    const owner = await connect({ role: 'owner', client: { name: 'agent-host-migration' }, env, reconnect: false });
+    try {
+      const m = await migrateDesktopMemory(owner, { home });
+      if (m.imported) log(`Imported ${m.imported} memories from the desktop memory file.`);
+    } finally { owner.close(); }
+  } catch (e) { log('Memory migration skipped: ' + e.message); }
+
+  router ??= await createRouter({ daemon: client, env });
+  if (anthropic === undefined) {
+    const key = await resolveKey('anthropic', { env });
+    anthropic = key || env.ANTHROPIC_AUTH_TOKEN ? new Anthropic(key ? { apiKey: key } : {}) : null;
+  }
+
+  const workers = [];
+  const notes = [];
+  let pool = null;
+  if (tool) {
+    if (Object.keys(router.providers).length) workers.push(toolWorker(client, { router, home, capacity: toolCapacity }));
+    else notes.push('Tool agents (api, research, communication, development) need a model provider key.');
+  }
+  if (anthropic) {
+    if (browser && browserCapacity > 0) workers.push(browserWorker(client, { anthropic, router, home, capacity: browserCapacity, launch, settings }));
+    if (desktop) {
+      if (virtualDisplays > 0) {
+        if (canRunVirtualDisplays()) pool = await DisplayPool.start(virtualDisplays);
+        else notes.push('Virtual displays need Linux with Xvfb and xdotool.');
+      }
+      const phys = physical !== undefined ? physical : physicalDisplay({ env, invoke });
+      if (pool || phys) workers.push(desktopWorker(client, { anthropic, router, home, pool, physical: phys, settings }));
+      else notes.push('No display available for desktop agents.');
+    }
+  } else if (browser || desktop) {
+    notes.push('Browser and desktop agents use computer use, which needs an Anthropic key.');
+  }
+
+  for (const w of workers) await w.start();
+  const summary = workers.map((w) => ({ name: w.name, kinds: w.kinds, capacity: w.capacity, capabilities: w.capabilities }));
+  await client.call('event.publish', { type: 'host.started', data: { pid: process.pid, workers: summary, providers: Object.keys(router.providers), notes } }).catch(() => {});
+
+  let stopped = false;
+  return {
+    client, router, workers, pool, notes, anthropic,
+    async stop({ graceMs = 10000 } = {}) {
+      if (stopped) return;
+      stopped = true;
+      await Promise.all(workers.map((w) => w.stop({ graceMs }).catch(() => {})));
+      pool?.stop();
+      client.close();
+    },
+  };
+}
+
+async function main() {
+  const env = process.env;
+  if (!env.OPERATOR_SUPERVISED) await ensureDaemon({ env });
+  let invoke;
+  if (process.platform === 'darwin') {
+    const { macInvoker } = await import('../desktop/bridge.js');
+    const { join } = await import('node:path');
+    // Same compiled helper as the panel's (it lives in the browser profile directory).
+    invoke = macInvoker(env.OPERATOR_PROFILE || join(homedir(), '.operator', 'browser'));
+  }
+  const host = await startHost({ env, invoke });
+  console.log(`Operator agent host ready: ${host.workers.map((w) => `${w.name}×${w.capacity}`).join(', ') || 'no workers'}`);
+  for (const n of host.notes) console.log('  note: ' + n);
+  const lost = () => process.exit(1);
+  const shutdown = async () => { host.client.off('closed', lost); await host.stop(); process.exit(0); };
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
+  host.client.on('closed', lost);
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+  main().catch((e) => { console.error('Agent host failed: ' + (e.stack || e.message)); process.exit(1); });
+}

@@ -16,11 +16,19 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/operatord
+      - name: Build and test operatord
+        run: |
+          cargo build --release --locked --manifest-path native/operatord/Cargo.toml
+          cargo test --release --locked --manifest-path native/operatord/Cargo.toml
       - run: npm ci --ignore-scripts
       - run: npm run check
-      - run: npm test
+      # Displays and a browser first, so the computer-use agent tests run instead of skipping.
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg xvfb xdotool imagemagick
       - run: npx --no-install playwright-core install --with-deps chromium
+      - run: npm test
       - run: node --test --test-concurrency=2 tests/e2e/*.test.js
   native:
     runs-on: macos-latest

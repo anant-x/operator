@@ -11,7 +11,9 @@ use crate::util::{local_day_start, local_hour_weekday, truncate};
 use rusqlite::{params, Connection, Row};
 use serde_json::{json, Value};
 
-pub const FLOORS: [&str; 2] = ["purchase", "credentials"];
+/// Always decided by the owner: no standing rule can pre-authorize these. `question` is an
+/// agent asking the owner for information only they have.
+pub const FLOORS: [&str; 3] = ["purchase", "credentials", "question"];
 
 fn lower_list(v: &Value, key: &str) -> Vec<String> {
     P(v).strs(key).into_iter().map(|s| s.to_lowercase()).collect()
@@ -213,10 +215,11 @@ fn approval_row(r: &Row) -> rusqlite::Result<Value> {
         "id": r.get::<_, String>(0)?, "task_id": r.get::<_, Option<String>>(1)?, "kind": r.get::<_, String>(2)?,
         "category": r.get::<_, String>(3)?, "summary": r.get::<_, String>(4)?, "context": parse_json(r.get(5)?),
         "status": r.get::<_, String>(6)?, "remember": parse_json(r.get(7)?), "decided_by": r.get::<_, Option<String>>(8)?,
-        "decided_at": r.get::<_, Option<i64>>(9)?, "created_at": r.get::<_, i64>(10)?, "expires_at": r.get::<_, Option<i64>>(11)?
+        "decided_at": r.get::<_, Option<i64>>(9)?, "created_at": r.get::<_, i64>(10)?, "expires_at": r.get::<_, Option<i64>>(11)?,
+        "answer": r.get::<_, Option<String>>(12)?
     }))
 }
-const APR_COLS: &str = "id, task_id, kind, category, summary, context, status, remember, decided_by, decided_at, created_at, expires_at";
+const APR_COLS: &str = "id, task_id, kind, category, summary, context, status, remember, decided_by, decided_at, created_at, expires_at, answer";
 
 pub fn get_approval(c: &Connection, id: &str) -> R<Value> {
     optional(c.query_row(&format!("SELECT {APR_COLS} FROM approvals WHERE id = ?1"), params![id], approval_row))?
@@ -242,8 +245,9 @@ pub fn decide(tx: &mut Tx, p: P) -> R<Value> {
     }
     let remember = p.get("remember").cloned();
     tx.c.execute(
-        "UPDATE approvals SET status = ?1, remember = ?2, decided_by = ?3, decided_at = ?4 WHERE id = ?5",
-        params![if approved { "approved" } else { "denied" }, remember.as_ref().map(|r| r.to_string()), p.opt_str("decided_by").unwrap_or("owner"), tx.now, id],
+        "UPDATE approvals SET status = ?1, remember = ?2, decided_by = ?3, decided_at = ?4, answer = ?5 WHERE id = ?6",
+        params![if approved { "approved" } else { "denied" }, remember.as_ref().map(|r| r.to_string()), p.opt_str("decided_by").unwrap_or("owner"), tx.now,
+                p.opt_str("answer").map(|a| crate::util::truncate(a, 4000)), id],
     )?;
     let category = a["category"].as_str().unwrap_or("").to_string();
     let mut rule = Value::Null;

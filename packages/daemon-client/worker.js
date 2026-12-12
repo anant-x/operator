@@ -107,6 +107,7 @@ export class TaskContext {
     this.blocked = true;
     this.locks.clear();
     await this.client.call('task.block', { id: this.id, worker_id: this.worker.id, reason }, { retry: true });
+    this.worker.freed?.();
     try { return await fn(); }
     finally {
       await this.client.call('task.unblock', { id: this.id, worker_id: this.worker.id }, { retry: true }).catch(() => {});
@@ -256,7 +257,10 @@ export class Worker {
 
   async #leaseLoop() {
     while (!this.stopping && !this.client.closed) {
-      const free = this.capacity - this.running.size;
+      // A task blocked on the owner or on subtasks does not use a slot (its locks are freed too),
+      // so blocked work never starves the rest. A hard ceiling keeps memory bounded.
+      const active = [...this.running.values()].filter((c) => !c.blocked).length;
+      const free = Math.min(this.capacity - active, this.capacity * 4 - this.running.size);
       if (free <= 0) { await this.#slotFree(); continue; }
       let tasks;
       try {

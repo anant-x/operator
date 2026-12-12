@@ -1,0 +1,121 @@
+// Agent workers. Each registers with operatord for some task kinds and runs leased tasks
+// concurrently up to its capacity:
+//   browser  – computer-use on an isolated Playwright browser context per task (parallel);
+//   desktop  – computer-use on a display: one of the Linux virtual displays (parallel, one agent
+//              per display) or the owner's physical display (serialized by the input:physical lock);
+//   tool     – api / research / communication / development tasks on any model provider (parallel).
+import { spawn } from 'node:child_process';
+import { homedir } from 'node:os';
+import { Worker } from '../../packages/daemon-client/index.js';
+import { linuxDriver, macDriver } from '../desktop/autopilot/drivers.js';
+import { runAutopilotTask } from './autopilotTask.js';
+import { pageDriver } from './pageDriver.js';
+import { runToolTask } from './toolAgent.js';
+
+export const TOOL_KINDS = ['api', 'research', 'communication', 'development'];
+export const PHYSICAL_INPUT = 'input:physical';
+
+const BROWSER_NOTE = 'You control one isolated browser tab with no address bar on screen. To go to a site, use the open tool with its full URL. ' +
+  'This browser has its own cookies: you are not signed in to the owner\'s accounts unless you sign in (ask the owner for anything you need).';
+
+/** Browser agents: one Chromium, a fresh context (cookies, storage, downloads) per task. */
+export function browserWorker(client, { anthropic, router, home = homedir(), capacity = 3, launch, viewport = { width: 1280, height: 800 }, settings = {} } = {}) {
+  // One shared browser, launched once even when several tasks start at the same moment.
+  let launching = null;
+  const getBrowser = async () => {
+    if (launching) {
+      const b = await launching.catch(() => null);
+      if (b?.isConnected()) return b;
+    }
+    // Same browser resolution as the launcher: OPERATOR_CHROMIUM, else Playwright's Chromium.
+    const launcher = launch || (async () => (await import('playwright-core')).chromium.launch({
+      headless: process.env.OPERATOR_HEADED !== '1',
+      executablePath: process.env.OPERATOR_CHROMIUM || undefined, channel: process.env.OPERATOR_CHROMIUM ? undefined : 'chromium',
+    }));
+    launching = launcher();
+    return launching;
+  };
+  const worker = new Worker(client, {
+    name: 'browser-agents', kinds: ['browser'], capabilities: ['browser', 'computer-use'], capacity,
+    meta: { isolation: 'browser-context' },
+    handler: async (ctx) => {
+      const context = await (await getBrowser()).newContext({ viewport, acceptDownloads: true });
+      try {
+        const page = await context.newPage();
+        const opener = async (target) => {
+          if (!/^https?:\/\//i.test(target)) throw Error('Browser agents open web addresses (https://…) only. Delegate desktop apps to a desktop agent.');
+          await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        };
+        return await runAutopilotTask(ctx, { client: anthropic, driver: pageDriver(page), router, home, opener, settings, systemExtra: BROWSER_NOTE });
+      } finally {
+        await context.close().catch(() => {});
+      }
+    },
+  });
+  const stop = worker.stop.bind(worker);
+  worker.stop = async (o) => { await stop(o); const b = await launching?.catch(() => null); await b?.close().catch(() => {}); };
+  return worker;
+}
+
+/** Opens an app or URL on a specific X display (virtual displays have no desktop environment). */
+export function displayOpener(display) {
+  return (target) => new Promise((resolve, reject) => {
+    const env = { ...process.env, DISPLAY: display };
+    const url = /^https?:\/\//i.test(target);
+    const [cmd, args] = url ? ['xdg-open', [target]] : [String(target).trim().split(/\s+/)[0], String(target).trim().split(/\s+/).slice(1)];
+    if (!url && !/^[\w./-]+$/.test(cmd)) return reject(Error('Give an application name or a URL.'));
+    const child = spawn(cmd, args, { env, detached: true, stdio: 'ignore' });
+    child.once('error', reject);
+    child.once('spawn', () => { child.unref(); setTimeout(resolve, 800); });
+  });
+}
+
+/**
+ * Desktop agents. With a DisplayPool (Linux + Xvfb) each task takes a free virtual display, so
+ * as many run at once as there are displays. Tasks that need the owner's own screen (signed-in
+ * apps) — input.display === 'physical', or no pool — take the input:physical lock, which
+ * serializes the real mouse and keyboard across every agent and process.
+ */
+export function desktopWorker(client, { anthropic, router, home = homedir(), pool = null, physical = null, settings = {} } = {}) {
+  const capabilities = ['desktop', 'computer-use'];
+  if (pool?.displays.length) capabilities.push('display:virtual');
+  if (physical) capabilities.push('display:physical');
+  const capacity = (pool?.displays.length || 0) + (physical ? 1 : 0);
+  if (!capacity) throw Error('No display is available for desktop agents.');
+  return new Worker(client, {
+    name: 'desktop-agents', kinds: ['desktop'], capabilities, capacity,
+    meta: { virtual_displays: pool?.displays.map((d) => d.display) || [], physical: Boolean(physical) },
+    handler: async (ctx) => {
+      const want = ctx.task.input?.display;
+      const usePhysical = physical && (want === 'physical' || !pool?.displays.length);
+      if (want === 'physical' && !physical) throw Object.assign(Error('This task needs the owner\'s physical display, which this host does not control.'), { retryable: false });
+      if (usePhysical) {
+        return runAutopilotTask(ctx, { client: anthropic, driver: physical.driver, opener: physical.opener, router, home, settings, lock: PHYSICAL_INPUT,
+          systemExtra: 'You are using the owner\'s own screen. Other agents wait while you hold the mouse and keyboard: work efficiently.' });
+      }
+      return runAutopilotTask(ctx, {
+        client: anthropic, router, home, settings, lock: pool.resources,
+        makeDriver: (resource) => linuxDriver({ display: pool.byResource(resource).display }),
+        openerFor: (resource) => displayOpener(pool.byResource(resource).display),
+        systemExtra: 'You are on a private virtual display (not the owner\'s screen). Open apps with the open tool (an application name or a URL).',
+      });
+    },
+  });
+}
+
+/** The physical display of this machine, if one can be driven. */
+export function physicalDisplay({ platform = process.platform, env = process.env, invoke } = {}) {
+  if (platform === 'darwin' && invoke) return { driver: macDriver(invoke) };
+  if (platform === 'linux' && env.DISPLAY) return { driver: linuxDriver({ display: env.DISPLAY }) };
+  return null;
+}
+
+/** Tool agents for API, research, communication and development tasks. */
+export function toolWorker(client, { router, home = homedir(), capacity = 4, maxCostUsd, fetchImpl } = {}) {
+  if (!router || !Object.keys(router.providers).length) throw Error('Tool agents need at least one model provider.');
+  return new Worker(client, {
+    name: 'tool-agents', kinds: TOOL_KINDS, capabilities: ['http', 'files', 'commands', ...Object.keys(router.providers).map((p) => 'model:' + p)], capacity,
+    meta: { providers: Object.keys(router.providers) },
+    handler: (ctx) => runToolTask(ctx, { router, home, ...(maxCostUsd ? { maxCostUsd } : {}), ...(fetchImpl ? { fetchImpl } : {}) }),
+  });
+}

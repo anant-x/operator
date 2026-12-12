@@ -76,11 +76,12 @@ export function desktopBridge(panel,url,invoke) {
     } finally {busy=false;auxiliary=null;}
   };
 }
-export async function connectMac(panel,url,profile){
+// The Swift helper as a plain function, usable without the panel (operatord desktop agents).
+export function macInvoker(profile){
   const source=fileURLToPath(new URL('./Mac.swift',import.meta.url));
   const binary=process.env.OPERATOR_BUNDLED_HELPER || join(profile,'OperatorMac');
   let compiled=false;
-  const invoke=async(input,signal)=>{
+  return async(input,signal)=>{
     if(!compiled && !process.env.OPERATOR_BUNDLED_HELPER){
       const built=await stat(binary).catch(()=>null);
       if(!built || built.mtimeMs<(await stat(source)).mtimeMs)
@@ -97,6 +98,10 @@ export async function connectMac(panel,url,profile){
       child.stdin.end(JSON.stringify(input)+'\n');
     });
   };
+}
+
+export async function connectMac(panel,url,profile){
+  const invoke=macInvoker(profile);
   const bridge=desktopBridge(panel,url,invoke);
   await panel.exposeBinding('operatorMac',bridge);
   await panel.exposeBinding('operatorDesktop',desktopTools(panel,url,macPlatform(invoke)));

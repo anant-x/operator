@@ -61,6 +61,7 @@ impl Db {
         Self::start(conn)
     }
 
+    #[cfg(test)]
     pub fn memory() -> Result<Db, String> {
         Self::start(Connection::open_in_memory().map_err(|e| e.to_string())?)
     }
@@ -218,6 +219,10 @@ const MIGRATIONS: &[&str] = &[
       model TEXT, role TEXT NOT NULL, content TEXT NOT NULL, usage TEXT
     );
     CREATE INDEX messages_conv ON messages(conversation_id, id);
+    "#,
+    // 3: agents' questions are answered through the approval queue
+    r#"
+    ALTER TABLE approvals ADD COLUMN answer TEXT;
     "#,
 ];
 
