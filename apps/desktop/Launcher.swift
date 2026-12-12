@@ -9,7 +9,7 @@ import Carbon
     var closing=false
     func alert(_ message:String) {
         let dialog=NSAlert()
-        dialog.messageText="Operator 13"
+        dialog.messageText="Operator 14"
         dialog.informativeText=message
         dialog.runModal()
     }
@@ -23,6 +23,8 @@ import Carbon
         var env=ProcessInfo.processInfo.environment
         if env["OPERATOR_CHROMIUM"]==nil && fm.isExecutableFile(atPath:brave) {env["OPERATOR_CHROMIUM"]=brave}
         env["OPERATOR_BUNDLED_HELPER"]=Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/OperatorMac").path
+        let daemon=Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/operatord").path
+        if env["OPERATOR_DAEMON_BIN"]==nil && fm.isExecutableFile(atPath:daemon) {env["OPERATOR_BUNDLED_DAEMON"]=daemon}
         env["OPERATOR_MENU"]="1"
         browser.environment=env
         browser.executableURL=URL(fileURLWithPath:node)
