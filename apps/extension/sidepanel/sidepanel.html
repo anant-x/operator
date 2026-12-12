@@ -54,6 +54,7 @@
         <nav class="segmented-control" role="tablist" style="grid-template-columns: repeat(7, 1fr);">
           <button class="seg-tab active" data-tab="agent" role="tab">Chat</button>
           <button class="seg-tab" data-tab="today" role="tab">Today</button>
+          <button class="seg-tab" data-tab="life" role="tab">Life</button>
           <button class="seg-tab seg-tab-lux" data-tab="autopilot" role="tab">Autopilot</button>
           <button class="seg-tab" data-tab="command" role="tab">Command <span class="seg-badge" id="parallel-active-badge">0</span></button>
           <button class="seg-tab" data-tab="university" role="tab">Canvas</button>
@@ -219,6 +220,81 @@
         <h4 class="apple-h4 core-heading">Agents</h4>
         <p class="hint" id="core-agents"></p>
         <div class="core-list" id="core-tasks"></div>
+      </main>
+
+      <main class="tab-panel" id="panel-life">
+        <div class="section-header">
+          <div>
+            <h3 class="apple-h3">Life</h3>
+            <p class="hint" id="life-status" aria-live="polite">Connecting to Operator…</p>
+          </div>
+          <button type="button" class="btn btn-sm btn-secondary btn-pill" id="life-refresh">Refresh</button>
+        </div>
+        <div class="apple-card">
+          <h4 class="apple-h4">What changed this week</h4>
+          <div class="life-tiles" id="life-outcomes"></div>
+          <p class="hint" id="life-outcomes-note"></p>
+        </div>
+        <form class="apple-card settings-form" id="life-ask">
+          <label>Ask Operator anything about your life <input id="life-ask-q" maxlength="2000" placeholder="e.g. When is my next CS exam and what do I still owe for it?" required></label>
+          <button class="btn btn-xs btn-primary">Ask</button>
+          <div class="hint" id="life-answer" aria-live="polite"></div>
+        </form>
+        <h4 class="apple-h4 core-heading">Needs you</h4>
+        <div class="core-list" id="life-needs"></div>
+        <h4 class="apple-h4 core-heading">Operator is working on</h4>
+        <div class="core-list" id="life-working"></div>
+        <h4 class="apple-h4 core-heading">Finished this week</h4>
+        <div class="core-list" id="life-recent"></div>
+        <h4 class="apple-h4 core-heading">Suggestions</h4>
+        <div class="core-list" id="life-suggestions"></div>
+        <h4 class="apple-h4 core-heading">Objectives</h4>
+        <div class="core-list" id="life-objectives"></div>
+        <details class="apple-card">
+          <summary>Add an objective</summary>
+          <form class="settings-form" id="life-obj-form">
+            <label>Objective <input name="title" maxlength="300" required placeholder="e.g. Land a summer software internship"></label>
+            <label>Details <input name="detail" maxlength="500" placeholder="What success looks like"></label>
+            <div class="field-grid">
+              <label>Area <select name="area" id="life-obj-area"></select></label>
+              <label>Priority <input name="priority" type="number" min="0" max="1" step="0.1" value="0.6"></label>
+              <label>Check every (hours) <input name="hours" type="number" min="0" step="0.25" value="6"></label>
+            </div>
+            <button class="btn btn-xs btn-primary">Add objective</button>
+          </form>
+        </details>
+        <details class="apple-card">
+          <summary>Analyze a decision</summary>
+          <form class="settings-form" id="life-decide">
+            <label>Decision <input name="question" maxlength="500" required placeholder="e.g. Which internship offer should I take?"></label>
+            <label>Options <input name="options" maxlength="1500" placeholder="Comma separated (Operator proposes some if empty)"></label>
+            <label>What matters <input name="criteria" maxlength="800" placeholder="e.g. pay, learning, location"></label>
+            <label>Context <textarea name="context" rows="2" maxlength="1500"></textarea></label>
+            <button class="btn btn-xs btn-primary">Analyze</button>
+          </form>
+        </details>
+        <h4 class="apple-h4 core-heading">What Operator knows about you</h4>
+        <p class="hint" id="life-world-counts"></p>
+        <input id="life-world-q" class="life-search" placeholder="Search people, courses, projects, trips…" aria-label="Search the world model">
+        <div class="core-list" id="life-world"></div>
+        <details class="apple-card">
+          <summary>Tell Operator about yourself</summary>
+          <form class="settings-form" id="life-me-form">
+            <div class="field-grid">
+              <label>Kind <select name="type">
+                <option value="goal">Goal</option><option value="skill">Skill</option><option value="interest">Interest</option>
+                <option value="preference">Preference</option><option value="circumstance">Circumstance</option><option value="course">Course</option>
+                <option value="project">Project</option><option value="organization">Organization</option><option value="person">Person</option>
+                <option value="document">Document (e.g. passport)</option>
+              </select></label>
+              <label>Name <input name="name" maxlength="300" required></label>
+            </div>
+            <label>Note <input name="summary" maxlength="500" placeholder="Anything Operator should keep in mind"></label>
+            <button class="btn btn-xs btn-primary">Remember</button>
+          </form>
+        </details>
+        <h4 class="apple-h4 core-heading">Skills Operator has learned</h4>
+        <div class="core-list" id="life-skills"></div>
       </main>
 
       <main class="tab-panel" id="panel-command">
@@ -764,6 +840,7 @@
   <script type="module" src="mac.js"></script>
   <script type="module" src="autopilot.js"></script>
   <script type="module" src="core.js"></script>
+  <script type="module" src="life.js"></script>
   <script type="module" src="updates.js"></script>
   </body>
 </html>
