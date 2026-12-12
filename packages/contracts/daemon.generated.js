@@ -12,7 +12,12 @@ export const DAEMON_CONTRACT = {
   "automation.",
   "item.",
   "authz.",
-  "remote."
+  "remote.",
+  "problem.",
+  "objective.",
+  "skill.",
+  "world.",
+  "outcome."
  ],
  "memory_types": [
   "episodic",

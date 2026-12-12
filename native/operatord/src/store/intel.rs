@@ -72,11 +72,11 @@ pub const OPEN: [&str; 7] = ["detected", "triaged", "researching", "planned", "a
 
 fn allowed(from: &str, to: &str) -> bool {
     let next: &[&str] = match from {
-        "detected" => &["triaged", "researching", "planned", "awaiting_owner", "dismissed", "failed"],
-        "triaged" => &["triaged", "researching", "planned", "awaiting_owner", "dismissed", "failed"],
-        "researching" => &["planned", "awaiting_owner", "failed", "triaged"],
-        "planned" => &["awaiting_owner", "executing", "failed", "triaged", "planned"],
-        "awaiting_owner" => &["planned", "executing", "dismissed", "failed", "triaged", "awaiting_owner"],
+        "detected" => &["triaged", "researching", "planned", "awaiting_owner", "dismissed", "failed", "cleared"],
+        "triaged" => &["triaged", "researching", "planned", "awaiting_owner", "dismissed", "failed", "cleared"],
+        "researching" => &["planned", "awaiting_owner", "failed", "triaged", "cleared"],
+        "planned" => &["awaiting_owner", "executing", "failed", "triaged", "planned", "cleared"],
+        "awaiting_owner" => &["planned", "executing", "dismissed", "failed", "triaged", "awaiting_owner", "cleared"],
         "executing" => &["verifying", "planned", "failed", "executing"],
         "verifying" => &["resolved", "planned", "failed"],
         "failed" => &["planned", "triaged"],
@@ -353,8 +353,11 @@ pub fn problem_report(tx: &mut Tx, p: P) -> R<Value> {
             return Ok(json!({ "problem": problem_get(tx.c, &id)?, "created": false, "recurred": false }));
         }
         let reopen = match status.as_str() {
-            "resolved" => true,
+            // A solution that prepared the owner (a plan, a draft) leaves the situation in place
+            // until they act: seeing it again is expected, not a recurrence.
+            "resolved" => e["plan"]["persists"] != true,
             "failed" => e["next_check"].as_i64().map_or(true, |t| t <= tx.now),
+            "cleared" => true, // it went away before Operator acted, and is back
             _ => false, // dismissed: the owner said no
         };
         if !reopen {
@@ -446,7 +449,7 @@ pub fn problem_transition(tx: &mut Tx, p: P) -> R<Value> {
     }
     let next_check = p.opt_i64("next_check");
     let monitor = if to == "resolved" { Some(tx.now + p.i64_or("monitor_ms", 14 * 86_400_000).clamp(0, 365 * 86_400_000)) } else { None };
-    let release = p.bool_or("release", to == "resolved" || to == "failed" || to == "dismissed" || to == "awaiting_owner" || next_check.is_some());
+    let release = p.bool_or("release", ["resolved", "failed", "dismissed", "cleared", "awaiting_owner"].contains(&to) || next_check.is_some());
     tx.c.execute(
         "UPDATE problems SET status = ?1, plan = COALESCE(?2, plan), task_ids = COALESCE(?3, task_ids), verification = COALESCE(?4, verification),
            next_check = ?5, monitor_until = COALESCE(?6, monitor_until), resolved_at = CASE WHEN ?1 = 'resolved' THEN ?7 ELSE resolved_at END,

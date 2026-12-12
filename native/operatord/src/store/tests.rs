@@ -785,9 +785,27 @@ fn problems_are_deduplicated_leased_moved_through_their_lifecycle_and_recur() {
     ok(&mut c, intel::problem_transition, json!({ "id": id, "owner": "engine-a", "to": "failed", "next_check": crate::util::now_ms() + 86_400_000 }));
     assert_eq!(ok(&mut c, intel::problem_report, report.clone())["problem"]["status"], "failed");
     w(&mut c, |tx| { tx.c.execute("UPDATE problems SET next_check = 1 WHERE id = ?1", params![id])?; Ok(()) }).unwrap();
-    assert_eq!(ok(&mut c, intel::problem_report, report)["problem"]["status"], "detected");
+    assert_eq!(ok(&mut c, intel::problem_report, report.clone())["problem"]["status"], "detected");
     let list = w(&mut c, |tx| intel::problem_list(tx.c, P(&json!({ "modules": ["university"] })))).unwrap();
     assert_eq!(list.as_array().unwrap().len(), 1);
+
+    // Gone before Operator acted: cleared, out of the open list, and back if it is seen again.
+    ok(&mut c, intel::problem_claim, json!({ "owner": "engine-a" }));
+    assert_eq!(ok(&mut c, intel::problem_transition, json!({ "id": id, "owner": "engine-a", "to": "cleared" }))["lease_owner"], Value::Null);
+    let open = w(&mut c, |tx| intel::problem_list(tx.c, P(&json!({ "modules": ["university"] })))).unwrap();
+    assert_eq!(open.as_array().unwrap().len(), 0);
+    let again = ok(&mut c, intel::problem_report, report);
+    assert_eq!((again["problem"]["status"].as_str(), again["recurred"].as_bool()), (Some("detected"), Some(false)));
+
+    // A prepared solution (persists: the situation stays until the owner acts) is not a recurrence.
+    let prep = json!({ "fingerprint": "university:deadline:item_9", "module": "university", "title": "Plan and start: Essay", "importance": 0.7 });
+    let pid = ok(&mut c, intel::problem_report, prep.clone())["problem"]["id"].as_str().unwrap().to_string();
+    ok(&mut c, intel::problem_claim, json!({ "owner": "engine-a", "id": pid }));
+    for to in ["planned", "executing", "verifying", "resolved"] {
+        ok(&mut c, intel::problem_transition, json!({ "id": pid, "owner": "engine-a", "to": to, "plan": { "persists": true } }));
+    }
+    let seen = ok(&mut c, intel::problem_report, prep);
+    assert_eq!((seen["problem"]["status"].as_str(), seen["recurred"].as_bool()), (Some("resolved"), Some(false)));
     assert!(call(&mut c, intel::problem_report, json!({ "fingerprint": "x", "module": "astrology", "title": "t" })).is_err());
 }
 
