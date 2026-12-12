@@ -56,6 +56,8 @@ pub fn goodbye(tx: &mut Tx, p: P) -> R<Value> {
     let id = p.str("id")?;
     tx.c.execute("UPDATE workers SET status = 'offline', last_seen = ?1 WHERE id = ?2", params![tx.now, id])?;
     tx.emit("worker.offline", None, json!({ "id": id, "reason": "goodbye" }))?;
+    // Anything it still holds goes back to the queue on the next reaper tick.
+    tx.c.execute("UPDATE tasks SET lease_expires = ?1 WHERE lease_owner = ?2 AND status IN ('running', 'waiting')", params![tx.now - 1, id])?;
     Ok(json!({ "ok": true }))
 }
 

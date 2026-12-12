@@ -159,6 +159,7 @@ async fn handle(stream: UnixStream, state: Arc<State>) -> std::io::Result<()> {
     });
     let mut lines = BufReader::with_capacity(64 * 1024, read).lines();
     let mut subs: HashMap<String, tokio::task::JoinHandle<()>> = HashMap::new();
+    let workers_here: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let deny = |msg: &str| json!({ "id": null, "error": { "code": "unauthorized", "message": msg } }).to_string();
 
     if !same_user {
@@ -257,8 +258,17 @@ async fn handle(stream: UnixStream, state: Arc<State>) -> std::io::Result<()> {
                 let state = state.clone();
                 let out = out.clone();
                 let source = source.clone();
+                let workers_here = workers_here.clone();
                 tokio::spawn(async move {
                     let result = dispatch_as(&state, role, &source, &method, params).await;
+                    if method == "worker.register" {
+                        if let Some(wid) = result.as_ref().ok().and_then(|r| r["id"].as_str()) {
+                            let mut w = workers_here.lock().unwrap();
+                            if !w.iter().any(|x| x == wid) {
+                                w.push(wid.to_string());
+                            }
+                        }
+                    }
                     let _ = out.send(reply(&id, result)).await;
                 });
             }
@@ -266,6 +276,19 @@ async fn handle(stream: UnixStream, state: Arc<State>) -> std::io::Result<()> {
     }
     for (_, h) in subs {
         h.abort();
+    }
+    // A worker process that died takes its connection with it. Give it a moment to reconnect
+    // (a daemon-side hiccup, a client reconnect), then end its leases so its tasks recover fast.
+    let gone: Vec<String> = workers_here.lock().unwrap().clone();
+    if !gone.is_empty() {
+        let state = state.clone();
+        let at = now_ms();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(3000)).await;
+            for wid in gone {
+                let _ = state.write("daemon", move |tx| tasks::expire_worker_leases(tx, &wid, at)).await;
+            }
+        });
     }
     drop(out);
     let _ = writer.await;
@@ -403,6 +426,7 @@ pub async fn dispatch(state: &Arc<State>, source: &str, method: &str, params: Va
         "task.fail" => write!(state, source, params, tasks::fail),
         "task.cancel" => write!(state, source, params, tasks::cancel),
         "task.cancelled" => write!(state, source, params, tasks::cancelled),
+        "task.release" => write!(state, source, params, tasks::release),
         "task.block" => write!(state, source, params, tasks::block),
         "task.unblock" => write!(state, source, params, tasks::unblock),
         "task.wait" => wait_tasks(state, params).await,

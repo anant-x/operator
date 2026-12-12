@@ -523,6 +523,37 @@ pub fn unblock(tx: &mut Tx, p: P) -> R<Value> {
     must_get(tx.c, id)
 }
 
+/// A worker hands a task back (it is shutting down): requeued without spending an attempt. Any
+/// action it had in flight becomes uncertain, exactly as after a crash.
+pub fn release(tx: &mut Tx, p: P) -> R<Value> {
+    let id = p.str("id")?;
+    let worker = p.str("worker_id")?;
+    owned(tx, id, worker)?;
+    journal::mark_uncertain(tx, id)?;
+    locks::release_task(tx, id)?;
+    tx.c.execute(
+        "UPDATE tasks SET status = 'queued', lease_owner = NULL, lease_expires = NULL, waiting_reason = NULL,
+           attempts = MAX(attempts - 1, 0), updated_at = ?1 WHERE id = ?2",
+        params![tx.now, id],
+    )?;
+    tx.emit("task.released", Some(id), json!({ "worker_id": worker, "reason": p.opt_str("reason") }))?;
+    must_get(tx.c, id)
+}
+
+/// The worker's connection dropped and it did not come back: its leases end now, so the reaper
+/// requeues its tasks on the next tick instead of waiting for the lease to run out.
+pub fn expire_worker_leases(tx: &mut Tx, worker: &str, disconnected_at: i64) -> R<usize> {
+    let back: Option<i64> = optional(tx.c.query_row("SELECT last_seen FROM workers WHERE id = ?1", params![worker], |r| r.get(0)))?;
+    if back.map_or(false, |seen| seen > disconnected_at) {
+        return Ok(0);
+    }
+    let n = tx.c.execute(
+        "UPDATE tasks SET lease_expires = ?1 WHERE lease_owner = ?2 AND status IN ('running', 'waiting')",
+        params![tx.now - 1, worker],
+    )?;
+    Ok(n)
+}
+
 /// For `task.wait`: are all of these tasks finished?
 pub fn snapshot(c: &Connection, ids: &[String]) -> R<(bool, Vec<Value>)> {
     let mut all = true;
