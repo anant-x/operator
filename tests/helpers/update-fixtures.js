@@ -1,0 +1,190 @@
+// Real pieces for update tests: operatord builds stamped with their own version and build number,
+// Operator.app bundles laid out like the Mac app, zipped and signed like a release, and a feed
+// server that can cut a download off partway, ignore range requests or serve tampered bytes.
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { generateKeys, keyId } from '../../apps/desktop/update/crypto.js';
+import { addRelease, signArchive, signManifest } from '../../apps/desktop/update/manifest.js';
+import { renderPlist } from '../../apps/desktop/update/plist.js';
+
+const ROOT = fileURLToPath(new URL('../..', import.meta.url));
+const CRATE = join(ROOT, 'native/operatord');
+const VARIANTS = join(CRATE, 'target/update-variants');
+export const BUNDLE_ID = 'dev.anant-x.operator';
+export const PLATFORM = `${process.platform === 'darwin' ? 'mac' : process.platform}-${process.arch}`;
+
+function newestSource() {
+  let newest = 0;
+  const walk = (d) => {
+    for (const n of readdirSync(d)) {
+      const p = join(d, n);
+      const s = statSync(p);
+      if (s.isDirectory()) walk(p); else newest = Math.max(newest, s.mtimeMs);
+    }
+  };
+  walk(join(CRATE, 'src'));
+  for (const f of ['Cargo.toml', 'Cargo.lock']) newest = Math.max(newest, statSync(join(CRATE, f)).mtimeMs);
+  return newest;
+}
+
+/**
+ * An operatord binary that reports `version` and `build` (and, with `schemaBump`, one more
+ * migration than the code in this checkout). Cached under target/update-variants until the
+ * sources change. Null without a Rust toolchain.
+ */
+export function daemonVariant({ version, build, schemaBump = false }) {
+  const out = join(VARIANTS, 'bin', `operatord-${build}${schemaBump ? '-schema' : ''}`);
+  if (existsSync(out) && statSync(out).mtimeMs > newestSource()) {
+    try {
+      const b = JSON.parse(execFileSync(out, ['build'], { encoding: 'utf8' }));
+      if (b.version === version && b.build === String(build)) return out;
+    } catch { /* rebuild */ }
+  }
+  try {
+    execFileSync('cargo', ['build', '--release', '--manifest-path', join(CRATE, 'Cargo.toml'), ...(schemaBump ? ['--features', 'update-test'] : [])], {
+      stdio: 'ignore', timeout: 900000,
+      env: { ...process.env, CARGO_TARGET_DIR: join(VARIANTS, 'target'), OPERATOR_VERSION: version, OPERATOR_BUILD: String(build) },
+    });
+  } catch { return null; }
+  mkdirSync(dirname(out), { recursive: true });
+  copyFileSync(join(VARIANTS, 'target/release/operatord'), out);
+  chmodSync(out, 0o755);
+  return out;
+}
+
+const write = (file, body, mode) => {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, body);
+  if (mode) chmodSync(file, mode);
+};
+
+/**
+ * A code-signing identity like the one scripts/release/setup-signing.sh makes, for macOS tests:
+ * {p12 (base64), password, sha1}.
+ */
+export function makeSigningIdentity(dir, name = 'Operator Test Signing') {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'req.cnf'), `[req]\ndistinguished_name = dn\nx509_extensions = v3\nprompt = no\n[dn]\nCN = ${name}\n[v3]\nbasicConstraints = critical,CA:false\nkeyUsage = critical,digitalSignature\nextendedKeyUsage = critical,codeSigning\n`);
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-sha256', '-days', '30', '-nodes', '-keyout', join(dir, 'key.pem'), '-out', join(dir, 'cert.pem'), '-config', join(dir, 'req.cnf')], { stdio: 'ignore' });
+  const password = 'test-' + Math.random().toString(36).slice(2);
+  const v3 = /^OpenSSL 3/.test(execFileSync('openssl', ['version'], { encoding: 'utf8' }));
+  execFileSync('openssl', ['pkcs12', '-export', '-inkey', join(dir, 'key.pem'), '-in', join(dir, 'cert.pem'), '-name', name, '-out', join(dir, 'cert.p12'), '-passout', `pass:${password}`,
+    ...(v3 ? ['-keypbe', 'PBE-SHA1-3DES', '-certpbe', 'PBE-SHA1-3DES', '-macalg', 'sha1'] : [])], { stdio: 'ignore' });
+  const sha1 = execFileSync('openssl', ['x509', '-in', join(dir, 'cert.pem'), '-noout', '-fingerprint', '-sha1'], { encoding: 'utf8' }).split('=')[1].replace(/:/g, '').trim();
+  return { p12: readFileSync(join(dir, 'cert.p12')).toString('base64'), password, sha1 };
+}
+
+/** Signs a bundle with scripts/sign-mac.sh (macOS): with `identity`, or ad hoc. */
+export function signBundle(app, identity = null) {
+  execFileSync('bash', [join(ROOT, 'scripts/sign-mac.sh'), app], {
+    stdio: 'ignore', env: { ...process.env, MAC_SIGNING_P12: identity?.p12 || '', MAC_SIGNING_PASSWORD: identity?.password || '' },
+  });
+}
+
+/** Lays out an Operator.app with the real installer script and the given daemon. */
+export function makeBundle(app, { version, build, daemon, channel = 'stable', publicKey, feed, extensionVersion = version }) {
+  write(join(app, 'Contents/Info.plist'), renderPlist({
+    CFBundleIdentifier: BUNDLE_ID, CFBundleName: 'Operator', CFBundleExecutable: 'Operator',
+    CFBundleShortVersionString: version, CFBundleVersion: String(build), LSMinimumSystemVersion: '13.0',
+  }));
+  mkdirSync(join(app, 'Contents/Helpers'), { recursive: true });
+  if (process.platform === 'darwin') {
+    // Real Mach-O executables, so the bundle can be code signed like the app.
+    write(join(app, 'Contents/MacOS/Operator'), readFileSync('/usr/bin/true'), 0o755);
+    write(join(app, 'Contents/Helpers/OperatorMac'), readFileSync('/usr/bin/true'), 0o755);
+  } else {
+    write(join(app, 'Contents/MacOS/Operator'), '#!/bin/sh\nexit 0\n', 0o755);
+  }
+  copyFileSync(daemon, join(app, 'Contents/Helpers/operatord'));
+  chmodSync(join(app, 'Contents/Helpers/operatord'), 0o755);
+  write(join(app, 'Contents/Resources/update.json'), JSON.stringify({ product: BUNDLE_ID, channel, feed, public_key: publicKey }));
+  write(join(app, 'Contents/Resources/package.json'), JSON.stringify({ name: 'operator', version, type: 'module' }));
+  write(join(app, 'Contents/Resources/apps/desktop/start.js'), `// Operator ${version}\n`);
+  write(join(app, 'Contents/Resources/apps/core/host.js'), `// Operator ${version}\n`);
+  write(join(app, 'Contents/Resources/apps/extension/manifest.json'), JSON.stringify({ manifest_version: 3, name: 'Operator', version: extensionVersion }));
+  write(join(app, 'Contents/Resources/apps/desktop/update/install.sh'), readFileSync(join(ROOT, 'apps/desktop/update/install.sh')), 0o755);
+  return app;
+}
+
+/** Zips a bundle the way the release does and returns the archive's {file, size, sha256}. */
+export function zipBundle(app, file) {
+  mkdirSync(dirname(file), { recursive: true });
+  if (process.platform === 'darwin') execFileSync('/usr/bin/ditto', ['-c', '-k', '--keepParent', app, file]);
+  else execFileSync('zip', ['-qry', file, 'Operator.app'], { cwd: dirname(app) });
+  const bytes = readFileSync(file);
+  return { file, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+}
+
+/**
+ * A release feed on localhost. `publish()` adds a build to the signed manifest; `faults` changes
+ * how the next requests are answered:
+ *   cutAfter: bytes to send of the next archive download before dropping the connection
+ *   ignoreRange: answer range requests with the whole file (200)
+ *   tamper: flip a byte in served archives
+ */
+export async function startFeed({ keys = generateKeys() } = {}) {
+  const files = new Map();
+  let manifest = null, body = '', signature = '';
+  const faults = { cutAfter: 0, ignoreRange: false, tamper: false };
+  const requests = [];
+  const server = createServer((req, res) => {
+    const path = req.url.split('?')[0]; // like a CDN, query strings do not change what is served
+    requests.push({ url: path, range: req.headers.range || null });
+    if (path === '/manifest.json') { res.end(body); return; }
+    if (path === '/manifest.json.sig') { res.end(signature); return; }
+    const f = files.get(path);
+    if (!f) { res.statusCode = 404; res.end(); return; }
+    let bytes = readFileSync(f);
+    if (faults.tamper) { bytes = Buffer.from(bytes); bytes[bytes.length >> 1] ^= 0xff; }
+    const etag = '"' + createHash('sha1').update(bytes).digest('hex') + '"';
+    let start = 0;
+    const m = /^bytes=(\d+)-$/.exec(req.headers.range || '');
+    const ifRange = req.headers['if-range'];
+    if (m && !faults.ignoreRange && (!ifRange || ifRange === etag)) {
+      start = Number(m[1]);
+      res.statusCode = 206;
+      res.setHeader('content-range', `bytes ${start}-${bytes.length - 1}/${bytes.length}`);
+    }
+    res.setHeader('etag', etag);
+    res.setHeader('content-length', bytes.length - start);
+    const slice = bytes.subarray(start);
+    if (faults.cutAfter > 0) {
+      const n = faults.cutAfter;
+      faults.cutAfter = 0;
+      res.write(slice.subarray(0, n), () => setTimeout(() => res.socket.destroy(), 20));
+      return;
+    }
+    res.end(slice);
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const resign = () => ({ body, signature } = signManifest(manifest, keys.private));
+  return {
+    keys, base, faults, requests,
+    feed: `${base}/manifest.json`,
+    get manifest() { return manifest; },
+    /** Publishes a zipped bundle as `build` on `channel`. */
+    publish({ archive, version, build, channel = 'stable', ci = true, minBuild, sequence }) {
+      const path = `/download/${build}/Operator-${build}.zip`;
+      files.set(path, archive.file);
+      const asset = { url: base + path, size: archive.size, sha256: archive.sha256 };
+      asset.signature = signArchive({ platform: PLATFORM, build, size: asset.size, sha256: asset.sha256 }, keys.private);
+      manifest = addRelease(manifest, {
+        product: BUNDLE_ID, version, build, channel, tag: `v${version}`, notes: `Changes in ${version}`, published_at: new Date().toISOString(),
+        ...(minBuild ? { min_build: minBuild } : {}), assets: { [PLATFORM]: asset }, ci: { passed: ci, run_id: 1 },
+      });
+      manifest.key_id = keyId(keys.public);
+      if (sequence !== undefined) manifest.sequence = sequence;
+      resign();
+      return asset;
+    },
+    /** Serves an arbitrary (manifest, signature) pair. */
+    serveRaw(b, s) { body = b; signature = s; },
+    resign,
+    close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(r); }),
+  };
+}
