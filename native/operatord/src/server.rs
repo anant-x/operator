@@ -40,6 +40,8 @@ pub struct State {
     /// Supervised worker processes by name (status, pid, restarts), maintained by the supervisor.
     pub processes: Mutex<HashMap<String, Value>>,
     pub shutdown: Notify,
+    /// Asks the supervisor to re-read workers.json (start new, restart changed, stop removed).
+    pub reload: Notify,
 }
 
 impl State {
@@ -63,6 +65,7 @@ impl State {
             requests: AtomicU64::new(0),
             processes: Mutex::new(HashMap::new()),
             shutdown: Notify::new(),
+            reload: Notify::new(),
         })
     }
 
@@ -370,7 +373,7 @@ impl Role {
 
 /// Methods that change who may do what, or that speak for the owner. Agents (and so the models
 /// driving them) cannot approve their own requests, widen policy or install automations.
-pub const OWNER_ONLY: [&str; 9] = [
+pub const OWNER_ONLY: [&str; 10] = [
     "approval.decide",
     "authz.rules.add",
     "authz.rules.remove",
@@ -380,6 +383,7 @@ pub const OWNER_ONLY: [&str; 9] = [
     "memory.correct",
     "item.accept",
     "daemon.shutdown",
+    "process.reload",
 ];
 
 pub async fn dispatch_as(state: &Arc<State>, role: Role, source: &str, method: &str, mut params: Value) -> R<Value> {
@@ -410,6 +414,10 @@ pub async fn dispatch(state: &Arc<State>, source: &str, method: &str, params: Va
         "process.list" => Ok(json!(state.processes.lock().unwrap().values().cloned().collect::<Vec<_>>())),
         "daemon.shutdown" => {
             state.shutdown.notify_one();
+            Ok(json!({ "ok": true }))
+        }
+        "process.reload" => {
+            state.reload.notify_one();
             Ok(json!({ "ok": true }))
         }
         // tasks

@@ -1,0 +1,81 @@
+// Starts Operator's core from the desktop launcher: operatord (when it is built or bundled),
+// supervising the agent host. Both keep running after the browser panel closes; the next launch
+// reconnects to them. Without a daemon binary the launcher keeps its in-process Autopilot.
+import { readFile, rename, writeFile, mkdir } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { connect, daemonPaths, ensureDaemon, findDaemonBinary } from '../../packages/daemon-client/index.js';
+
+export const HOST_NAME = 'agent-host';
+const HOST = fileURLToPath(new URL('./host.js', import.meta.url));
+
+// Settings passed to the supervised host. Never keys: those come from the OS credential store
+// (or the daemon's own environment) and are not written to workers.json.
+const PASS = ['OPERATOR_HOME', 'OPERATOR_DAEMON_DIR', 'OPERATOR_PROFILE', 'OPERATOR_CHROMIUM', 'OPERATOR_BUNDLED_HELPER', 'OPERATOR_VIRTUAL_DISPLAYS',
+  'OPERATOR_BROWSER_AGENTS', 'OPERATOR_TOOL_AGENTS', 'OPERATOR_LOCAL_MODEL_URL', 'OPERATOR_LOCAL_MODEL', 'OPERATOR_OPENAI_MODEL',
+  'OPERATOR_GEMINI_MODEL', 'OPERATOR_MONITOR_SECONDS', 'DISPLAY', 'PATH', 'HOME', 'LANG'];
+
+export function hostSpec({ env = process.env, node = process.execPath } = {}) {
+  const passEnv = {};
+  for (const k of PASS) if (env[k]) passEnv[k] = env[k];
+  return { name: HOST_NAME, command: node, args: [HOST], env: passEnv, restart: 'always', max_restarts: 10, enabled: true };
+}
+
+/** Puts the agent host into workers.json (keeping other entries). Returns true when the file changed. */
+export async function ensureWorkersFile(paths, spec) {
+  const file = `${paths.dir}/workers.json`;
+  let list = [];
+  try { list = JSON.parse(await readFile(file, 'utf8')); } catch { /* new file */ }
+  if (!Array.isArray(list)) list = [];
+  const i = list.findIndex((w) => w?.name === spec.name);
+  if (i >= 0 && list[i].enabled === false) return false; // the owner turned it off
+  if (i >= 0 && JSON.stringify(list[i]) === JSON.stringify(spec)) return false;
+  if (i >= 0) list[i] = spec; else list.push(spec);
+  await mkdir(paths.dir, { recursive: true, mode: 0o700 });
+  const tmp = `${file}.${process.pid}.tmp`;
+  await writeFile(tmp, JSON.stringify(list, null, 2) + '\n', { mode: 0o600 });
+  await rename(tmp, file);
+  return true;
+}
+
+/**
+ * @returns {Promise<{available:false, reason:string} | {available:true, owner:any, started:boolean, close:()=>void}>}
+ */
+export async function startCore({ env = process.env, spec = hostSpec({ env }), log = () => {} } = {}) {
+  const paths = daemonPaths(env);
+  if (!findDaemonBinary(env)) return { available: false, reason: 'operatord is not built (cargo build --release in native/operatord).' };
+  const changed = await ensureWorkersFile(paths, spec);
+  const { started } = await ensureDaemon({ env, paths });
+  const owner = await connect({ role: 'owner', client: { name: 'launcher', pid: process.pid }, env, paths });
+  // A daemon that was already running reads the new entry now; a host that had given up retries.
+  const host = (await owner.call('process.list')).find((p) => p.name === HOST_NAME);
+  if (!started && (changed || !host || ['failed', 'exited'].includes(host.status))) await owner.call('process.reload');
+  log(`Operator core ${started ? 'started' : 'connected'} (${paths.socket}).`);
+  return { available: true, owner, started, close: () => owner.close() };
+}
+
+// What the side panel may do with the owner's credentials. Everything else (shutdown, rule
+// removal by agents, raw memory merges…) stays out of the page's reach.
+export const PANEL_METHODS = new Set([
+  'health', 'process.list', 'metrics.summary', 'briefing',
+  'task.create', 'task.create_graph', 'task.list', 'task.get', 'task.cancel',
+  'approval.list', 'approval.get', 'approval.decide',
+  'authz.rules.list', 'authz.rules.add', 'authz.rules.remove',
+  'automation.list', 'automation.add', 'automation.remove', 'automation.set_enabled',
+  'item.list', 'item.accept', 'item.update', 'item.upsert',
+  'memory.search', 'memory.get', 'memory.stats', 'memory.correct', 'memory.forget', 'memory.import',
+  'journal.list', 'event.list', 'conversation.list', 'conversation.get',
+]);
+
+/**
+ * The page binding `operatorCore(method, params)` for the dedicated side panel only. Browser
+ * memory sent through `memory.import` is merged into the daemon's knowledge base.
+ */
+export function coreBridge(panel, url, core, { importMemory } = {}) {
+  return async ({ page, frame }, method, params = {}) => {
+    if (page !== panel || frame !== panel.mainFrame() || frame.url() !== url) throw Error('Dedicated Operator panel only.');
+    if (!core?.available) throw Error(core?.reason || 'Operator core is not running.');
+    if (!PANEL_METHODS.has(method)) throw Error(`${method} is not available to the panel.`);
+    if (method === 'memory.import') return importMemory ? importMemory(core.owner, params.records || []) : { imported: 0 };
+    return core.owner.call(method, params || {});
+  };
+}

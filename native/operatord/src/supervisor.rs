@@ -14,7 +14,7 @@ use tokio::process::Command;
 use tokio::sync::watch;
 use tokio::time::{sleep, timeout, Duration, Instant};
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct ProcSpec {
     pub name: String,
     pub command: String,
@@ -76,14 +76,57 @@ pub struct Context {
     pub logs: PathBuf,
 }
 
+type Running = HashMap<String, (ProcSpec, watch::Sender<bool>, tokio::task::JoinHandle<()>)>;
+
 /// Runs every spec until `stop` flips to true, then terminates the children (SIGTERM, then SIGKILL).
-pub async fn run(state: Arc<State>, specs: Vec<ProcSpec>, ctx: Arc<Context>, stop: watch::Receiver<bool>) {
-    let mut handles = Vec::new();
-    for spec in specs {
-        handles.push(tokio::spawn(keep_alive(state.clone(), spec, ctx.clone(), stop.clone())));
+/// On `state.reload` (the `process.reload` call or SIGHUP) workers.json is read again: new
+/// entries start, changed ones restart, removed ones stop, and ones that had given up get
+/// another chance. Unchanged running processes are left alone.
+pub async fn run(state: Arc<State>, path: PathBuf, specs: Vec<ProcSpec>, ctx: Arc<Context>, mut stop: watch::Receiver<bool>) {
+    let mut running: Running = HashMap::new();
+    sync(&state, &ctx, &mut running, specs).await;
+    loop {
+        tokio::select! {
+            _ = stop.changed() => break,
+            _ = state.reload.notified() => match load(&path) {
+                Ok(specs) => {
+                    sync(&state, &ctx, &mut running, specs).await;
+                    let names: Vec<String> = running.keys().cloned().collect();
+                    emit(&state, "daemon.process.reloaded", json!({ "workers": names })).await;
+                }
+                Err(e) => emit(&state, "daemon.process.reload_failed", json!({ "error": e })).await,
+            },
+        }
     }
-    for h in handles {
-        let _ = h.await;
+    for (_, (_, tx, handle)) in running.drain() {
+        let _ = tx.send(true);
+        let _ = handle.await;
+    }
+}
+
+async fn sync(state: &Arc<State>, ctx: &Arc<Context>, running: &mut Running, specs: Vec<ProcSpec>) {
+    let wanted: HashMap<String, ProcSpec> = specs.into_iter().map(|s| (s.name.clone(), s)).collect();
+    let names: Vec<String> = running.keys().cloned().collect();
+    for name in names {
+        let (spec, _, handle) = &running[&name];
+        let keep = wanted.get(&name) == Some(spec) && !handle.is_finished();
+        if keep {
+            continue;
+        }
+        let (_, tx, handle) = running.remove(&name).expect("present");
+        let _ = tx.send(true);
+        let _ = handle.await;
+        if !wanted.contains_key(&name) {
+            state.processes.lock().unwrap().remove(&name);
+        }
+    }
+    for (name, spec) in wanted {
+        if running.contains_key(&name) {
+            continue;
+        }
+        let (tx, rx) = watch::channel(false);
+        let handle = tokio::spawn(keep_alive(state.clone(), spec.clone(), ctx.clone(), rx));
+        running.insert(name, (spec, tx, handle));
     }
 }
 

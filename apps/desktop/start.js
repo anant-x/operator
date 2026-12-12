@@ -8,8 +8,14 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { startCore, coreBridge } from '../core/launch.js';
+import { importBrowserMemory } from '../core/knowledge.js';
 
 const headless = process.argv.includes('--headless');
+// The persistent core (operatord + agent host) outlives this window. Without a daemon binary,
+// Operator runs as before with the in-process Autopilot.
+const core = await startCore({ log: (m) => console.log(m) }).catch((e) => ({ available: false, reason: e.message }));
+if (!core.available) console.log('Operator core not started: ' + core.reason);
 const extension = fileURLToPath(new URL('../extension/',import.meta.url));
 const profile = resolve(process.env.OPERATOR_PROFILE || join(homedir(),'.operator','browser'));
 await mkdir(profile,{recursive:true,mode:0o700});
@@ -36,6 +42,7 @@ try {
       },
     }));
   }
+  await panel.exposeBinding('operatorCore', coreBridge(panel, url, core, { importMemory: importBrowserMemory }));
   await panel.goto(url);
   if (!headless && process.platform !== 'darwin') {
     await panel.exposeBinding('operatorDesktop',desktopTools(panel,url,async()=>{
@@ -62,4 +69,4 @@ try {
   }
   await browser.waitForEvent('close',{timeout:0});
   input?.close();
-} finally { await browser.close().catch(() => {}); }
+} finally { await browser.close().catch(() => {}); core.close?.(); }

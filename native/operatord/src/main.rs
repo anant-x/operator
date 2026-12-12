@@ -237,7 +237,17 @@ async fn serve(p: Paths, database: db::Db, token: String, owner_token: String, s
 
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let ctx = Arc::new(supervisor::Context { socket: p.socket.clone(), token_file: p.token.clone(), logs: p.logs.clone() });
-    let sup = tokio::spawn(supervisor::run(state.clone(), specs, ctx, stop_rx));
+    let sup = tokio::spawn(supervisor::run(state.clone(), p.workers.clone(), specs, ctx, stop_rx));
+
+    // SIGHUP re-reads workers.json, like the owner's process.reload call.
+    if let Ok(mut hup) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()) {
+        let st = state.clone();
+        tokio::spawn(async move {
+            while hup.recv().await.is_some() {
+                st.reload.notify_one();
+            }
+        });
+    }
 
     println!("operatord {} ready {}", util::VERSION, p.socket.display());
     let _ = std::io::stdout().flush();
