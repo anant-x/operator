@@ -49,7 +49,15 @@ test('the build script stages through stage-bundle.js and ships operatord', asyn
   const sh = await readFile(join(ROOT, 'scripts/build-mac.sh'), 'utf8');
   assert.match(sh, /node scripts\/stage-bundle\.js "\$contents\/Resources"/);
   assert.match(sh, /cp native\/operatord\/target\/release\/operatord "\$contents\/Helpers\/operatord"/);
-  assert.match(sh, /codesign --force --sign - "\$contents\/Helpers\/operatord"/);
+  // Signing (one release identity, or ad hoc locally) covers both helpers and the app.
+  assert.match(sh, /bash scripts\/sign-mac\.sh "\$app"/);
+  const sign = await readFile(join(ROOT, 'scripts/sign-mac.sh'), 'utf8');
+  assert.match(sign, /Contents\/Helpers\/OperatorMac/);
+  assert.match(sign, /Contents\/Helpers\/operatord/);
+  assert.match(sign, /designated => identifier/);
+  // The core is built stamped with the release's version and build, and checked.
+  assert.match(sh, /OPERATOR_VERSION="\$version" OPERATOR_BUILD="\$build" cargo build/);
+  assert.match(sh, /operatord" build \|/);
   const swift = await readFile(join(ROOT, 'apps/desktop/Launcher.swift'), 'utf8');
   assert.match(swift, /Contents\/Helpers\/operatord/);
   assert.match(swift, /OPERATOR_BUNDLED_DAEMON/);
