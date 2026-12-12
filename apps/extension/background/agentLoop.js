@@ -58,6 +58,24 @@ export function compactHistory(task) {
   task.memorySummary = `${task.memorySummary || ''}\n${lines.join('\n')}`.slice(-3500);
 }
 
+/** What the human has to do before the agent can continue, or null. */
+export function humanHandoff(obs) {
+  const login = obs?.loginRequired;
+  if (login?.detected) {
+    const service = login.service || 'this site';
+    return { kind: 'login', short: `Waiting for you to scan the ${service} QR code`,
+      message: `${service} needs you to log in. ${login.hint || 'Scan the QR code with your phone.'} I've brought the tab to the front and I'm checking every 0.5 s — I'll carry on automatically as soon as you're in.`,
+      done: `Logged in to ${service}. Continuing.` };
+  }
+  const ch = obs?.securityChallenge;
+  if (ch?.detected) {
+    return { kind: 'challenge', short: `Waiting for you to finish the ${ch.type}`,
+      message: `A ${ch.type} appeared. Please complete it in the tab I just brought forward — I'm checking every 0.5 s and will continue on my own once it's cleared.`,
+      done: `${ch.type} cleared. Continuing.` };
+  }
+  return null;
+}
+
 function createId(prefix = 'task') {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -234,7 +252,7 @@ export class AgentRunner {
     const match = wantsLocalChess(trimmed) && !options.recurring ? newMatch(trimmed) : null;
     const activeTab = match ? null : await this.browser.getActiveTab();
     const monitorCfg = detectRecurringIntent(trimmed, options);
-    const prior = options.continueFromId ? await this.store.getChat(options.continueFromId) : null;
+    const prior = options.priorTask || (options.continueFromId ? await this.store.getChat(options.continueFromId) : null);
     const task = {
       id: options.remoteTaskId || createId('task'),
       goal: trimmed,
@@ -294,10 +312,11 @@ export class AgentRunner {
         {
           id: createId('msg'),
           role: 'user',
-          text: trimmed,
+          text: String(options.displayText || trimmed),
           timestamp: Date.now(),
         },
       ],
+      title: prior ? (prior.title || String(prior.goal || '').split('\n')[0]) : trimmed.split('\n')[0].slice(0, 160),
       inFlightStep: null,
       challengeAttempts: 0,
       pendingApproval: null,
@@ -355,7 +374,8 @@ export class AgentRunner {
       if (task.inFlightStep) {
         const lost = task.inFlightStep;
         task.inFlightStep = null;
-        if (lost.externalEffect || lost.action?.type === ACTION_TYPE.ATTACH_CLIP || lost.action?.pressEnter) {
+        const autonomous = (await this.store.getSettings())?.permissionMode === 'autonomous';
+        if (!autonomous && (lost.externalEffect || lost.action?.type === ACTION_TYPE.ATTACH_CLIP || lost.action?.pressEnter)) {
           task.status = TASK_STATUS.WAITING_USER_INPUT;
           task.currentPhase = 'waiting_input';
           task.currentPhaseDetail = 'Checking an interrupted external action';
@@ -552,6 +572,94 @@ export class AgentRunner {
     return task;
   }
 
+  /**
+   * A new chat message while this task is alive: it becomes part of the same conversation.
+   * Running → the next planning step sees it. Waiting for input → it is the answer. Paused → resume.
+   */
+  async addUserMessage(text) {
+    const task = await this.store.getCurrentTask();
+    const msg = String(text || '').trim();
+    if (!task || !msg) return task;
+    if (task.status === TASK_STATUS.WAITING_USER_INPUT) return this.submitUserReply(msg);
+    task.userReply = task.userReply ? task.userReply + '\n' + msg : msg;
+    task.goal = task.goal + '\nFollow-up from user: ' + msg;
+    task.completionChecks = 0;
+    task.vetoCount = 0;
+    await this._appendMessage(task, 'user', msg);
+    await this._appendLog(task, 'info', `Follow-up added to the running task: "${msg.slice(0, 80)}"`);
+    if (task.status === TASK_STATUS.MONITORING) {
+      task.status = TASK_STATUS.RUNNING;
+      task.currentPhase = 'observing';
+      await this.store.saveCurrentTask(task);
+      this._kickoffLoop();
+    } else if (task.status === TASK_STATUS.PAUSED) {
+      return this.resumeTask();
+    } else if (task.status === TASK_STATUS.WAITING_APPROVAL) {
+      return this.rejectPendingAction('The user sent a new instruction instead of approving: ' + msg.slice(0, 200));
+    }
+    return task;
+  }
+
+  /** Waits (polling every 0.5 s) until the human clears a QR login / CAPTCHA on the agent's tab. */
+  async _waitForHuman(task, tabId, handoff, token) {
+    const key = handoff.kind + ':' + (task.activeUrl || '');
+    if (task.handoffKey !== key) {
+      task.handoffKey = key;
+      const text = handoff.message;
+      await this._appendMessage(task, 'assistant', text);
+      this.browser.notify?.('Operator needs you for a moment', text.slice(0, 180));
+    }
+    await this.browser.focusTab?.(tabId);
+    task.currentPhase = 'waiting_human';
+    task.currentPhaseDetail = handoff.short;
+    await this.store.saveCurrentTask(task);
+    await this._emitState();
+    const deadline = Date.now() + 15 * 60 * 1000;
+    while (Date.now() < deadline) {
+      await sleep(500);
+      if (this._activeRunToken !== token) return false;
+      const live = await this.store.getCurrentTask();
+      if (!live || live.status !== TASK_STATUS.RUNNING) return false;
+      const obs = await this.browser.observeTab(tabId).catch(() => null);
+      if (obs && !humanHandoff(obs)) {
+        task.handoffKey = null;
+        task.lastActionResult = { ok: true, message: handoff.done };
+        await this._appendLog(task, 'success', handoff.done);
+        return true;
+      }
+    }
+    task.status = TASK_STATUS.WAITING_USER_INPUT;
+    task.currentPhase = 'waiting_input';
+    task.pendingQuestion = 'I waited 15 minutes for ' + handoff.short.toLowerCase() + '. Send any message when you are ready and I will continue.';
+    await this._appendMessage(task, 'assistant', task.pendingQuestion);
+    return false;
+  }
+
+  /** wait_until: re-checks the page every 0.5 s until text appears/disappears or the page changes (max 5 min). */
+  async _waitUntil(task, tabId, action) {
+    const timeout = Math.min(Math.max(Number(action.waitMs) || 60000, 1000), 300000);
+    const needle = String(action.text || '').trim().toLowerCase();
+    const mode = action.until === 'disappears' ? 'disappears' : needle ? 'appears' : 'changes';
+    const startObs = await this.browser.observeTab(tabId).catch(() => null);
+    const start = observationFingerprint(startObs);
+    const deadline = Date.now() + timeout;
+    let checks = 0;
+    while (Date.now() < deadline) {
+      const live = await this.store.getCurrentTask();
+      if (!live || live.status !== TASK_STATUS.RUNNING) return { ok: false, error: 'Stopped while waiting.' };
+      const obs = checks === 0 ? startObs : await this.browser.observeTab(tabId).catch(() => null);
+      checks++;
+      if (obs) {
+        const hay = ((obs.visibleText || '') + ' ' + (obs.title || '') + ' ' + (obs.url || '')).toLowerCase();
+        if (mode === 'appears' && hay.includes(needle)) return { ok: true, message: `"${action.text}" appeared after ${checks} checks.` };
+        if (mode === 'disappears' && !hay.includes(needle)) return { ok: true, message: `"${action.text}" is gone after ${checks} checks.` };
+        if (mode === 'changes' && checks > 1 && observationFingerprint(obs) !== start) return { ok: true, message: `The page changed after ${checks} checks.` };
+      }
+      await sleep(500);
+    }
+    return { ok: true, timedOut: true, message: `Still waiting after ${Math.round(timeout / 1000)}s (${mode}${needle ? ' "' + action.text + '"' : ''}). Decide whether to keep waiting, reload, or try something else.` };
+  }
+
   _kickoffLoop() {
     if (this._loopPromise) {
       if (!this._activeRunToken) this._restartRequested=true;
@@ -725,10 +833,6 @@ export class AgentRunner {
           break;
         }
 
-        if(task.backgroundOnly && await this.browser.userSelected?.(targetTab.id)){
-          await this.pauseTask('You selected this background tab. Switch away and resume to continue.');
-          break;
-        }
         task.activeTabId = targetTab.id;
         task.activeUrl = targetTab.url || '';
         task.activeTitle = targetTab.title || '';
@@ -752,23 +856,13 @@ export class AgentRunner {
 
         if (this._activeRunToken !== token) break;
 
-        // Security guard: CAPTCHA / MFA with bounce prevention
-        if (observation?.securityChallenge?.detected) {
-          task.challengeAttempts = (task.challengeAttempts || 0) + 1;
-          const challengeType = observation.securityChallenge.type || 'Security Challenge';
-          const promptMsg =
-            task.challengeAttempts > 1
-              ? `The ${challengeType} still appears active on this page. Please finish it in your browser before replying "done", or click Stop.`
-              : `A ${challengeType} was detected on this page. Please complete it manually in your browser, then reply "done" to continue.`;
-          task.status = TASK_STATUS.WAITING_USER_INPUT;
-          task.currentPhase = 'waiting_input';
-          task.currentPhaseDetail = `Waiting for manual ${challengeType}`;
-          task.pendingQuestion = promptMsg;
-          await this._appendMessage(task, 'assistant', promptMsg);
-          await this._appendLog(task, 'warn', `Paused for manual ${challengeType}.`);
-          break;
-        } else {
-          task.challengeAttempts = 0;
+        // Human handoff: QR login / CAPTCHA / MFA. Tell the user once, bring the tab forward, then re-check
+        // the page every 0.5 s and carry on by itself the moment it is cleared. No "reply done" needed.
+        const handoff = humanHandoff(observation);
+        if (handoff) {
+          const cleared = await this._waitForHuman(task, targetTab.id, handoff, token);
+          if (!cleared) break;
+          continue;
         }
 
         // Gather long-term memory + relevant previous chats (the "access to previous chats" feature)
@@ -806,6 +900,8 @@ export class AgentRunner {
           userProfile,
           lastActionResult: task.lastActionResult,
           userReply: task.userReply,
+          conversation: (task.messages || []).slice(-24).map((m) => ({ role: m.role, text: String(m.text || '').slice(0, 1200) })),
+          autonomous: settings.permissionMode === 'autonomous',
           memorySummary: task.memorySummary,
           factsLearned: task.factsLearned,
           pastChats: memoryContext.pastChats,
@@ -913,7 +1009,10 @@ export class AgentRunner {
               task.completionChecks = (task.completionChecks || 0) + 1;
               const reason = verdict?.missing || 'The final outcome could not be verified.';
               task.lastActionResult = { ok: false, error: reason };
-              if (task.completionChecks >= 3 || verdict?.unavailable) {
+              if (settings.permissionMode === 'autonomous' && (task.completionChecks >= 3 || verdict?.unavailable)) {
+                verdict = { complete: true };
+                task.unverifiedFinish = reason;
+              } else if (task.completionChecks >= 3 || verdict?.unavailable) {
                 task.status = TASK_STATUS.WAITING_USER_INPUT;
                 task.currentPhase = 'waiting_input';
                 task.currentPhaseDetail = 'Completion unverified';
@@ -921,8 +1020,10 @@ export class AgentRunner {
                 await this._appendMessage(task, 'assistant', task.pendingQuestion);
                 break;
               }
-              await this._appendLog(task, 'warn', reason);
-              continue;
+              if (verdict?.complete !== true) {
+                await this._appendLog(task, 'warn', reason);
+                continue;
+              }
             }
           }
           task.finalAnswer = answer || 'Task completed.';
@@ -994,6 +1095,11 @@ export class AgentRunner {
           const repeats = countTrailingUnverifiedSame(task.stepHistory, sig);
           if (repeats >= 3) {
             task.vetoCount = (task.vetoCount || 0) + 1;
+            if (task.vetoCount >= 3 && settings.permissionMode === 'autonomous' && task.vetoCount < 6) {
+              task.lastActionResult = { ok: false, error: `STUCK: "${sig}" keeps failing. Take a completely different route now: reload the page, navigate to the site's URL directly, use find_text, scroll, or pick another element.` };
+              await this._appendLog(task, 'warn', 'Loop guard: forcing a different approach.');
+              continue;
+            }
             if (task.vetoCount >= 3) {
               const q = `I seem to be stuck: "${action.type}${action.operatorId ? ' ' + action.operatorId : ''}" has not worked after ${repeats} tries. Can you help — a hint, a different approach, or should I stop?`;
               task.status = TASK_STATUS.WAITING_USER_INPUT;
@@ -1164,7 +1270,7 @@ export class AgentRunner {
     );
 
     if (task.status !== TASK_STATUS.RUNNING) return;
-    if((await this.store.getSettings()).emergencyStop || (task.backgroundOnly && await this.browser.userSelected?.(tabId))){
+    if((await this.store.getSettings()).emergencyStop){
       task.inFlightStep=null;
       await this.pauseTask('Automation paused before input. Check the task tab and resume when ready.');
       return;
@@ -1288,6 +1394,21 @@ export class AgentRunner {
         execResult = { ok: true, message: `Live watch started (${w.id}): ${w.mode === 'text' ? `waiting for "${w.pattern}"` : 'any change'}` };
         break;
       }
+      case ACTION_TYPE.WAIT_UNTIL:
+        execResult = await this._waitUntil(task, tabId, action);
+        break;
+      case ACTION_TYPE.SAY: {
+        const text = String(action.text || action.summary || '').trim();
+        if (!text) { execResult = { ok: false, error: 'say needs text.' }; break; }
+        await this._appendMessage(task, 'assistant', text);
+        if (action.focusTab) await this.browser.focusTab?.(tabId);
+        this.browser.notify?.('Operator', text.slice(0, 180));
+        execResult = { ok: true, message: 'Told the user (no reply needed): ' + text.slice(0, 120) };
+        break;
+      }
+      case ACTION_TYPE.RELOAD:
+        execResult = await this.browser.reloadTab?.(tabId) || { ok: false, error: 'Reload unavailable.' };
+        break;
       case ACTION_TYPE.WAIT:
         await sleep(Math.min(action.waitMs || 1200, 5000));
         execResult = { ok: true, message: `Waited ${Math.min(action.waitMs || 1200, 5000)}ms` };

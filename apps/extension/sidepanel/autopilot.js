@@ -4,7 +4,8 @@ import { defaultStore } from '../shared/storage.js';
 
 const $ = (id) => document.getElementById(id);
 const api = (req) => window.operatorAutopilot(req);
-let running = false, started = 0, actions = 0, cost = 0, timer = null, askId = null;
+let running = false, started = 0, actions = 0, cost = 0, timer = null, askId = null, fresh = false;
+const START_LABEL = '<span class="lux-glyph" aria-hidden="true">◆</span> Engage Autopilot';
 
 const setStatus = (text, tone = '') => { const el = $('ap-status'); el.textContent = text; el.dataset.tone = tone; };
 const fmt = (s) => s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
@@ -27,11 +28,14 @@ function log(kind, text, extra) {
 
 function setRunning(on) {
   running = on;
-  $('ap-start').classList.toggle('hidden', on);
+  // While running, the same box sends messages into the live run (redirect it, add details).
+  $('ap-start').innerHTML = on ? '➤ Send to Autopilot' : START_LABEL;
+  $('ap-goal').placeholder = on ? 'Tell Autopilot something while it works — it reads it on its next step.' : 'e.g. Open my Canvas course, download every lecture PDF into a folder called Week 5, then summarise what\'s due this week.';
   $('ap-stop').classList.toggle('hidden', !on);
+  $('ap-new').classList.toggle('hidden', on);
   $('ap-live').classList.toggle('hidden', !on && !$('ap-frame').src);
   $('ap-pulse').classList.toggle('on', on);
-  for (const id of ['ap-goal', 'ap-autonomy', 'ap-model', 'ap-effort', 'ap-minutes', 'ap-cost', 'ap-hide', 'ap-fast']) $(id).disabled = on;
+  for (const id of ['ap-autonomy', 'ap-model', 'ap-effort', 'ap-minutes', 'ap-cost', 'ap-hide', 'ap-fast']) $(id).disabled = on;
   clearInterval(timer);
   if (on) { started = Date.now(); actions = 0; cost = 0; timer = setInterval(stats, 1000); stats(); }
 }
@@ -50,31 +54,49 @@ async function init() {
   } catch (e) { setStatus(e.message, 'warn'); }
 }
 
-$('ap-start').addEventListener('click', async (event) => {
-  if (!event.isTrusted || running) return;
+$('ap-start').addEventListener('click', (event) => { if (event.isTrusted) engage(); });
+async function engage() {
+  if (running) {
+    const text = $('ap-goal').value.trim();
+    if (!text) return;
+    try { await api({ kind: 'message', text }); log('you', 'You: ' + text); $('ap-goal').value = ''; }
+    catch (e) { setStatus(e.message, 'warn'); }
+    return;
+  }
   const goal = $('ap-goal').value.trim();
   if (!goal) { setStatus('Describe the task first.', 'warn'); $('ap-goal').focus(); return; }
   const settings = await defaultStore.getSettings();
   if (settings.emergencyStop) { setStatus('Operator is paused. Unlock it (Pause all) first.', 'warn'); return; }
   const autonomy = $('ap-autonomy').value;
-  if (autonomy === 'full' && !confirm('Full autonomy: Operator will click, type, send and submit on its own without asking (purchases and logins still ask). Screen contents go to Claude. Hold Esc or press Stop to halt. Continue?')) return;
   try {
     setRunning(true);
     $('ap-live').classList.remove('hidden');
     log('start', 'Engaged: ' + goal, `${autonomy} · ${$('ap-model').selectedOptions[0].textContent}`);
     await api({
-      kind: 'start', goal, autonomy,
+      kind: 'start', goal, autonomy, fresh,
       model: $('ap-model').value, effort: $('ap-effort').value,
       maxMinutes: Number($('ap-minutes').value), maxCostUsd: Number($('ap-cost').value),
       hide: $('ap-hide').checked, fast: $('ap-fast').checked,
       apiKey: settings.provider === 'anthropic' ? settings.apiKey : '',
     });
-    setStatus('Working… hold Esc to stop instantly.', 'ok');
+    fresh = false;
+    $('ap-goal').value = '';
+    setStatus('Working… type in the box to talk to it, hold Esc to stop instantly.', 'ok');
   } catch (e) { setRunning(false); setStatus(e.message, 'warn'); log('error', e.message); }
-});
+}
 
 $('ap-stop').addEventListener('click', () => api({ kind: 'stop' }).catch(() => {}));
 $('ap-clear').addEventListener('click', () => { $('ap-log').replaceChildren(); });
+$('ap-new').addEventListener('click', async () => {
+  fresh = true;
+  await api({ kind: 'reset' }).catch(() => {});
+  $('ap-log').replaceChildren();
+  setStatus('New conversation. Your next goal starts fresh.', 'ok');
+  $('ap-goal').focus();
+});
+$('ap-goal').addEventListener('keydown', (e) => {
+  if (e.isTrusted && e.key === 'Enter' && !e.shiftKey && (e.metaKey || e.ctrlKey || running)) { e.preventDefault(); engage(); }
+});
 document.querySelectorAll('[data-ap]').forEach((chip) => chip.addEventListener('click', () => { if (!running) { $('ap-goal').value = chip.dataset.ap; $('ap-goal').focus(); } }));
 window.addEventListener('keydown', (e) => { if (running && e.key === 'Escape') api({ kind: 'stop' }).catch(() => {}); });
 

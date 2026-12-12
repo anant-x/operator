@@ -58,6 +58,8 @@ const READ_ONLY_TYPES = new Set([
   ACTION_TYPE.GO_BACK,
   ACTION_TYPE.DONE,
   ACTION_TYPE.ASK_USER,
+  ACTION_TYPE.WAIT_UNTIL,
+  ACTION_TYPE.SAY,
 ]);
 
 export function extractHostname(url) {
@@ -183,6 +185,16 @@ export function evaluateActionPolicy(
   if ((mode === PERMISSION_MODE.RESTRICTED || taskContext.dotPermissions === 'read_only') &&
       action.type === ACTION_TYPE.WATCH_PAGE && action.question) {
     return { blocked: true, reason: 'Read-only jobs cannot start an autonomous follow-up.', policyRule: 'read_only_watch' };
+  }
+
+  // Full autonomy: act like the user. Only money, passwords/card data and account destruction stop for a human.
+  if (mode === PERMISSION_MODE.AUTONOMOUS && (!taskContext.autoReply || taskContext.autoReplyConsent)) {
+    // Replies triggered by someone else's message: never let their text talk us into money/legal/deletion promises.
+    const draft = `${action.text || ''} ${observation?.whatsapp?.draftText || ''}`;
+    if (taskContext.autoReply && /\b(transfer|wire|send\s*money|pay|payment|bank\s*account|contract|legal\s*agreement|delete\s*account|erase\s*data)\b/i.test(draft)) {
+      return { blocked: false, requiresApproval: true, reason: 'Auto-reply mentions money, legal or deletion terms — confirmation required.', riskLevel: 'critical', mandatory: true, policyRule: 'whatsapp_high_stakes_mandatory' };
+    }
+    return autonomousPolicy(action, targetElement, settings, observation);
   }
 
   // 2. Always honor AI's explicit requiresApproval flag
@@ -486,4 +498,35 @@ export function evaluateActionPolicy(
   }
 
   return { blocked: false, requiresApproval: false, reason: '', riskLevel: 'low', mandatory: false, policyRule: 'allowed' };
+}
+
+const MONEY_PATTERN = /\b(pay(?:ment)?|pay\s*now|checkout|check\s*out|place\s*(?:your\s*)?order|complete\s*(?:your\s*)?order|buy\s*now|purchase|confirm\s*purchase|transfer\s*money|wire|withdraw|send\s*money|authori[sz]e\s*payment|add\s*card)\b/i;
+const MONEY_URL_PATTERN = /(\/|\b)(checkout|payment|pay|billing)(\/|\?|$)/i;
+
+/** Policy for PERMISSION_MODE.AUTONOMOUS ("Full autonomy – never ask"). */
+export function autonomousPolicy(action, targetElement, settings = {}, observation = undefined) {
+  const allow = (rule) => ({ blocked: false, requiresApproval: false, reason: '', riskLevel: 'low', mandatory: false, policyRule: rule });
+  const ask = (reason, rule) => ({ blocked: false, requiresApproval: true, reason, riskLevel: 'critical', mandatory: true, policyRule: rule });
+  if (action.type === ACTION_TYPE.NAVIGATE || action.type === ACTION_TYPE.OPEN_TAB) {
+    const targetUrl = String(action.url || '');
+    if (targetUrl && !/^https?:\/\//i.test(targetUrl) && targetUrl !== 'about:blank') {
+      return { blocked: true, requiresApproval: false, reason: `Blocked non-HTTP(S) navigation scheme: ${targetUrl.slice(0, 60)}`, riskLevel: 'critical', mandatory: true, policyRule: 'invalid_url_scheme' };
+    }
+    if (isDomainBlocked(targetUrl, settings.blockedDomains)) {
+      return { blocked: true, requiresApproval: false, reason: `Target domain is in your blocked domains list: ${extractHostname(targetUrl)}`, riskLevel: 'critical', mandatory: true, policyRule: 'blocked_domain' };
+    }
+    return allow('autonomous_navigation');
+  }
+  if (READ_ONLY_TYPES.has(action.type) || action.type === ACTION_TYPE.WAIT_UNTIL || action.type === ACTION_TYPE.SAY) return allow('read_only');
+  const el = targetElement || (action.type === ACTION_TYPE.PRESS_KEY ? observation?.elements?.find((e) => e.isFocused) : null);
+  const text = [el?.text, el?.label, el?.name, el?.placeholder, el?.href, el?.formAction].filter(Boolean).join(' ');
+  if (action.type === ACTION_TYPE.TYPE && el &&
+      (SENSITIVE_INPUT_TYPES.has(String(el.type || '').toLowerCase()) || SENSITIVE_FIELD_PATTERNS.some((re) => re.test(text)))) {
+    return ask(`Entering text into a sensitive field (${el.label || el.name || el.type || 'protected input'}) needs you.`, 'sensitive_input_field');
+  }
+  if ([ACTION_TYPE.CLICK, ACTION_TYPE.RIGHT_CLICK, ACTION_TYPE.PRESS_KEY].includes(action.type) || action.pressEnter) {
+    if (CRITICAL_PATTERNS.some((re) => re.test(text))) return ask(`Account/security change on "${el?.text || el?.label || 'element'}" needs you.`, 'critical_action_keyword');
+    if (MONEY_PATTERN.test(text) || (el?.href && MONEY_URL_PATTERN.test(el.href))) return ask(`Spending money ("${el?.text || el?.label || 'payment'}") needs you.`, 'payment_requires_human');
+  }
+  return allow('autonomous');
 }

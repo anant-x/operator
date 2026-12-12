@@ -31,7 +31,7 @@ let pool; // created below (needs the browser adapter + watcher)
 /** Full state for the UI: shared data + the focused agent as `currentTask` + the live agent board. */
 async function buildState() {
   const state = await defaultStore.getFullState();
-  state.currentTask = pool?.focusedTask() || state.currentTask;
+  state.currentTask = pool?.blank ? null : pool?.focusedTask() || state.currentTask;
   try {
     state.projects = projects.list();
   } catch {
@@ -204,6 +204,21 @@ const chromeBrowserAdapter = {
     } catch {
       /* grouping is cosmetic */
     }
+  },
+
+  /** Bring a tab to the front (used when the human must look at it, e.g. a login QR code). */
+  async focusTab(tabId) {
+    const tab = await chrome.tabs.update(tabId, { active: true }).catch(() => null);
+    if (tab?.windowId) await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+    return Boolean(tab);
+  },
+
+  notify(title, message) { pushNotification(title, message); },
+
+  async reloadTab(tabId) {
+    await chrome.tabs.reload(tabId).catch(() => {});
+    await waitForTabComplete(tabId);
+    return { ok: true, message: 'Reloaded the page.' };
   },
 
   async closeTabById(tabId) {
@@ -542,7 +557,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       await setHold(message.on!==false);
       sendResponse({ok:true});return;
     }
-    if([MSG_TYPE.RESUME_PARALLEL_TASK,'OPERATOR_CREATE_PROJECT',MSG_TYPE.START_TASK,MSG_TYPE.QUEUE_TASK,MSG_TYPE.APPROVE_ACTION,MSG_TYPE.RESUME_TASK,MSG_TYPE.RUN_PARALLEL,MSG_TYPE.WATCH_TRIGGERED,MSG_TYPE.CONTINUE_CHAT,MSG_TYPE.RETRY_TASK,MSG_TYPE.USER_REPLY].includes(message.type) && await held()){
+    if([MSG_TYPE.RESUME_PARALLEL_TASK,'OPERATOR_CREATE_PROJECT',MSG_TYPE.START_TASK,MSG_TYPE.QUEUE_TASK,MSG_TYPE.APPROVE_ACTION,MSG_TYPE.RESUME_TASK,MSG_TYPE.RUN_PARALLEL,MSG_TYPE.WATCH_TRIGGERED,MSG_TYPE.CONTINUE_CHAT,MSG_TYPE.RETRY_TASK,MSG_TYPE.USER_REPLY,'OPERATOR_CHAT'].includes(message.type) && await held()){
       sendResponse({ok:false,error:'Operator is paused. Unlock it first.'});return;
     }
     switch (message.type) {
@@ -647,6 +662,33 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse({ ok: true, ...r, state: await emitFull() });
         break;
       }
+      case 'OPERATOR_CHAT': {
+        const opts = { useActiveTab: true, ...(message.options || {}) };
+        const current = !message.fresh && !pool.blank ? pool.get(pool.focusId)?.store.task : null;
+        const followUp = current && !current.autoReply;
+        const parts = !followUp && !opts.noSplit ? splitIndependent(message.text) : [message.text];
+        if (parts.length > 1) {
+          pool.blank = false;
+          const results = [];
+          for (const goal of parts) results.push(await pool.start(goal, { ...opts, useActiveTab: opts.useActiveTab && results.length === 0 }));
+          sendResponse({ ok: true, ...results[0], split: results.length, state: await emitFull() });
+          break;
+        }
+        if (!followUp) {
+          const routed = opts.noRoute || opts.media ? null : await routeGoal(message.text, opts);
+          if (routed) {
+            sendResponse({ ok: true, routed: routed.routed, ...(await pool.recordRouted(message.text, routed.answer, routed.extra)), state: await emitFull() });
+            break;
+          }
+        }
+        const r = await pool.chat(message.text, { ...opts, fresh: Boolean(message.fresh) });
+        sendResponse({ ok: true, ...r, state: await emitFull() });
+        break;
+      }
+      case 'OPERATOR_NEW_CHAT':
+        pool.newChat();
+        sendResponse({ ok: true, state: await emitFull() });
+        break;
       case MSG_TYPE.QUEUE_TASK: {
         await defaultStore.enqueue(message.goal, message.options || {});
         pool.pump().catch(() => {});

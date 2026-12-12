@@ -180,7 +180,7 @@ function renderTask(task) {
   const showCard = Boolean(task.goal);
   $('task-card').classList.toggle('hidden', !showCard);
   if (showCard) {
-    $('task-goal-text').textContent = task.goal;
+    $('task-goal-text').textContent = task.title || task.goal;
     const pill = $('task-status-pill');
     pill.textContent = status.replace(/_/g, ' ');
     pill.className = `status-pill status-${status}`;
@@ -527,7 +527,8 @@ $('composer-form').addEventListener('submit', async (e) => {
     $('continue-banner').classList.add('hidden');
     await send(MSG_TYPE.CONTINUE_CHAT, { chatId: cid, goal: text, options });
   } else {
-    const result = await send(MSG_TYPE.START_TASK, { goal: text, options });
+    // One conversation: follow-ups go to the chat on screen (same task, same tab, full history).
+    const result = await send('OPERATOR_CHAT', { text, options });
     if (!result?.ok) {
       $('media-state').textContent = result?.error || 'Task could not start.';
       $('prompt-input').value = text;
@@ -544,7 +545,7 @@ $('prompt-input').addEventListener('keydown', (e) => {
     e.preventDefault();
     $('composer-form').dispatchEvent(new Event('submit'));
   } else if (e.key === 'Escape' && appState?.currentTask?.status === TASK_STATUS.RUNNING) {
-    send(MSG_TYPE.STOP_TASK);
+    send(MSG_TYPE.STOP_TASK, { agentId: focusedAgentId() });
   }
 });
 
@@ -568,10 +569,17 @@ $('btn-continue-cancel').addEventListener('click', () => {
   $('continue-banner').classList.add('hidden');
 });
 
-$('btn-pause').addEventListener('click', () => send(MSG_TYPE.PAUSE_TASK));
-$('btn-resume').addEventListener('click', () => send(MSG_TYPE.RESUME_TASK));
-$('btn-stop').addEventListener('click', () => send(MSG_TYPE.STOP_TASK));
-$('btn-retry').addEventListener('click', () => send(MSG_TYPE.RETRY_TASK));
+const focusedAgentId = () => appState?.parallelState?.focusId || undefined;
+$('btn-pause').addEventListener('click', () => send(MSG_TYPE.PAUSE_TASK, { agentId: focusedAgentId() }));
+$('btn-resume').addEventListener('click', () => send(MSG_TYPE.RESUME_TASK, { agentId: focusedAgentId() }));
+$('btn-stop').addEventListener('click', () => send(MSG_TYPE.STOP_TASK, { agentId: focusedAgentId() }));
+$('btn-retry').addEventListener('click', () => send(MSG_TYPE.RETRY_TASK, { agentId: focusedAgentId() }));
+$('btn-new-chat').addEventListener('click', async () => {
+  continueChatId = null;
+  $('continue-banner').classList.add('hidden');
+  await send('OPERATOR_NEW_CHAT');
+  $('prompt-input').focus();
+});
 function reviewCurrent(type) {
   const taskId = appState?.currentTask?.id;
   const agent = appState?.parallelState?.agents?.find(a => a.taskId === taskId);

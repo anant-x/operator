@@ -67,6 +67,7 @@ test('a planner cannot finish at zero steps or after repeated negative verdicts'
   const store = localStore();
   const browser = { getActiveTab: async () => ({ id: 1 }), listTabs: async () => [{ id: 1, url: 'https://example.test/' }],
     observeTab: async () => ({ url: 'https://example.test/', visibleText: 'Draft ready', elements: [] }) };
+  await store.saveSettings({ ...(await store.getSettings()), permissionMode: 'ask' });
   let checks = 0;
   const runner = new AgentRunner({ store, browser, planner: {
     planNextStep: async () => ({ action: { type: 'done' }, finalAnswer: 'Published' }),
@@ -206,6 +207,7 @@ test('recovery of an interrupted external submit keeps delivery uncertain', asyn
   const store=localStore();
   await store.saveCurrentTask({ id:'recover',goal:'submit survey',status:'running',logs:[],messages:[],
     inFlightStep:{action:{type:'click'},stepNumber:4,externalEffect:true} });
+  await store.saveSettings({ ...(await store.getSettings()), permissionMode: 'ask' });
   const runner=new AgentRunner({store,browser:{},planner:{}});
   const task=await runner.resumeTask();
   assert.equal(task.status,'waiting_user_input');

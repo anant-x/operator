@@ -27,7 +27,7 @@ const ALLOWED_ACTION_KEYS = new Set([
   'from',
   'to',
   'promotion',
-  'gamePrompt', 'start', 'end',
+  'gamePrompt', 'start', 'end', 'until', 'focusTab',
 ]);
 const ALLOWED_SCROLL_DIRS = new Set(['down', 'up', 'top', 'bottom']);
 
@@ -66,10 +66,9 @@ export function validateDecision(rawDecision, observation = null) {
   }
 
   // Reject unexpected properties on action
+  // Models often echo extra or null fields; drop them instead of rejecting a good decision.
   for (const key of Object.keys(action)) {
-    if (!ALLOWED_ACTION_KEYS.has(key)) {
-      errors.push(`Unexpected action property "${key}".`);
-    }
+    if (!ALLOWED_ACTION_KEYS.has(key) || action[key] === null) delete action[key];
   }
 
   if (actionType === ACTION_TYPE.NAVIGATE || actionType === ACTION_TYPE.OPEN_TAB) {
