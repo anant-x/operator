@@ -761,7 +761,9 @@ fn period(c: &Connection, from: i64, to: i64) -> R<Value> {
 /// Measures what changed in the owner's life, not how much machinery ran.
 pub fn outcomes_summary(c: &Connection, p: P) -> R<Value> {
     let now = crate::util::now_ms();
-    let to = p.i64_or("until", now);
+    // Periods are [since, until); by default until is just after now, so what happened in this
+    // very millisecond counts.
+    let to = p.i64_or("until", now + 1);
     let from = p.i64_or("since", to - 7 * 86_400_000);
     let span = (to - from).max(3_600_000);
     let mut open: BTreeMap<String, i64> = BTreeMap::new();
