@@ -1,0 +1,662 @@
+//! Local IPC: newline-delimited JSON over a Unix socket in a 0700 directory. A connection must
+//! come from the same OS user (peer credentials) and present the token from the 0600 token file
+//! in its first message. Requests run concurrently per connection; long-polling methods
+//! (`task.lease`, `task.wait`, `lock.acquire`, `approval.wait`) wait on change notifications.
+
+use crate::db::{Db, Event, Tx};
+use crate::error::{RpcError, R};
+use crate::params::P;
+use crate::store::{authz, automation, events, items, journal, locks, memory, misc, tasks, workers};
+use crate::util::{ct_eq, now_ms, PROTOCOL, VERSION};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::{broadcast, mpsc, Notify};
+use tokio::time::{timeout, Duration, Instant};
+
+const MAX_LINE: usize = 8 * 1024 * 1024;
+
+pub struct State {
+    pub db: Db,
+    pub bus: broadcast::Sender<Event>,
+    pub tasks_changed: Notify,
+    pub locks_changed: Notify,
+    pub approvals_changed: Notify,
+    /// Agent processes authenticate with `token`; the owner's UI and CLI with `owner_token`.
+    pub token: String,
+    pub owner_token: String,
+    pub started: Instant,
+    pub started_at_ms: i64,
+    pub data_dir: PathBuf,
+    waiters: Mutex<HashMap<String, Vec<(u64, i64)>>>,
+    waiter_seq: AtomicU64,
+    sub_seq: AtomicU64,
+    pub connections: AtomicU64,
+    pub requests: AtomicU64,
+    /// Supervised worker processes by name (status, pid, restarts), maintained by the supervisor.
+    pub processes: Mutex<HashMap<String, Value>>,
+    pub shutdown: Notify,
+}
+
+impl State {
+    pub fn new(db: Db, token: String, owner_token: String, data_dir: PathBuf) -> Arc<State> {
+        let (bus, _) = broadcast::channel(4096);
+        Arc::new(State {
+            db,
+            bus,
+            tasks_changed: Notify::new(),
+            locks_changed: Notify::new(),
+            approvals_changed: Notify::new(),
+            token,
+            owner_token,
+            started: Instant::now(),
+            started_at_ms: now_ms(),
+            data_dir,
+            waiters: Mutex::new(HashMap::new()),
+            waiter_seq: AtomicU64::new(1),
+            sub_seq: AtomicU64::new(1),
+            connections: AtomicU64::new(0),
+            requests: AtomicU64::new(0),
+            processes: Mutex::new(HashMap::new()),
+            shutdown: Notify::new(),
+        })
+    }
+
+    pub fn publish(&self, events: Vec<Event>) {
+        let (mut t, mut l, mut a) = (false, false, false);
+        for e in events {
+            t |= e.kind.starts_with("task.");
+            l |= e.kind.starts_with("lock.");
+            a |= e.kind.starts_with("approval.");
+            let _ = self.bus.send(e);
+        }
+        if t {
+            self.tasks_changed.notify_waiters();
+        }
+        if l {
+            self.locks_changed.notify_waiters();
+        }
+        if a {
+            self.approvals_changed.notify_waiters();
+        }
+    }
+
+    pub async fn write<T: Send + 'static>(&self, source: &str, f: impl FnOnce(&mut Tx) -> R<T> + Send + 'static) -> R<T> {
+        let (out, events) = self.db.write(source.to_string(), f).await?;
+        self.publish(events);
+        Ok(out)
+    }
+
+    pub async fn read<T: Send + 'static>(&self, f: impl FnOnce(&rusqlite::Connection) -> R<T> + Send + 'static) -> R<T> {
+        self.db.run(move |c| f(c)).await
+    }
+}
+
+/// Removes a lock waiter even if the request future is dropped (client went away).
+struct WaiterGuard {
+    state: Arc<State>,
+    id: u64,
+    resources: Vec<String>,
+}
+
+impl Drop for WaiterGuard {
+    fn drop(&mut self) {
+        let mut w = self.state.waiters.lock().unwrap();
+        for r in &self.resources {
+            if let Some(q) = w.get_mut(r) {
+                q.retain(|(id, _)| *id != self.id);
+                if q.is_empty() {
+                    w.remove(r);
+                }
+            }
+        }
+        drop(w);
+        self.state.locks_changed.notify_waiters();
+    }
+}
+
+pub async fn serve(listener: UnixListener, state: Arc<State>) {
+    loop {
+        match listener.accept().await {
+            Ok((stream, _)) => {
+                let state = state.clone();
+                tokio::spawn(async move {
+                    state.connections.fetch_add(1, Ordering::Relaxed);
+                    let _ = handle(stream, state.clone()).await;
+                    state.connections.fetch_sub(1, Ordering::Relaxed);
+                });
+            }
+            Err(e) => {
+                eprintln!("operatord: accept failed: {e}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    }
+}
+
+fn reply(id: &Value, result: R<Value>) -> String {
+    match result {
+        Ok(v) => json!({ "id": id, "result": v }).to_string(),
+        Err(e) => json!({ "id": id, "error": e.to_json() }).to_string(),
+    }
+}
+
+async fn handle(stream: UnixStream, state: Arc<State>) -> std::io::Result<()> {
+    let same_user = stream.peer_cred().map(|c| c.uid() == unsafe { libc::getuid() }).unwrap_or(false);
+    let (read, mut write) = stream.into_split();
+    let (out, mut out_rx) = mpsc::channel::<String>(4096);
+    let writer = tokio::spawn(async move {
+        while let Some(mut line) = out_rx.recv().await {
+            line.push('\n');
+            if write.write_all(line.as_bytes()).await.is_err() {
+                break;
+            }
+        }
+    });
+    let mut lines = BufReader::with_capacity(64 * 1024, read).lines();
+    let mut subs: HashMap<String, tokio::task::JoinHandle<()>> = HashMap::new();
+    let deny = |msg: &str| json!({ "id": null, "error": { "code": "unauthorized", "message": msg } }).to_string();
+
+    if !same_user {
+        let _ = out.send(deny("connections are accepted only from the same user")).await;
+        drop(out);
+        let _ = writer.await;
+        return Ok(());
+    }
+    // The first message must be a valid hello within five seconds.
+    let first = match timeout(Duration::from_secs(5), lines.next_line()).await {
+        Ok(Ok(Some(l))) => l,
+        _ => {
+            let _ = out.send(deny("expected hello")).await;
+            drop(out);
+            let _ = writer.await;
+            return Ok(());
+        }
+    };
+    let hello: Value = serde_json::from_str(&first).unwrap_or(Value::Null);
+    let hp = P(hello.get("params").unwrap_or(&Value::Null));
+    let is_hello = hello.get("method").and_then(Value::as_str) == Some("hello");
+    let presented = hp.opt_str("token").unwrap_or("");
+    // Compare against both tokens every time so timing does not reveal which one matched.
+    let as_owner = ct_eq(presented.as_bytes(), state.owner_token.as_bytes());
+    let as_agent = ct_eq(presented.as_bytes(), state.token.as_bytes());
+    let role = match (is_hello, as_owner, as_agent) {
+        (true, true, _) => Role::Owner,
+        (true, false, true) => Role::Agent,
+        _ => Role::None,
+    };
+    if role == Role::None {
+        let _ = out.send(deny("invalid token")).await;
+        drop(out);
+        let _ = writer.await;
+        return Ok(());
+    }
+    let client_protocol = hp.i64_or("protocol", PROTOCOL);
+    if client_protocol > PROTOCOL {
+        let _ = out.send(json!({ "id": hello.get("id"), "error": { "code": "protocol", "message": format!("daemon speaks protocol {PROTOCOL}; upgrade operatord") } }).to_string()).await;
+        drop(out);
+        let _ = writer.await;
+        return Ok(());
+    }
+    let client = hp.get("client").cloned().unwrap_or(json!({}));
+    let source = crate::util::truncate(P(&client).opt_str("name").unwrap_or("client"), 64);
+    let _ = out
+        .send(json!({ "id": hello.get("id"), "result": { "daemon": "operatord", "version": VERSION, "protocol": PROTOCOL, "pid": std::process::id(), "now": now_ms(), "role": role.name() } }).to_string())
+        .await;
+
+    while let Ok(Some(line)) = lines.next_line().await {
+        if line.len() > MAX_LINE {
+            let _ = out.send(reply(&Value::Null, Err(RpcError::bad("request is larger than 8 MB")))).await;
+            continue;
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        let req: Value = match serde_json::from_str(&line) {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = out.send(reply(&Value::Null, Err(RpcError::bad(format!("invalid json: {e}"))))).await;
+                continue;
+            }
+        };
+        let id = req.get("id").cloned().unwrap_or(Value::Null);
+        let method = req.get("method").and_then(Value::as_str).unwrap_or("").to_string();
+        let params = req.get("params").cloned().unwrap_or(json!({}));
+        state.requests.fetch_add(1, Ordering::Relaxed);
+        match method.as_str() {
+            "event.subscribe" => {
+                let sub_id = format!("sub_{}", state.sub_seq.fetch_add(1, Ordering::Relaxed));
+                let p = P(&params);
+                let types = p.strs("types");
+                let task = p.opt_str("task_id").map(str::to_string);
+                let rx = state.bus.subscribe(); // before reading the backlog, so nothing falls in between
+                let since = match p.opt_i64("since") {
+                    Some(s) if s >= 0 => s,
+                    _ => match state.read(|c| events::latest_seq(c)).await {
+                        Ok(s) => s,
+                        Err(e) => {
+                            let _ = out.send(reply(&id, Err(e))).await;
+                            continue;
+                        }
+                    },
+                };
+                let _ = out.send(reply(&id, Ok(json!({ "subscription_id": sub_id, "since": since })))).await;
+                let handle = tokio::spawn(stream_events(state.clone(), out.clone(), sub_id.clone(), rx, since, types, task));
+                subs.insert(sub_id, handle);
+            }
+            "event.unsubscribe" => {
+                let sid = P(&params).opt_str("subscription_id").unwrap_or("").to_string();
+                let found = subs.remove(&sid).map(|h| h.abort()).is_some();
+                let _ = out.send(reply(&id, Ok(json!({ "ok": found })))).await;
+            }
+            _ => {
+                let state = state.clone();
+                let out = out.clone();
+                let source = source.clone();
+                tokio::spawn(async move {
+                    let result = dispatch_as(&state, role, &source, &method, params).await;
+                    let _ = out.send(reply(&id, result)).await;
+                });
+            }
+        }
+    }
+    for (_, h) in subs {
+        h.abort();
+    }
+    drop(out);
+    let _ = writer.await;
+    Ok(())
+}
+
+async fn stream_events(
+    state: Arc<State>,
+    out: mpsc::Sender<String>,
+    sub_id: String,
+    mut rx: broadcast::Receiver<Event>,
+    since: i64,
+    types: Vec<String>,
+    task: Option<String>,
+) {
+    let mut last = since;
+    let send = |e: &Event| json!({ "subscription": sub_id, "event": e }).to_string();
+    loop {
+        // Backlog (initial replay, or after the live channel lagged).
+        let (t, k) = (types.clone(), task.clone());
+        let backlog = state.read(move |c| events::list(c, last, &t, k.as_deref(), 20_000)).await.unwrap_or_default();
+        for e in &backlog {
+            if out.send(send(e)).await.is_err() {
+                return;
+            }
+            last = e.seq;
+        }
+        if backlog.len() >= 20_000 {
+            continue;
+        }
+        loop {
+            match rx.recv().await {
+                Ok(e) => {
+                    if e.seq <= last {
+                        continue;
+                    }
+                    last = e.seq;
+                    if events::matches(&e, &types, task.as_deref()) && out.send(send(&e)).await.is_err() {
+                        return;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => break,
+                Err(broadcast::error::RecvError::Closed) => return,
+            }
+        }
+    }
+}
+
+macro_rules! write {
+    ($state:expr, $source:expr, $params:expr, $f:path) => {{
+        let p = $params;
+        $state.write($source, move |tx| $f(tx, P(&p))).await
+    }};
+}
+
+macro_rules! read {
+    ($state:expr, $params:expr, $f:path) => {{
+        let p = $params;
+        $state.read(move |c| $f(c, P(&p))).await
+    }};
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Role {
+    None,
+    Agent,
+    Owner,
+}
+
+impl Role {
+    pub fn name(self) -> &'static str {
+        match self {
+            Role::Owner => "owner",
+            Role::Agent => "agent",
+            Role::None => "none",
+        }
+    }
+}
+
+/// Methods that change who may do what, or that speak for the owner. Agents (and so the models
+/// driving them) cannot approve their own requests, widen policy or install automations.
+pub const OWNER_ONLY: [&str; 9] = [
+    "approval.decide",
+    "authz.rules.add",
+    "authz.rules.remove",
+    "automation.add",
+    "automation.remove",
+    "automation.set_enabled",
+    "memory.correct",
+    "item.accept",
+    "daemon.shutdown",
+];
+
+pub async fn dispatch_as(state: &Arc<State>, role: Role, source: &str, method: &str, mut params: Value) -> R<Value> {
+    if role != Role::Owner && OWNER_ONLY.contains(&method) {
+        return Err(RpcError::forbidden(format!("{method} needs the owner's credentials")));
+    }
+    if role != Role::Owner && method == "memory.put" {
+        // Only the owner's word outranks other evidence in contradiction resolution.
+        if let Some(src) = params.get("source").and_then(Value::as_str) {
+            if src.starts_with("owner") {
+                params["source"] = json!(format!("agent:{source}"));
+            }
+        }
+    }
+    if role != Role::Owner && method == "memory.merge" {
+        return Err(RpcError::forbidden("memory.merge needs the owner's credentials"));
+    }
+    dispatch(state, source, method, params).await
+}
+
+pub async fn dispatch(state: &Arc<State>, source: &str, method: &str, params: Value) -> R<Value> {
+    if !params.is_object() {
+        return Err(RpcError::bad("params must be an object"));
+    }
+    match method {
+        "ping" => Ok(json!({ "pong": now_ms() })),
+        "health" => health(state).await,
+        "process.list" => Ok(json!(state.processes.lock().unwrap().values().cloned().collect::<Vec<_>>())),
+        "daemon.shutdown" => {
+            state.shutdown.notify_one();
+            Ok(json!({ "ok": true }))
+        }
+        // tasks
+        "task.create" => write!(state, source, params, tasks::create),
+        "task.create_graph" => write!(state, source, params, tasks::create_graph),
+        "task.get" => {
+            let id = P(&params).str("id")?.to_string();
+            state.read(move |c| tasks::must_get(c, &id)).await
+        }
+        "task.list" => read!(state, params, tasks::list),
+        "task.lease" => lease(state, source, params).await,
+        "task.heartbeat" | "task.checkpoint" => write!(state, source, params, tasks::heartbeat),
+        "task.complete" => write!(state, source, params, tasks::complete),
+        "task.fail" => write!(state, source, params, tasks::fail),
+        "task.cancel" => write!(state, source, params, tasks::cancel),
+        "task.cancelled" => write!(state, source, params, tasks::cancelled),
+        "task.block" => write!(state, source, params, tasks::block),
+        "task.unblock" => write!(state, source, params, tasks::unblock),
+        "task.wait" => wait_tasks(state, params).await,
+        "task.message" => {
+            let p = P(&params);
+            let to = p.str("to_task_id")?.to_string();
+            let from = p.opt_str("from_task_id").map(str::to_string);
+            let data = p.val("data");
+            state
+                .write(source, move |tx| {
+                    tasks::must_get(tx.c, &to)?;
+                    tx.emit("task.message", Some(&to), json!({ "from_task_id": from, "data": data }))?;
+                    Ok(json!({ "seq": tx.events.last().map(|e| e.seq) }))
+                })
+                .await
+        }
+        // workers
+        "worker.register" => write!(state, source, params, workers::register),
+        "worker.heartbeat" => write!(state, source, params, workers::heartbeat),
+        "worker.goodbye" => write!(state, source, params, workers::goodbye),
+        "worker.list" => state.read(|c| workers::list(c)).await,
+        // locks
+        "lock.acquire" => acquire(state, source, params).await,
+        "lock.renew" => {
+            let p = P(&params);
+            let (r, h, t, ttl) = (p.str("resource")?.to_string(), p.str("holder")?.to_string(), p.i64_or("token", -1), p.i64_or("ttl_ms", 30_000).clamp(1_000, 600_000));
+            state.write(source, move |tx| locks::renew(tx, &r, &h, t, ttl)).await
+        }
+        "lock.release" => {
+            let p = P(&params);
+            let (r, h, t) = (p.str("resource")?.to_string(), p.str("holder")?.to_string(), p.opt_i64("token"));
+            state.write(source, move |tx| Ok(json!({ "released": locks::release(tx, &r, &h, t)? }))).await
+        }
+        "lock.list" => state.read(|c| locks::list(c)).await,
+        // events
+        "event.publish" => write!(state, source, params, events::publish),
+        "event.list" => {
+            let p = P(&params);
+            let (since, types, task, limit) = (p.i64_or("since", 0), p.strs("types"), p.opt_str("task_id").map(str::to_string), p.i64_or("limit", 500).clamp(1, 5000));
+            let list = state.read(move |c| events::list(c, since, &types, task.as_deref(), limit)).await?;
+            Ok(json!(list))
+        }
+        // journal
+        "journal.begin" => write!(state, source, params, journal::begin),
+        "journal.update" => write!(state, source, params, journal::update),
+        "journal.verify" => write!(state, source, params, journal::verify),
+        "journal.reconcile" => write!(state, source, params, journal::reconcile),
+        "journal.list" => read!(state, params, journal::list),
+        "journal.get" => {
+            let id = P(&params).str("id")?.to_string();
+            state.read(move |c| journal::get(c, &id)).await
+        }
+        // authorization
+        "authz.check" => write!(state, source, params, authz::check),
+        "authz.rules.add" => write!(state, source, params, authz::add_rule),
+        "authz.rules.remove" => write!(state, source, params, authz::remove_rule),
+        "authz.rules.list" => state.read(|c| authz::list_rules(c)).await,
+        "approval.list" => read!(state, params, authz::list_approvals),
+        "approval.get" => {
+            let id = P(&params).str("id")?.to_string();
+            state.read(move |c| authz::get_approval(c, &id)).await
+        }
+        "approval.decide" => write!(state, source, params, authz::decide),
+        "approval.wait" => wait_approval(state, params).await,
+        // knowledge
+        "memory.put" => write!(state, source, params, memory::put),
+        "memory.correct" => write!(state, source, params, memory::correct),
+        "memory.forget" => write!(state, source, params, memory::forget),
+        "memory.used" => write!(state, source, params, memory::used),
+        "memory.embed" => write!(state, source, params, memory::embed),
+        "memory.merge" => write!(state, source, params, memory::merge),
+        "memory.search" => read!(state, params, memory::search),
+        "memory.changes" => read!(state, params, memory::changes),
+        "memory.get" => {
+            let id = P(&params).str("id")?.to_string();
+            state.read(move |c| memory::get(c, &id)).await
+        }
+        "memory.stats" => state.read(|c| memory::stats(c)).await,
+        // automation and inbox
+        "automation.add" => write!(state, source, params, automation::add),
+        "automation.remove" => write!(state, source, params, automation::remove),
+        "automation.set_enabled" => write!(state, source, params, automation::set_enabled),
+        "automation.list" => state.read(|c| automation::list(c)).await,
+        "item.upsert" => write!(state, source, params, items::upsert),
+        "item.update" => write!(state, source, params, items::update),
+        "item.accept" => write!(state, source, params, items::accept),
+        "item.list" => read!(state, params, items::list),
+        "briefing" => read!(state, params, items::briefing),
+        // metrics, conversations, kv
+        "metrics.record" => write!(state, source, params, misc::metric),
+        "metrics.summary" => read!(state, params, misc::summary),
+        "conversation.append" => write!(state, source, params, misc::conversation_append),
+        "conversation.get" => read!(state, params, misc::conversation_get),
+        "conversation.list" => read!(state, params, misc::conversation_list),
+        "kv.get" => read!(state, params, misc::kv_read),
+        "kv.set" => write!(state, source, params, misc::kv_write),
+        _ => Err(RpcError::new("unknown_method", format!("unknown method {method}"))),
+    }
+}
+
+async fn health(state: &Arc<State>) -> R<Value> {
+    let (counts, workers, locks, seq, approvals) = state
+        .read(|c| {
+            Ok((
+                tasks::counts(c)?,
+                workers::list(c)?,
+                locks::list(c)?,
+                events::latest_seq(c)?,
+                authz::list_approvals(c, P(&json!({ "status": "pending" })))?,
+            ))
+        })
+        .await?;
+    let online = workers.as_array().map_or(0, |w| w.iter().filter(|x| x["status"] == "online").count());
+    Ok(json!({
+        "ok": true, "version": VERSION, "protocol": PROTOCOL, "pid": std::process::id(),
+        "uptime_ms": state.started.elapsed().as_millis() as i64, "started_at": state.started_at_ms,
+        "connections": state.connections.load(Ordering::Relaxed), "requests": state.requests.load(Ordering::Relaxed),
+        "tasks": counts, "workers": { "online": online, "list": workers }, "locks": locks, "event_seq": seq,
+        "pending_approvals": approvals.as_array().map_or(0, |a| a.len()),
+        "processes": state.processes.lock().unwrap().values().cloned().collect::<Vec<_>>(),
+        "data_dir": state.data_dir.display().to_string()
+    }))
+}
+
+fn wait_ms(p: P, max: i64) -> Duration {
+    Duration::from_millis(p.i64_or("wait_ms", 0).clamp(0, max) as u64)
+}
+
+async fn lease(state: &Arc<State>, source: &str, params: Value) -> R<Value> {
+    let deadline = Instant::now() + wait_ms(P(&params), 60_000);
+    loop {
+        let notified = state.tasks_changed.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        let p = params.clone();
+        let got = state.write(source, move |tx| tasks::lease(tx, P(&p))).await?;
+        let now = Instant::now();
+        if got.as_array().map_or(false, |a| !a.is_empty()) || now >= deadline {
+            return Ok(got);
+        }
+        // Wake on any task change, and at least every second for delayed (not_before) tasks.
+        let _ = timeout((deadline - now).min(Duration::from_secs(1)), notified).await;
+    }
+}
+
+async fn wait_tasks(state: &Arc<State>, params: Value) -> R<Value> {
+    let ids = P(&params).strs("ids");
+    if ids.is_empty() || ids.len() > 500 {
+        return Err(RpcError::bad("ids must list 1 to 500 tasks"));
+    }
+    let deadline = Instant::now() + wait_ms(P(&params), 600_000);
+    loop {
+        let notified = state.tasks_changed.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        let ids2 = ids.clone();
+        let (done, list) = state.read(move |c| tasks::snapshot(c, &ids2)).await?;
+        let now = Instant::now();
+        if done || now >= deadline {
+            return Ok(json!({ "done": done, "tasks": list }));
+        }
+        let _ = timeout((deadline - now).min(Duration::from_secs(5)), notified).await;
+    }
+}
+
+async fn wait_approval(state: &Arc<State>, params: Value) -> R<Value> {
+    let id = P(&params).str("id")?.to_string();
+    let deadline = Instant::now() + wait_ms(P(&params), 600_000);
+    loop {
+        let notified = state.approvals_changed.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        let id2 = id.clone();
+        let a = state.read(move |c| authz::get_approval(c, &id2)).await?;
+        let now = Instant::now();
+        if a["status"] != "pending" || now >= deadline {
+            return Ok(a);
+        }
+        let _ = timeout((deadline - now).min(Duration::from_secs(5)), notified).await;
+    }
+}
+
+/// Acquires one of `resource`/`resources`. Waiters queue per resource by priority, then arrival;
+/// only the head of a queue may take a free lock, so a stream of newcomers cannot starve it.
+async fn acquire(state: &Arc<State>, source: &str, params: Value) -> R<Value> {
+    let p = P(&params);
+    let resources: Vec<String> = match p.opt_str("resource") {
+        Some(r) => vec![r.to_string()],
+        None => p.strs("resources"),
+    };
+    if resources.is_empty() || resources.len() > 64 {
+        return Err(RpcError::bad("give resource or 1 to 64 resources"));
+    }
+    if let Some(bad) = resources.iter().find(|r| !locks::valid_resource(r)) {
+        return Err(RpcError::bad(format!("invalid resource name {bad}")));
+    }
+    let holder = p.str("holder")?.to_string();
+    let task_id = p.opt_str("task_id").map(str::to_string);
+    let ttl = p.i64_or("ttl_ms", 30_000).clamp(1_000, 600_000);
+    let priority = p.i64_or("priority", 0);
+    let deadline = Instant::now() + wait_ms(p, 3_600_000);
+    let id = state.waiter_seq.fetch_add(1, Ordering::Relaxed);
+    {
+        let mut w = state.waiters.lock().unwrap();
+        for r in &resources {
+            w.entry(r.clone()).or_default().push((id, priority));
+        }
+    }
+    let _guard = WaiterGuard { state: state.clone(), id, resources: resources.clone() };
+    loop {
+        let notified = state.locks_changed.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        let heads: Vec<String> = {
+            let w = state.waiters.lock().unwrap();
+            resources
+                .iter()
+                .filter(|r| {
+                    w.get(*r)
+                        .and_then(|q| q.iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0))))
+                        .map_or(false, |(head, _)| *head == id)
+                })
+                .cloned()
+                .collect()
+        };
+        let (all, h, t) = (resources.clone(), holder.clone(), task_id.clone());
+        let got = state
+            .write(source, move |tx| {
+                // Re-entrant: a holder renews what it already has without queueing behind others.
+                for r in &all {
+                    let mine: Option<String> = crate::db::optional(tx.c.query_row(
+                        "SELECT holder FROM locks WHERE resource = ?1 AND expires_at >= ?2",
+                        rusqlite::params![r, tx.now],
+                        |row| row.get(0),
+                    ))?;
+                    if mine.as_deref() == Some(h.as_str()) {
+                        return locks::try_acquire(tx, r, &h, t.as_deref(), ttl);
+                    }
+                }
+                for r in &heads {
+                    if let Some(v) = locks::try_acquire(tx, r, &h, t.as_deref(), ttl)? {
+                        return Ok(Some(v));
+                    }
+                }
+                Ok(None)
+            })
+            .await?;
+        if let Some(v) = got {
+            return Ok(v);
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Ok(json!({ "acquired": false }));
+        }
+        let _ = timeout((deadline - now).min(Duration::from_millis(500)), notified).await;
+    }
+}
