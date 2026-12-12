@@ -11,14 +11,14 @@ import { DaemonClient, DaemonError } from '../../packages/daemon-client/index.js
 
 test('the committed contract matches the daemon source', () => {
   assert.equal(readFileSync(OUT, 'utf8'), render(generate()), 'run node scripts/gen-daemon-contract.js');
-  assert.equal(CONTRACTS_VERSION, 8);
+  assert.equal(CONTRACTS_VERSION, 9);
 });
 
 test('the contract reflects the daemon: methods, roles, required parameters', () => {
   const m = DAEMON_CONTRACT.methods;
   assert.ok(Object.keys(m).length >= 70);
   assert.deepEqual(Object.entries(m['task.create'].params).filter(([, v]) => v.required).map(([k]) => k).sort(), ['goal', 'kind']);
-  for (const owner of ['approval.decide', 'authz.rules.add', 'automation.add', 'memory.correct', 'memory.merge', 'item.accept', 'daemon.shutdown', 'process.reload']) assert.equal(m[owner].owner, true, owner);
+  for (const owner of ['approval.decide', 'authz.rules.add', 'automation.add', 'memory.correct', 'memory.merge', 'item.accept', 'daemon.shutdown', 'process.reload', 'remote.pair', 'remote.list', 'remote.revoke']) assert.equal(m[owner].owner, true, owner);
   for (const agent of ['task.create', 'memory.put', 'event.publish', 'item.upsert', 'authz.check', 'lock.acquire']) assert.equal(m[agent].owner, false, agent);
   assert.equal(m['task.lease'].params.worker_id.required, true);
   assert.equal(m['lock.acquire'].params.resources.type, 'strings');
@@ -62,4 +62,19 @@ test('every daemon method the code calls is in the contract, and the panel allow
   assert.deepEqual(missing, []);
   const bridgeOnly = new Set(['memory.import', 'awareness.dom', 'connector.ingest', 'briefing.request']);
   assert.deepEqual([...PANEL_METHODS].filter((m) => !bridgeOnly.has(m) && !DAEMON_CONTRACT.methods[m]), []);
+});
+
+test('every method a remote device may call exists in the contract and none is owner-only', () => {
+  const root = new URL('../../', import.meta.url).pathname;
+  const src = readFileSync(join(root, 'native/operatord/src/store/remote.rs'), 'utf8');
+  const block = src.match(/pub const ALLOWED: \[&str; (\d+)\] = \[([\s\S]*?)\];/);
+  assert.ok(block, 'ALLOWED list not found');
+  const allowed = [...block[2].matchAll(/"([a-z_.]+)"/g)].map((m) => m[1]);
+  assert.equal(allowed.length, Number(block[1]));
+  for (const m of allowed) {
+    if (m === 'ping') continue; // answered before dispatch, not a contract method
+    assert.ok(DAEMON_CONTRACT.methods[m], `${m} is not a daemon method`);
+    assert.equal(DAEMON_CONTRACT.methods[m].owner, false, `${m} is owner-only`);
+  }
+  for (const m of ['remote.pair', 'memory.put', 'memory.search', 'automation.add', 'authz.rules.add', 'task.create', 'connector.ingest']) assert.ok(!allowed.includes(m), m);
 });

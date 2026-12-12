@@ -4,11 +4,22 @@
 import { DAEMON_CONTRACT } from './daemon.generated.js';
 
 /** Version of the shared contracts (the extension's storage schema is SCHEMA_VERSION in index.js). */
-export const CONTRACTS_VERSION = 8;
+export const CONTRACTS_VERSION = 9;
 export const DAEMON_PROTOCOL = 1;
 export { DAEMON_CONTRACT };
 export const TASK_STATUSES = ['queued', 'running', 'waiting', 'completed', 'failed', 'cancelled'];
 export const ITEM_STATUSES = ['open', 'done', 'dismissed', 'snoozed', 'accepted'];
+
+/**
+ * A paired device on another machine (remote.list). The token is shown once, by remote.pair.
+ * @typedef {object} DaemonRemoteDevice
+ * @property {string} id            dev_… — prefix of its worker ids, lock holders and lock resources
+ * @property {string} name
+ * @property {string[]} kinds       task kinds it may lease
+ * @property {number} created_at
+ * @property {number|null} last_seen
+ * @property {number|null} revoked_at
+ */
 
 /**
  * @typedef {object} DaemonTask

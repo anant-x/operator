@@ -8,8 +8,8 @@ use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 
 /// Event namespaces only the daemon itself may emit, so clients cannot forge task or approval state.
-pub const RESERVED: [&str; 10] =
-    ["task.", "worker.", "lock.", "journal.", "approval.", "memory.", "daemon.", "automation.", "item.", "authz."];
+pub const RESERVED: [&str; 11] =
+    ["task.", "worker.", "lock.", "journal.", "approval.", "memory.", "daemon.", "automation.", "item.", "authz.", "remote."];
 
 pub fn matches(e: &Event, types: &[String], task_id: Option<&str>) -> bool {
     if let Some(t) = task_id {

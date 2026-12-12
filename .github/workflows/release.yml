@@ -93,7 +93,7 @@ jobs:
           TAG: ${{ needs.check.outputs.tag }}
         run: |
           cd dist && sha256sum *.zip > SHA256SUMS && cat SHA256SUMS
-          notes="Operator ${TAG#v}: a persistent local core (operatord) with concurrent agents, a durable journal, AI-to-AI consultation, desktop awareness, one knowledge database and proactive briefings.
+          notes="Operator ${TAG#v}: a persistent local core (operatord) with concurrent agents, paired remote workers over TLS, a durable journal, AI-to-AI consultation, desktop awareness, one knowledge database and proactive briefings.
 
           ### Downloads
           - **Operator-v*-extension.zip**: unzip, then Chrome Extensions → Developer mode → Load unpacked → select the folder containing manifest.json.

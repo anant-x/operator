@@ -62,17 +62,23 @@ export class TaskContext {
   }
   progress(progress) { return this.heartbeat({ progress }).catch(() => {}); }
 
-  /** Takes one resource (or the first free of several) and keeps it renewed until released. */
+  /**
+   * Takes one resource (or the first free of several) and keeps it renewed until released.
+   * On a remote device, resource names are namespaced on the wire (its own screen is not the
+   * owner's), and handed back to the caller without the prefix.
+   */
   async lock(resources, { ttlMs = 30000, waitMs = 600000, priority = this.task.priority || 0 } = {}) {
     const list = Array.isArray(resources) ? resources : [resources];
+    const ns = this.client.namespace || '';
     for (;;) {
       this.throwIfCancelled();
       const r = await this.client.call('lock.acquire', {
-        resources: list, holder: this.holder, task_id: this.id, ttl_ms: ttlMs, wait_ms: Math.min(waitMs, 20000), priority,
+        resources: list.map((x) => ns + x), holder: this.holder, task_id: this.id, ttl_ms: ttlMs, wait_ms: Math.min(waitMs, 20000), priority,
       });
       if (r.acquired) {
-        this.locks.set(r.resource, { token: r.token, ttlMs, opts: { resources: list, priority } });
-        return { resource: r.resource, token: r.token, release: () => this.unlock(r.resource) };
+        const local = ns && r.resource.startsWith(ns) ? r.resource.slice(ns.length) : r.resource;
+        this.locks.set(local, { token: r.token, ttlMs, wire: r.resource, opts: { resources: list, priority } });
+        return { resource: local, token: r.token, release: () => this.unlock(local) };
       }
       waitMs -= 20000;
       if (waitMs <= 0) throw new Error(`Timed out waiting for ${list.join(' or ')}.`);
@@ -83,13 +89,13 @@ export class TaskContext {
     const l = this.locks.get(resource);
     if (!l) return;
     this.locks.delete(resource);
-    await this.client.call('lock.release', { resource, holder: this.holder, token: l.token }).catch(() => {});
+    await this.client.call('lock.release', { resource: l.wire ?? resource, holder: this.holder, token: l.token }).catch(() => {});
   }
 
   async renewLocks() {
     if (this.blocked) return;
     for (const [resource, l] of this.locks) {
-      try { await this.client.call('lock.renew', { resource, holder: this.holder, token: l.token, ttl_ms: l.ttlMs }); }
+      try { await this.client.call('lock.renew', { resource: l.wire ?? resource, holder: this.holder, token: l.token, ttl_ms: l.ttlMs }); }
       catch (e) {
         // Lost the lock (expired while this process was stalled): no further input may be sent.
         this.locks.delete(resource);
@@ -225,7 +231,10 @@ export class Worker {
     if (!handler) throw Error('A worker needs a handler.');
     this.client = client;
     this.name = name;
-    this.id = id || `${name}-${hostname().split('.')[0]}-${process.pid}-${randomBytes(3).toString('hex')}`;
+    // A remote device's worker ids carry its device id (the daemon requires it).
+    const ns = client.namespace || '';
+    const base = id || `${name}-${hostname().split('.')[0]}-${process.pid}-${randomBytes(3).toString('hex')}`;
+    this.id = ns && !base.startsWith(ns) ? ns + base : base;
     Object.assign(this, { kinds, capabilities, capacity, leaseMs, handler, meta });
     this.running = new Map();
     this.stopping = false;
@@ -335,7 +344,8 @@ export class Worker {
     clearInterval(this.beat);
     // Goodbye also ends a lease request still parked in the daemon, so the loop exits now rather
     // than taking one more task after stop() has returned.
-    await this.client.call('worker.goodbye', { id: this.id }).catch(() => {});
+    // Not while disconnected: the daemon notices on its own, and stop() must not wait on a reconnect.
+    if (this.client.connected) await this.client.call('worker.goodbye', { id: this.id }, { timeoutMs: 3000 }).catch(() => {});
     if (this.loop) await Promise.race([this.loop, sleep(3000)]);
   }
 }

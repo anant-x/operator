@@ -476,3 +476,166 @@ fn a_worker_that_said_goodbye_leases_nothing_until_it_registers_again() {
     ok(&mut c, tasks::create, json!({ "kind": "api", "goal": "y" }));
     assert_eq!(lease(&mut c, "never-registered", json!({ "kinds": ["api"] })).len(), 1);
 }
+
+fn device(c: &mut Connection, kinds: Value) -> (remote::Device, String) {
+    let paired = w(c, |tx| remote::pair(tx, P(&json!({ "name": "laptop", "kinds": kinds })), "AA:BB", Some(7443))).unwrap();
+    let token = paired["token"].as_str().unwrap().to_string();
+    let t2 = token.clone();
+    let d = w(c, move |tx| remote::authenticate(tx, &t2)).unwrap().expect("token works");
+    (d, token)
+}
+
+fn rcheck(c: &Connection, d: &remote::Device, method: &str, v: Value) -> R<()> {
+    remote::check(c, d, method, P(&v))
+}
+
+#[test]
+fn remote_devices_authenticate_by_token_hash_and_stop_when_revoked() {
+    let mut c = conn();
+    let (d, token) = device(&mut c, json!(["research"]));
+    let stored: String = c.query_row("SELECT token_hash FROM remote_devices WHERE id = ?1", params![d.id], |r| r.get(0)).unwrap();
+    assert_ne!(stored, token, "only a hash is stored");
+    assert_eq!(stored, remote::hash_token(&token));
+    assert!(w(&mut c, |tx| remote::authenticate(tx, "0000000000000000000000000000000000000000")).unwrap().is_none());
+    // The device's worker holds a task when the owner revokes it.
+    let wid = format!("{}research-1", d.prefix());
+    ok(&mut c, workers::register, json!({ "id": wid, "kinds": ["research"] }));
+    let t = ok(&mut c, tasks::create, json!({ "kind": "research", "goal": "x" }));
+    let id = t["id"].as_str().unwrap().to_string();
+    assert_eq!(lease(&mut c, &wid, json!({ "kinds": ["research"] })).len(), 1);
+    let devid = d.id.clone();
+    let (r, events) = we(&mut c, move |tx| remote::revoke(tx, P(&json!({ "id": devid }))));
+    assert_eq!(r["tasks_requeued"], 1);
+    assert!(events.iter().any(|e| e.kind == "remote.revoked"));
+    let t2 = token.clone();
+    assert!(w(&mut c, move |tx| remote::authenticate(tx, &t2)).unwrap().is_none(), "a revoked token no longer works");
+    assert!(!remote::still_valid(&c, &d.id).unwrap());
+    let (_, events) = we(&mut c, tasks::reap);
+    assert!(events.iter().any(|e| e.kind == "task.lease_expired"));
+    assert_eq!(status(&c, &id), "queued", "its task goes back to the queue");
+    assert_eq!(call(&mut c, tasks::lease, json!({ "worker_id": wid, "kinds": ["research"] })).unwrap_err().code, "conflict");
+}
+
+#[test]
+fn a_remote_device_reaches_only_its_own_work() {
+    let mut c = conn();
+    let (d, _) = device(&mut c, json!(["research", "api"]));
+    let pre = d.prefix();
+    let mine = format!("{pre}w1");
+    // Owner and local-only methods are out of reach.
+    for m in ["memory.search", "kv.get", "task.list", "item.list", "approval.decide", "remote.pair", "worker.list", "event.list", "task.create", "lock.list"] {
+        assert_eq!(rcheck(&c, &d, m, json!({})).unwrap_err().code, "forbidden", "{m}");
+    }
+    // Worker ids carry the device prefix, and only allowed kinds.
+    assert!(rcheck(&c, &d, "worker.register", json!({ "id": "agent-host-1", "kinds": ["research"] })).is_err());
+    assert!(rcheck(&c, &d, "worker.register", json!({ "id": mine, "kinds": ["desktop"] })).is_err());
+    assert!(rcheck(&c, &d, "worker.register", json!({ "id": mine, "kinds": ["*"] })).is_err());
+    rcheck(&c, &d, "worker.register", json!({ "id": mine, "kinds": ["research"] })).unwrap();
+    assert!(rcheck(&c, &d, "task.lease", json!({ "worker_id": mine, "kinds": [] })).is_err(), "an empty kinds list would mean every kind");
+    rcheck(&c, &d, "task.lease", json!({ "worker_id": mine, "kinds": ["api"] })).unwrap();
+    // Tasks: only those its workers hold, and their subtasks.
+    ok(&mut c, workers::register, json!({ "id": mine, "kinds": ["research"] }));
+    let held = ok(&mut c, tasks::create, json!({ "kind": "research", "goal": "mine" }))["id"].as_str().unwrap().to_string();
+    lease(&mut c, &mine, json!({ "kinds": ["research"] }));
+    let other = ok(&mut c, tasks::create, json!({ "kind": "api", "goal": "the owner's" }))["id"].as_str().unwrap().to_string();
+    rcheck(&c, &d, "task.get", json!({ "id": held })).unwrap();
+    assert!(rcheck(&c, &d, "task.get", json!({ "id": other })).is_err());
+    let graph = ok(&mut c, tasks::create_graph, json!({ "parent_id": held, "tasks": [{ "ref": "a", "kind": "api", "goal": "sub" }] }));
+    let sub = graph["tasks"][0]["id"].as_str().unwrap().to_string();
+    rcheck(&c, &d, "task.wait", json!({ "ids": [sub] })).unwrap();
+    assert!(rcheck(&c, &d, "task.wait", json!({ "ids": [sub, other] })).is_err());
+    rcheck(&c, &d, "task.message", json!({ "from_task_id": held, "to_task_id": sub })).unwrap();
+    assert!(rcheck(&c, &d, "task.message", json!({ "from_task_id": held, "to_task_id": other })).is_err());
+    assert!(rcheck(&c, &d, "task.create_graph", json!({ "parent_id": other, "tasks": [] })).is_err());
+    // Locks are namespaced: never the owner's physical input.
+    let holder = format!("{mine}/{held}");
+    assert!(rcheck(&c, &d, "lock.acquire", json!({ "resources": ["input:physical"], "holder": holder, "task_id": held })).is_err());
+    rcheck(&c, &d, "lock.acquire", json!({ "resources": [format!("{pre}input:physical")], "holder": holder, "task_id": held })).unwrap();
+    assert!(rcheck(&c, &d, "lock.release", json!({ "resource": "input:physical", "holder": holder })).is_err());
+    // Journal, approvals and events only for its tasks.
+    let act = ok(&mut c, journal::begin, json!({ "kind": "http.post", "intent": {}, "task_id": held }));
+    let other_act = ok(&mut c, journal::begin, json!({ "kind": "http.post", "intent": {}, "task_id": other }));
+    rcheck(&c, &d, "journal.update", json!({ "id": act["action"]["id"] })).unwrap();
+    assert!(rcheck(&c, &d, "journal.update", json!({ "id": other_act["action"]["id"] })).is_err());
+    assert!(rcheck(&c, &d, "journal.list", json!({})).is_err(), "task_id is required");
+    assert!(rcheck(&c, &d, "authz.check", json!({ "task_id": other, "category": "send", "summary": "x" })).is_err());
+    assert!(rcheck(&c, &d, "event.publish", json!({ "type": "screen.signal", "task_id": held })).is_err());
+    rcheck(&c, &d, "event.publish", json!({ "type": "agent.say", "task_id": held })).unwrap();
+    assert!(rcheck(&c, &d, "item.upsert", json!({ "source": "github", "kind": "notice", "title": "x" })).is_err());
+    rcheck(&c, &d, "item.upsert", json!({ "source": format!("task:{held}"), "kind": "commitment", "title": "x" })).unwrap();
+    // Conversations: its tasks' only.
+    let owners = ok(&mut c, misc::conversation_append, json!({ "role": "user", "content": "the owner's chat" }));
+    assert!(rcheck(&c, &d, "conversation.get", json!({ "id": owners["conversation_id"] })).is_err());
+    assert!(rcheck(&c, &d, "conversation.append", json!({ "conversation_id": owners["conversation_id"], "task_id": held, "role": "user", "content": "x" })).is_err());
+    let its = ok(&mut c, misc::conversation_append, json!({ "task_id": held, "role": "user", "content": "x" }));
+    rcheck(&c, &d, "conversation.get", json!({ "id": its["conversation_id"] })).unwrap();
+}
+
+#[test]
+fn remote_leases_skip_tasks_for_the_owners_screen_or_kept_local() {
+    let mut c = conn();
+    let screen = ok(&mut c, tasks::create, json!({ "kind": "desktop", "goal": "on my screen", "input": { "display": "physical" } }))["id"].as_str().unwrap().to_string();
+    let kept = ok(&mut c, tasks::create, json!({ "kind": "desktop", "goal": "stay here", "requirements": { "local": true } }))["id"].as_str().unwrap().to_string();
+    let any = ok(&mut c, tasks::create, json!({ "kind": "desktop", "goal": "anywhere" }))["id"].as_str().unwrap().to_string();
+    let got = lease(&mut c, "dev_x/desktop-1", json!({ "kinds": ["desktop"], "_remote": true }));
+    assert_eq!(ids(&got), vec![any]);
+    let local = lease(&mut c, "desktop-1", json!({ "kinds": ["desktop"] }));
+    let mut l = ids(&local);
+    l.sort();
+    let mut want = vec![screen, kept];
+    want.sort();
+    assert_eq!(l, want, "the owner's own workers take them");
+}
+
+#[test]
+fn subtasks_a_device_creates_stay_on_that_device_and_end_when_it_is_revoked() {
+    let mut c = conn();
+    let (d, _) = device(&mut c, json!(["research", "api"]));
+    let (other, _) = {
+        let paired = w(&mut c, |tx| remote::pair(tx, P(&json!({ "name": "phone", "kinds": ["research"] })), "AA:BB", Some(7443))).unwrap();
+        let t = paired["token"].as_str().unwrap().to_string();
+        (w(&mut c, move |tx| remote::authenticate(tx, &t)).unwrap().unwrap(), ())
+    };
+    let pre = d.prefix();
+    let parent = ok(&mut c, tasks::create, json!({ "kind": "research", "goal": "parent" }))["id"].as_str().unwrap().to_string();
+    let elsewhere = ok(&mut c, tasks::create, json!({ "kind": "api", "goal": "someone else's" }))["id"].as_str().unwrap().to_string();
+    let worker = format!("{pre}w1");
+    let got = lease(&mut c, &worker, json!({ "kinds": ["research"], "_remote": true, "_device": d.id }));
+    assert_eq!(ids(&got), vec![parent.clone()]);
+
+    // The scope check: subtasks only under a held task, of the device's kinds, never for the owner's
+    // screen or kept local, and depending only on tasks the device reaches.
+    let graph = |nodes: Value| json!({ "parent_id": parent, "tasks": nodes });
+    assert!(rcheck(&c, &d, "task.create_graph", graph(json!([{ "ref": "a", "kind": "research", "goal": "g" }]))).is_ok());
+    assert!(rcheck(&c, &d, "task.create_graph", json!({ "tasks": [{ "ref": "a", "kind": "research", "goal": "g" }] })).is_err());
+    assert!(rcheck(&c, &d, "task.create_graph", graph(json!([{ "ref": "a", "kind": "desktop", "goal": "g" }]))).is_err());
+    assert!(rcheck(&c, &d, "task.create_graph", graph(json!([{ "ref": "a", "kind": "research", "goal": "g", "parent_id": elsewhere }]))).is_err());
+    assert!(rcheck(&c, &d, "task.create_graph", graph(json!([{ "ref": "a", "kind": "research", "goal": "g", "deps": [elsewhere] }]))).is_err());
+    assert!(rcheck(&c, &d, "task.create_graph", graph(json!([{ "ref": "a", "kind": "research", "goal": "g" }, { "ref": "b", "kind": "api", "goal": "g", "deps": ["a"] }]))).is_ok());
+    assert!(rcheck(&c, &d, "task.create_graph", graph(json!([{ "ref": "a", "kind": "research", "goal": "g", "input": { "display": "physical" } }]))).is_err());
+    assert!(rcheck(&c, &d, "task.create_graph", graph(json!([{ "ref": "a", "kind": "research", "goal": "g", "requirements": { "local": true } }]))).is_err());
+    assert!(rcheck(&c, &other, "task.create_graph", graph(json!([{ "ref": "a", "kind": "research", "goal": "g" }]))).is_err(), "another device does not hold the parent");
+
+    // What the server stores for a device's subtask: requirements.device.
+    let created = ok(&mut c, tasks::create_graph, json!({ "parent_id": parent, "tasks": [
+        { "ref": "a", "kind": "research", "goal": "sub a", "requirements": { "device": d.id } },
+        { "ref": "b", "kind": "research", "goal": "sub b", "requirements": { "device": d.id } },
+    ] }));
+    let (a, b) = (created["ids"]["a"].as_str().unwrap().to_string(), created["ids"]["b"].as_str().unwrap().to_string());
+    assert!(lease(&mut c, "research-1", json!({ "kinds": ["research"] })).is_empty(), "a local worker never takes it");
+    assert!(lease(&mut c, &format!("{}w1", other.prefix()), json!({ "kinds": ["research"], "_remote": true, "_device": other.id })).is_empty(), "nor another device");
+    let mine = lease(&mut c, &format!("{pre}w2"), json!({ "kinds": ["research"], "_remote": true, "_device": d.id, "max": 1 }));
+    assert_eq!(mine.len(), 1);
+    let leased_sub = ids(&mine)[0].clone();
+    assert!(leased_sub == a || leased_sub == b);
+
+    // Revoked: the parent goes back to the queue for anyone, its device-only subtasks end.
+    let r = w(&mut c, |tx| remote::revoke(tx, P(&json!({ "id": d.id })))).unwrap();
+    assert_eq!(r["tasks_cancelled"], json!(2));
+    for t in [&a, &b] {
+        assert_eq!(tasks::must_get(&c, t).unwrap()["status"], "cancelled", "{t}");
+    }
+    let _ = w(&mut c, tasks::reap);
+    let again = lease(&mut c, "research-1", json!({ "kinds": ["research"] }));
+    assert_eq!(ids(&again), vec![parent]);
+}

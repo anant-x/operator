@@ -224,6 +224,8 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE approvals ADD COLUMN answer TEXT;
     "#,
+    // 4: remote devices (agents on other machines)
+    crate::store::remote::SCHEMA,
 ];
 
 pub fn migrate(c: &mut Connection) -> rusqlite::Result<()> {

@@ -1,10 +1,12 @@
 //! operatord: Operator's persistent core. Owns the task registry, event bus, scheduler, locks,
 //! action journal, authorization policy and knowledge store, and serves them to the browser,
-//! desktop and tool agents over an authenticated Unix socket.
+//! desktop and tool agents over an authenticated Unix socket, and optionally (--remote ADDR) to
+//! paired agents on other machines over TLS.
 
 mod db;
 mod error;
 mod params;
+mod remote;
 mod server;
 mod store;
 mod supervisor;
@@ -57,7 +59,7 @@ fn paths(dir_flag: Option<String>) -> Paths {
 
 fn usage() -> ! {
     eprintln!(
-        "operatord {}\n\nUsage:\n  operatord run [--dir DIR]     run the daemon in the foreground\n  operatord status [--dir DIR]  print health as JSON (exit 1 when not running)\n  operatord stop [--dir DIR]    ask a running daemon to shut down\n  operatord paths [--dir DIR]   print socket, token and database paths\n  operatord version",
+        "operatord {}\n\nUsage:\n  operatord run [--dir DIR] [--remote ADDR]  run the daemon in the foreground; --remote also accepts\n                                             paired agents on other machines over TLS (e.g. 0.0.0.0:7443)\n  operatord status [--dir DIR]               print health as JSON (exit 1 when not running)\n  operatord stop [--dir DIR]                 ask a running daemon to shut down\n  operatord paths [--dir DIR]                print socket, token and database paths\n  operatord remote pair NAME [--host HOST] [--kinds a,b]  pair a device; prints its one-time pairing JSON\n  operatord remote list                      list paired devices\n  operatord remote revoke DEVICE_ID          revoke a device (closes its sessions, requeues its tasks)\n  operatord version",
         util::VERSION
     );
     std::process::exit(2)
@@ -73,11 +75,26 @@ fn main() {
         dir = Some(args.remove(i + 1));
         args.remove(i);
     }
+    let remote = take_flag(&mut args, "--remote").or_else(|| std::env::var("OPERATOR_REMOTE_LISTEN").ok().filter(|s| !s.is_empty()));
+    let host = take_flag(&mut args, "--host");
+    let kinds = take_flag(&mut args, "--kinds");
     let p = paths(dir);
     match args.first().map(String::as_str) {
-        Some("run") => std::process::exit(run(p)),
-        Some("status") => std::process::exit(client_call(&p, "health", true)),
-        Some("stop") => std::process::exit(client_call(&p, "daemon.shutdown", false)),
+        Some("run") => std::process::exit(run(p, remote)),
+        Some("status") => std::process::exit(client_call(&p, "health", json!({}), true)),
+        Some("stop") => std::process::exit(client_call(&p, "daemon.shutdown", json!({}), false)),
+        Some("remote") => {
+            let (method, params) = match (args.get(1).map(String::as_str), args.get(2)) {
+                (Some("pair"), Some(name)) => {
+                    let kinds: Vec<&str> = kinds.as_deref().map(|k| k.split(',').map(str::trim).filter(|k| !k.is_empty()).collect()).unwrap_or_default();
+                    ("remote.pair", json!({ "name": name, "host": host, "kinds": kinds }))
+                }
+                (Some("list"), _) => ("remote.list", json!({})),
+                (Some("revoke"), Some(id)) => ("remote.revoke", json!({ "id": id })),
+                _ => usage(),
+            };
+            std::process::exit(client_call(&p, method, params, true))
+        }
         Some("paths") => {
             println!(
                 "{}",
@@ -87,6 +104,16 @@ fn main() {
         Some("version") | Some("--version") | Some("-V") => println!("{}", util::VERSION),
         _ => usage(),
     }
+}
+
+fn take_flag(args: &mut Vec<String>, name: &str) -> Option<String> {
+    let i = args.iter().position(|a| a == name)?;
+    if i + 1 >= args.len() {
+        usage();
+    }
+    let v = args.remove(i + 1);
+    args.remove(i);
+    Some(v)
 }
 
 /// The daemon directory must belong to this user and be private: the socket and token live there.
@@ -126,7 +153,7 @@ fn write_token(path: &Path) -> Result<String, String> {
     Ok(token)
 }
 
-fn run(p: Paths) -> i32 {
+fn run(p: Paths, remote: Option<String>) -> i32 {
     unsafe { libc::umask(0o077) }; // database, WAL, logs and tokens are private to this user
     if let Err(e) = prepare_dir(&p.dir) {
         eprintln!("operatord: {e}");
@@ -176,12 +203,12 @@ fn run(p: Paths) -> i32 {
             return 1;
         }
     };
-    let code = rt.block_on(serve(p, database, token, owner_token, specs));
+    let code = rt.block_on(serve(p, database, token, owner_token, specs, remote));
     drop(lock);
     code
 }
 
-async fn serve(p: Paths, database: db::Db, token: String, owner_token: String, specs: Vec<supervisor::ProcSpec>) -> i32 {
+async fn serve(p: Paths, database: db::Db, token: String, owner_token: String, specs: Vec<supervisor::ProcSpec>, remote: Option<String>) -> i32 {
     let _ = std::fs::remove_file(&p.socket); // stale: we hold the instance lock
     let listener = match tokio::net::UnixListener::bind(&p.socket) {
         Ok(l) => l,
@@ -212,6 +239,15 @@ async fn serve(p: Paths, database: db::Db, token: String, owner_token: String, s
     }
 
     tokio::spawn(server::serve(listener, state.clone()));
+    if let Some(addr) = remote {
+        match remote::listen(&addr, &p.dir, state.clone()).await {
+            Ok(info) => println!("operatord remote listening on port {} fingerprint {}", info.port, info.fingerprint),
+            Err(e) => {
+                eprintln!("operatord: remote listener: {e}");
+                return 1;
+            }
+        }
+    }
 
     // Recovery loop: expired leases, locks, approvals, silent workers.
     let s = state.clone();
@@ -275,7 +311,7 @@ async fn serve(p: Paths, database: db::Db, token: String, owner_token: String, s
 }
 
 /// `status` / `stop`: a minimal synchronous client.
-fn client_call(p: &Paths, method: &str, print: bool) -> i32 {
+fn client_call(p: &Paths, method: &str, params: Value, print: bool) -> i32 {
     use std::os::unix::net::UnixStream;
     let token = match std::fs::read_to_string(&p.owner_token) {
         Ok(t) => t.trim().to_string(),
@@ -301,7 +337,7 @@ fn client_call(p: &Paths, method: &str, print: bool) -> i32 {
         Err(_) => return 1,
     };
     let hello = json!({ "id": 1, "method": "hello", "params": { "token": token, "protocol": util::PROTOCOL, "client": { "name": "operatord-cli" } } });
-    let req = json!({ "id": 2, "method": method, "params": {} });
+    let req = json!({ "id": 2, "method": method, "params": params });
     if writeln!(w, "{hello}\n{req}").is_err() {
         return 1;
     }

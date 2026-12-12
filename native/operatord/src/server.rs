@@ -1,11 +1,14 @@
-//! Local IPC: newline-delimited JSON over a Unix socket in a 0700 directory. A connection must
+//! IPC: newline-delimited JSON. Locally over a Unix socket in a 0700 directory: a connection must
 //! come from the same OS user (peer credentials) and present the token from the 0600 token file
-//! in its first message. Requests run concurrently per connection; long-polling methods
-//! (`task.lease`, `task.wait`, `lock.acquire`, `approval.wait`) wait on change notifications.
+//! in its first message. Remotely (optional) over TLS: a paired device presents its own token and
+//! gets the narrower remote role (store::remote). Requests run concurrently per connection;
+//! long-polling methods (`task.lease`, `task.wait`, `lock.acquire`, `approval.wait`) wait on
+//! change notifications.
 
 use crate::db::{Db, Event, Tx};
 use crate::error::{RpcError, R};
 use crate::params::P;
+use crate::store::remote::{self, Device};
 use crate::store::{authz, automation, events, items, journal, locks, memory, misc, tasks, workers};
 use crate::util::{ct_eq, now_ms, PROTOCOL, VERSION};
 use serde_json::{json, Value};
@@ -13,7 +16,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{broadcast, mpsc, Notify};
 use tokio::time::{timeout, Duration, Instant};
@@ -42,6 +45,10 @@ pub struct State {
     pub shutdown: Notify,
     /// Asks the supervisor to re-read workers.json (start new, restart changed, stop removed).
     pub reload: Notify,
+    /// The remote listener, when it is on.
+    pub remote: Mutex<Option<crate::remote::RemoteInfo>>,
+    /// Revoked device ids: their open sessions close at once.
+    pub revoked: broadcast::Sender<String>,
 }
 
 impl State {
@@ -66,6 +73,8 @@ impl State {
             processes: Mutex::new(HashMap::new()),
             shutdown: Notify::new(),
             reload: Notify::new(),
+            remote: Mutex::new(None),
+            revoked: broadcast::channel(64).0,
         })
     }
 
@@ -149,9 +158,22 @@ fn reply(id: &Value, result: R<Value>) -> String {
     }
 }
 
-async fn handle(stream: UnixStream, state: Arc<State>) -> std::io::Result<()> {
+async fn handle(mut stream: UnixStream, state: Arc<State>) -> std::io::Result<()> {
     let same_user = stream.peer_cred().map(|c| c.uid() == unsafe { libc::getuid() }).unwrap_or(false);
-    let (read, mut write) = stream.into_split();
+    if !same_user {
+        let msg = json!({ "id": null, "error": { "code": "unauthorized", "message": "connections are accepted only from the same user" } });
+        let _ = stream.write_all(format!("{msg}\n").as_bytes()).await;
+        return Ok(());
+    }
+    session(stream, state, false).await
+}
+
+/// One client connection, local (Unix socket) or remote (TLS).
+pub async fn session<S>(stream: S, state: Arc<State>, is_remote: bool) -> std::io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Send + 'static,
+{
+    let (read, mut write) = tokio::io::split(stream);
     let (out, mut out_rx) = mpsc::channel::<String>(4096);
     let writer = tokio::spawn(async move {
         while let Some(mut line) = out_rx.recv().await {
@@ -160,18 +182,13 @@ async fn handle(stream: UnixStream, state: Arc<State>) -> std::io::Result<()> {
                 break;
             }
         }
+        let _ = write.shutdown().await;
     });
     let mut lines = BufReader::with_capacity(64 * 1024, read).lines();
     let mut subs: HashMap<String, tokio::task::JoinHandle<()>> = HashMap::new();
     let workers_here: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let deny = |msg: &str| json!({ "id": null, "error": { "code": "unauthorized", "message": msg } }).to_string();
 
-    if !same_user {
-        let _ = out.send(deny("connections are accepted only from the same user")).await;
-        drop(out);
-        let _ = writer.await;
-        return Ok(());
-    }
     // The first message must be a valid hello within five seconds.
     let first = match timeout(Duration::from_secs(5), lines.next_line()).await {
         Ok(Ok(Some(l))) => l,
@@ -185,16 +202,30 @@ async fn handle(stream: UnixStream, state: Arc<State>) -> std::io::Result<()> {
     let hello: Value = serde_json::from_str(&first).unwrap_or(Value::Null);
     let hp = P(hello.get("params").unwrap_or(&Value::Null));
     let is_hello = hello.get("method").and_then(Value::as_str) == Some("hello");
-    let presented = hp.opt_str("token").unwrap_or("");
-    // Compare against both tokens every time so timing does not reveal which one matched.
-    let as_owner = ct_eq(presented.as_bytes(), state.owner_token.as_bytes());
-    let as_agent = ct_eq(presented.as_bytes(), state.token.as_bytes());
-    let role = match (is_hello, as_owner, as_agent) {
-        (true, true, _) => Role::Owner,
-        (true, false, true) => Role::Agent,
-        _ => Role::None,
+    let (role, device): (Role, Option<Arc<Device>>) = if is_remote {
+        // A remote device presents the token it was paired with; only its hash is stored.
+        let presented = hp.opt_str("device_token").unwrap_or("").to_string();
+        let found = if is_hello { state.write("daemon", move |tx| remote::authenticate(tx, &presented)).await.ok().flatten() } else { None };
+        match found {
+            Some(d) => (Role::Remote, Some(Arc::new(d))),
+            None => (Role::None, None),
+        }
+    } else {
+        let presented = hp.opt_str("token").unwrap_or("");
+        // Compare against both tokens every time so timing does not reveal which one matched.
+        let as_owner = ct_eq(presented.as_bytes(), state.owner_token.as_bytes());
+        let as_agent = ct_eq(presented.as_bytes(), state.token.as_bytes());
+        let role = match (is_hello, as_owner, as_agent) {
+            (true, true, _) => Role::Owner,
+            (true, false, true) => Role::Agent,
+            _ => Role::None,
+        };
+        (role, None)
     };
     if role == Role::None {
+        if is_remote {
+            tokio::time::sleep(Duration::from_millis(300)).await; // slows guessing over the network
+        }
         let _ = out.send(deny("invalid token")).await;
         drop(out);
         let _ = writer.await;
@@ -208,12 +239,38 @@ async fn handle(stream: UnixStream, state: Arc<State>) -> std::io::Result<()> {
         return Ok(());
     }
     let client = hp.get("client").cloned().unwrap_or(json!({}));
-    let source = crate::util::truncate(P(&client).opt_str("name").unwrap_or("client"), 64);
+    let source = match &device {
+        Some(d) => crate::util::truncate(&format!("remote:{}", d.name), 64),
+        None => crate::util::truncate(P(&client).opt_str("name").unwrap_or("client"), 64),
+    };
     let _ = out
-        .send(json!({ "id": hello.get("id"), "result": { "daemon": "operatord", "version": VERSION, "protocol": PROTOCOL, "pid": std::process::id(), "now": now_ms(), "role": role.name() } }).to_string())
+        .send(json!({ "id": hello.get("id"), "result": { "daemon": "operatord", "version": VERSION, "protocol": PROTOCOL, "pid": std::process::id(), "now": now_ms(), "role": role.name(), "device_id": device.as_ref().map(|d| d.id.clone()) } }).to_string())
         .await;
+    let mut revoked = state.revoked.subscribe();
 
-    while let Ok(Some(line)) = lines.next_line().await {
+    loop {
+        let line = tokio::select! {
+            l = lines.next_line() => match l {
+                Ok(Some(l)) => l,
+                _ => break,
+            },
+            r = revoked.recv(), if device.is_some() => {
+                let d = device.as_ref().unwrap();
+                let gone = match r {
+                    Ok(id) => id == d.id,
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        let id = d.id.clone();
+                        !state.read(move |c| remote::still_valid(c, &id)).await.unwrap_or(false)
+                    }
+                    Err(_) => false,
+                };
+                if gone {
+                    let _ = out.send(deny("this device was revoked")).await;
+                    break;
+                }
+                continue;
+            }
+        };
         if line.len() > MAX_LINE {
             let _ = out.send(reply(&Value::Null, Err(RpcError::bad("request is larger than 8 MB")))).await;
             continue;
@@ -236,8 +293,17 @@ async fn handle(stream: UnixStream, state: Arc<State>) -> std::io::Result<()> {
             "event.subscribe" => {
                 let sub_id = format!("sub_{}", state.sub_seq.fetch_add(1, Ordering::Relaxed));
                 let p = P(&params);
-                let types = p.strs("types");
+                let mut types = p.strs("types");
                 let task = p.opt_str("task_id").map(str::to_string);
+                if let Some(d) = device.clone() {
+                    // A device follows only messages sent to a task it holds.
+                    let pp = params.clone();
+                    if let Err(e) = state.read(move |c| remote::check(c, &d, "event.subscribe", P(&pp))).await {
+                        let _ = out.send(reply(&id, Err(e))).await;
+                        continue;
+                    }
+                    types = vec!["task.message".to_string()];
+                }
                 let rx = state.bus.subscribe(); // before reading the backlog, so nothing falls in between
                 let since = match p.opt_i64("since") {
                     Some(s) if s >= 0 => s,
@@ -263,8 +329,12 @@ async fn handle(stream: UnixStream, state: Arc<State>) -> std::io::Result<()> {
                 let out = out.clone();
                 let source = source.clone();
                 let workers_here = workers_here.clone();
+                let device = device.clone();
                 tokio::spawn(async move {
-                    let result = dispatch_as(&state, role, &source, &method, params).await;
+                    let result = match device {
+                        Some(d) => dispatch_remote(&state, d, &source, &method, params).await,
+                        None => dispatch_as(&state, role, &source, &method, params).await,
+                    };
                     if method == "worker.register" {
                         if let Some(wid) = result.as_ref().ok().and_then(|r| r["id"].as_str()) {
                             let mut w = workers_here.lock().unwrap();
@@ -280,6 +350,10 @@ async fn handle(stream: UnixStream, state: Arc<State>) -> std::io::Result<()> {
     }
     for (_, h) in subs {
         h.abort();
+    }
+    if let Some(d) = &device {
+        let (id, name) = (d.id.clone(), d.name.clone());
+        let _ = state.write("daemon", move |tx| tx.emit("remote.disconnected", None, json!({ "id": id, "name": name }))).await;
     }
     // A worker process that died takes its connection with it. Give it a moment to reconnect
     // (a daemon-side hiccup, a client reconnect), then end its leases so its tasks recover fast.
@@ -297,6 +371,38 @@ async fn handle(stream: UnixStream, state: Arc<State>) -> std::io::Result<()> {
     drop(out);
     let _ = writer.await;
     Ok(())
+}
+
+/// A remote device's request: allowed methods only, and only on its own work.
+async fn dispatch_remote(state: &Arc<State>, device: Arc<Device>, source: &str, method: &str, params: Value) -> R<Value> {
+    if !params.is_object() {
+        return Err(RpcError::bad("params must be an object"));
+    }
+    let (m, p, d) = (method.to_string(), params.clone(), device.clone());
+    state.read(move |c| remote::check(c, &d, &m, P(&p))).await?;
+    let mut params = params;
+    if let Some(o) = params.as_object_mut() {
+        o.retain(|k, _| !k.starts_with('_'));
+    }
+    match method {
+        "task.lease" => {
+            params["_remote"] = json!(true);
+            params["_device"] = json!(device.id);
+        }
+        // Subtasks a device creates run only on that device (see tasks::lease).
+        "task.create_graph" => {
+            if let Some(nodes) = params.get_mut("tasks").and_then(Value::as_array_mut) {
+                for n in nodes {
+                    if !n["requirements"].is_object() {
+                        n["requirements"] = json!({});
+                    }
+                    n["requirements"]["device"] = json!(device.id);
+                }
+            }
+        }
+        _ => {}
+    }
+    dispatch(state, source, method, params).await
 }
 
 async fn stream_events(
@@ -359,6 +465,8 @@ macro_rules! read {
 pub enum Role {
     None,
     Agent,
+    /// A paired device on another machine (store::remote limits what it can reach).
+    Remote,
     Owner,
 }
 
@@ -367,6 +475,7 @@ impl Role {
         match self {
             Role::Owner => "owner",
             Role::Agent => "agent",
+            Role::Remote => "remote",
             Role::None => "none",
         }
     }
@@ -374,7 +483,7 @@ impl Role {
 
 /// Methods that change who may do what, or that speak for the owner. Agents (and so the models
 /// driving them) cannot approve their own requests, widen policy or install automations.
-pub const OWNER_ONLY: [&str; 10] = [
+pub const OWNER_ONLY: [&str; 13] = [
     "approval.decide",
     "authz.rules.add",
     "authz.rules.remove",
@@ -385,9 +494,16 @@ pub const OWNER_ONLY: [&str; 10] = [
     "item.accept",
     "daemon.shutdown",
     "process.reload",
+    "remote.pair",
+    "remote.list",
+    "remote.revoke",
 ];
 
 pub async fn dispatch_as(state: &Arc<State>, role: Role, source: &str, method: &str, mut params: Value) -> R<Value> {
+    // Parameters starting with _ are set by the server itself, never by a caller.
+    if let Some(o) = params.as_object_mut() {
+        o.retain(|k, _| !k.starts_with('_'));
+    }
     if role != Role::Owner && OWNER_ONLY.contains(&method) {
         return Err(RpcError::forbidden(format!("{method} needs the owner's credentials")));
     }
@@ -532,6 +648,20 @@ pub async fn dispatch(state: &Arc<State>, source: &str, method: &str, params: Va
         "conversation.list" => read!(state, params, misc::conversation_list),
         "kv.get" => read!(state, params, misc::kv_read),
         "kv.set" => write!(state, source, params, misc::kv_write),
+        // remote devices
+        "remote.pair" => {
+            let info = state.remote.lock().unwrap().clone();
+            let info = info.ok_or_else(|| RpcError::new("unavailable", "remote workers are off: start operatord with --remote ADDR"))?;
+            state.write(source, move |tx| remote::pair(tx, P(&params), &info.fingerprint, Some(info.port))).await
+        }
+        "remote.list" => state.read(|c| remote::list(c)).await,
+        "remote.revoke" => {
+            let r = write!(state, source, params, remote::revoke)?;
+            if let Some(id) = r["id"].as_str() {
+                let _ = state.revoked.send(id.to_string());
+            }
+            Ok(r)
+        }
         _ => Err(RpcError::new("unknown_method", format!("unknown method {method}"))),
     }
 }

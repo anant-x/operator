@@ -248,6 +248,12 @@ pub fn lease(tx: &mut Tx, p: P) -> R<Value> {
     let caps: HashSet<String> = p.strs("capabilities").into_iter().collect();
     let max = p.i64_or("max", 1).clamp(1, 16) as usize;
     let lease_ms = p.i64_or("lease_ms", 30_000).clamp(2_000, 600_000);
+    // Set by the server (never by the client) for a paired device on another machine: it does not
+    // get tasks meant for the owner's own screen or marked to stay on this machine.
+    let remote_caller = p.bool_or("_remote", false);
+    // Work a device created stays on that device: a task with requirements.device goes only to
+    // that device's workers, and never to a local one.
+    let caller_device = if remote_caller { p.opt_str("_device") } else { None };
     let candidates: Vec<(String, String, Option<String>, Option<i64>)> = tx
         .c
         .prepare(
@@ -271,6 +277,24 @@ pub fn lease(tx: &mut Tx, p: P) -> R<Value> {
         let needs: Vec<String> = P(&req).strs("capabilities");
         if !needs.iter().all(|n| caps.contains(n)) {
             continue;
+        }
+        match P(&req).get("device") {
+            None | Some(Value::Null) => {}
+            Some(d) => {
+                if caller_device.is_none() || d.as_str() != caller_device {
+                    continue;
+                }
+            }
+        }
+        if remote_caller {
+            let local_only: bool = tx.c.query_row(
+                "SELECT COALESCE(json_extract(input, '$.display') = 'physical', 0) OR COALESCE(json_extract(requirements, '$.local') = 1, 0) FROM tasks WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )?;
+            if local_only {
+                continue;
+            }
         }
         let changed = tx.c.execute(
             "UPDATE tasks SET status = 'running', lease_owner = ?1, lease_expires = ?2, attempts = attempts + 1,
@@ -443,7 +467,7 @@ pub fn cancelled(tx: &mut Tx, p: P) -> R<Value> {
     must_get(tx.c, id)
 }
 
-fn finish_cancel(tx: &mut Tx, id: &str, reason: &str) -> R<()> {
+pub fn finish_cancel(tx: &mut Tx, id: &str, reason: &str) -> R<()> {
     tx.c.execute(
         "UPDATE tasks SET status = 'cancelled', error = ?1, lease_owner = NULL, lease_expires = NULL, finished_at = ?2,
            updated_at = ?2 WHERE id = ?3",

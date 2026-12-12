@@ -21,6 +21,17 @@ Operator now runs on **operatord**, a local Rust daemon (Tokio, SQLite in WAL mo
 
 `operatord status`, `operatord stop` and `operatord paths` inspect the running core.
 
+### Remote workers
+
+Agents on another machine can take work from your core. They connect over TLS 1.3 to a self-signed certificate that the device pins by fingerprint, and each device has its own revocable token.
+
+1. On the machine with the core, start it with a remote listener: `OPERATOR_REMOTE_LISTEN=0.0.0.0:7443 npm run desktop` (or `operatord run --remote 0.0.0.0:7443`).
+2. Pair a device: `operatord remote pair laptop --host 192.168.1.20`. It prints a one-time pairing JSON with the address, the certificate fingerprint and the device token. The core keeps only a hash of the token. By default a device may run `api`, `research`, `communication`, `development` and `browser` tasks. Add `--kinds api,desktop` to choose; `desktop` is never included unless you ask for it.
+3. On the other machine, run `node apps/core/remote.js join '<pairing JSON>'`. The token goes to the OS credential store (account `remote`); `~/.operator/remote.json` holds only the address, fingerprint and kinds. Then run `node apps/core/remote.js run`. It needs its own model keys and starts the agents it can run among the paired kinds.
+4. `operatord remote list` shows devices. `operatord remote revoke DEVICE_ID` closes the device's open sessions immediately, stops its workers and puts their tasks back in the queue for another worker. The device cannot reconnect.
+
+The daemon limits what a device can do, whatever its agents are told. A device can call 34 worker methods and nothing owner-only. Its worker ids and locks must carry its own prefix. It can see and act on only the tasks it leased and their subtasks, and the approvals, journal entries, conversations and messages that belong to them. It cannot read or write your memory, create top-level tasks, change rules or automations, or subscribe to other events. Subtasks a device delegates must be kinds it was paired for, and they run only on that device, so they cannot hand work to your local agents; revoking the device cancels them. Tasks that drive your own screen (`input.display: "physical"`) or that set `requirements.local: true` are never leased to a device. To send a task to one device, set `requirements.device` to its id. Remote connections are capped at 64, and a failed handshake is delayed.
+
 ## Talk to it like a person (v13)
 
 - **One conversation.** Every message goes to the chat on screen. *"Log in to WhatsApp and text Ada hello"* then *"now tell her I'm on my way"* is one job: the second message sees the first, works in the same tab, and never starts over. Messages sent while it is working redirect it on the next step. Press ✎ (New chat) to start fresh.

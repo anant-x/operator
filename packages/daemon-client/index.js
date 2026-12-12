@@ -7,8 +7,13 @@
 // The connection authenticates with the token file written by the daemon at start, reconnects
 // after a daemon restart (re-reading the rotated token) and resumes subscriptions from the last
 // event it delivered, so no event is lost or repeated across a restart.
+//
+// An agent on another machine uses connectRemote() with the pairing the owner issued
+// (`operatord remote pair`): TLS to the daemon's remote port, the certificate pinned by its
+// SHA-256 fingerprint (checked before the device token is sent), and the remote role.
 import { EventEmitter } from 'node:events';
 import { createConnection } from 'node:net';
+import { connect as tlsConnect } from 'node:tls';
 import { readFile, stat, mkdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { spawn } from 'node:child_process';
@@ -53,9 +58,13 @@ export function findDaemonBinary(env = process.env) {
 }
 
 export class DaemonClient extends EventEmitter {
-  constructor({ socket, tokenFile, client = {}, reconnect = true, callTimeoutMs = 30000, validate = true } = {}) {
+  /**
+   * Local: {socket, tokenFile}. Remote: {remote: {host, port, fingerprint, token}} where token is
+   * the device token or an async function returning it.
+   */
+  constructor({ socket, tokenFile, remote = null, client = {}, reconnect = true, callTimeoutMs = 30000, validate = true } = {}) {
     super();
-    Object.assign(this, { socketPath: socket, tokenFile, clientInfo: client, reconnect, callTimeoutMs, validate });
+    Object.assign(this, { socketPath: socket, tokenFile, remote, clientInfo: client, reconnect, callTimeoutMs, validate });
     this.nextId = 1;
     this.pending = new Map();
     this.subs = new Map();      // local id -> {params, handler, remoteId, lastSeq}
@@ -73,11 +82,36 @@ export class DaemonClient extends EventEmitter {
     return this;
   }
 
+  /** Prefix a remote device's worker ids, lock holders and lock resources carry ('' locally). */
+  get namespace() { return this.info?.device_id ? `${this.info.device_id}/` : ''; }
+
+  async #connectRemote() {
+    const { host, port, fingerprint } = this.remote;
+    const want = String(fingerprint || '').toUpperCase();
+    if (!/^([0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(want)) throw new DaemonError('bad_params', 'The pairing has no valid certificate fingerprint.');
+    // The certificate is self-signed, so trust comes from the pinned fingerprint alone, checked
+    // before anything (above all the device token) is sent.
+    const sock = tlsConnect({ host, port, rejectUnauthorized: false, minVersion: 'TLSv1.3', servername: /^[\d.:]+$/.test(host) ? undefined : host });
+    await new Promise((res, rej) => { sock.once('secureConnect', res); sock.once('error', rej); });
+    const got = String(sock.getPeerCertificate()?.fingerprint256 || '').toUpperCase();
+    if (got !== want) {
+      sock.destroy();
+      throw new DaemonError('untrusted', `The Operator core at ${host}:${port} presented a different certificate (${got || 'none'}); refusing to send the device token.`);
+    }
+    return sock;
+  }
+
   async #dial() {
-    const token = (await readFile(this.tokenFile, 'utf8')).trim();
-    const sock = createConnection(this.socketPath);
+    let sock, hello;
+    if (this.remote) {
+      sock = await this.#connectRemote();
+    } else {
+      const token = (await readFile(this.tokenFile, 'utf8')).trim();
+      sock = createConnection(this.socketPath);
+      await new Promise((res, rej) => { sock.once('connect', res); sock.once('error', rej); });
+      sock.token = token;
+    }
     sock.setNoDelay(true);
-    await new Promise((res, rej) => { sock.once('connect', res); sock.once('error', rej); });
     this.sock = sock;
     let buf = '';
     sock.setEncoding('utf8');
@@ -92,7 +126,12 @@ export class DaemonClient extends EventEmitter {
     });
     sock.on('error', () => {});
     sock.on('close', () => this.#onClose(sock));
-    const hello = await this.#send('hello', { token, protocol: PROTOCOL, client: { pid: process.pid, ...this.clientInfo } }, 10000);
+    const auth = this.remote
+      ? { device_token: typeof this.remote.token === 'function' ? await this.remote.token() : this.remote.token }
+      : { token: sock.token };
+    delete sock.token;
+    try { hello = await this.#send('hello', { ...auth, protocol: PROTOCOL, client: { pid: process.pid, ...this.clientInfo } }, 10000); }
+    catch (e) { sock.destroy(); throw e; }
     this.info = hello;
     this.connected = true;
     // Re-establish subscriptions from the last delivered event.
@@ -143,7 +182,11 @@ export class DaemonClient extends EventEmitter {
     while (!this.closed) {
       await new Promise((r) => setTimeout(r, delay).unref?.());
       try { this.ready = this.#dial(); await this.ready; break; }
-      catch { delay = Math.min(delay * 2, 3000); }
+      catch (e) {
+        // A remote device whose token was revoked (or a moved certificate) will not get back in.
+        if (this.remote && ['unauthorized', 'untrusted'].includes(e.code)) { this.emit('refused', e); this.close(); break; }
+        delay = Math.min(delay * 2, this.remote ? 15000 : 3000);
+      }
     }
     this.reconnecting = false;
   }
@@ -241,6 +284,16 @@ export class DaemonClient extends EventEmitter {
 export async function connect({ role = 'agent', client = {}, env = process.env, reconnect = true, paths = daemonPaths(env) } = {}) {
   const tokenFile = role === 'owner' ? paths.ownerToken : paths.token;
   const c = new DaemonClient({ socket: paths.socket, tokenFile, client, reconnect });
+  return c.open();
+}
+
+/**
+ * Connects to operatord on another machine as a paired device:
+ *   connectRemote({ host, port, fingerprint, token })  // from `operatord remote pair`
+ */
+export async function connectRemote({ host, port, fingerprint, token, client = {}, reconnect = true } = {}) {
+  if (!host || !port || !token) throw new DaemonError('bad_params', 'connectRemote needs host, port, fingerprint and token.');
+  const c = new DaemonClient({ remote: { host, port: Number(port), fingerprint, token }, client, reconnect });
   return c.open();
 }
 

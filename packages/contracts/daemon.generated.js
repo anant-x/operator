@@ -11,7 +11,8 @@ export const DAEMON_CONTRACT = {
   "daemon.",
   "automation.",
   "item.",
-  "authz."
+  "authz.",
+  "remote."
  ],
  "memory_types": [
   "episodic",
@@ -923,6 +924,36 @@ export const DAEMON_CONTRACT = {
   "process.reload": {
    "owner": true,
    "params": {}
+  },
+  "remote.list": {
+   "owner": true,
+   "params": {}
+  },
+  "remote.pair": {
+   "owner": true,
+   "params": {
+    "host": {
+     "type": "string",
+     "required": false
+    },
+    "kinds": {
+     "type": "strings",
+     "required": false
+    },
+    "name": {
+     "type": "string",
+     "required": true
+    }
+   }
+  },
+  "remote.revoke": {
+   "owner": true,
+   "params": {
+    "id": {
+     "type": "string",
+     "required": true
+    }
+   }
   },
   "task.block": {
    "owner": false,

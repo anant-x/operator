@@ -9,7 +9,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-export const ENTRIES = ['apps/desktop/start.js', 'apps/core/host.js'];
+export const ENTRIES = ['apps/desktop/start.js', 'apps/core/host.js', 'apps/core/remote.js'];
 export const BUNDLE = [
   'package.json',
   'apps/desktop/start.js', 'apps/desktop/bridge.js', 'apps/desktop/core', 'apps/desktop/autopilot',

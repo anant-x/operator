@@ -6,6 +6,7 @@ pub mod journal;
 pub mod locks;
 pub mod memory;
 pub mod misc;
+pub mod remote;
 pub mod tasks;
 pub mod workers;
 

@@ -24,16 +24,16 @@ export function skipWithoutDaemon(t) {
   return true;
 }
 
-export async function startDaemon({ workers } = {}) {
+export async function startDaemon({ workers, args = [] } = {}) {
   const bin = daemonBinary();
   const dir = mkdtempSync('/tmp/opd-');
   if (workers) writeFileSync(join(dir, 'workers.json'), JSON.stringify(workers));
   const paths = { dir, socket: join(dir, 'operatord.sock'), token: join(dir, 'token'), ownerToken: join(dir, 'owner-token') };
   const env = { ...process.env, OPERATOR_DAEMON_DIR: dir, OPERATOR_DAEMON_SOCKET: '' };
-  let child;
+  let child, out = '';
   const launch = async () => {
-    child = spawn(bin, ['run', '--dir', dir], { stdio: ['ignore', 'pipe', 'pipe'], env });
-    let out = '';
+    out = '';
+    child = spawn(bin, ['run', '--dir', dir, ...args], { stdio: ['ignore', 'pipe', 'pipe'], env });
     child.stdout.on('data', (d) => { out += d; });
     child.stderr.on('data', (d) => { out += d; });
     const end = Date.now() + 10000;
@@ -48,6 +48,7 @@ export async function startDaemon({ workers } = {}) {
   const clients = [];
   const api = {
     dir, paths, env, bin,
+    get output() { return out; },
     get pid() { return child.pid; },
     async client(role = 'agent', name = 'test', opts = {}) {
       const c = new DaemonClient({ socket: paths.socket, tokenFile: role === 'owner' ? paths.ownerToken : paths.token, client: { name }, ...opts });

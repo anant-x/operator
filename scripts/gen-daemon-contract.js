@@ -32,6 +32,7 @@ function paramsOf(body) {
   const re = /(?:\bp|P\(&params\))\.(str|opt_str|i64_or|opt_i64|f64_or|opt_f64|bool_or|strs|get|val|json_text)\("(\w+)"[^)]*\)(\?)?/g;
   for (const m of body.matchAll(re)) {
     const [, fn, key, q] = m;
+    if (key.startsWith('_')) continue; // set by the server itself, not part of the protocol
     const required = fn === 'str' && q === '?';
     const prev = out[key];
     out[key] = { type: prev && prev.type !== TYPE[fn] ? 'any' : TYPE[fn], required: Boolean(prev?.required || required) };
@@ -67,6 +68,10 @@ function paramsDeep(text, file, body, seen = new Set()) {
     try { follow(src(`store/${c[1]}.rs`), c[1], c[2]); } catch { /* not a store module */ }
   }
   for (const c of body.matchAll(new RegExp(String.raw`(?<![:\w])(\w+)\((?:tx,\s*|c,\s*|state,\s*(?:source,\s*)?)?${PASS}[,)]`, 'g'))) follow(text, file, c[1]);
+  // write!(state, source, params, module::f) / read!(state, params, module::f) inside a block
+  for (const c of body.matchAll(/\b(?:write|read)!\([^)]*?\b(\w+)::(\w+)\)/g)) {
+    try { follow(src(`store/${c[1]}.rs`), c[1], c[2]); } catch { /* not a store module */ }
+  }
   return out;
 }
 
