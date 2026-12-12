@@ -12,6 +12,7 @@ export const ENV_KEYS = {
   gemini: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'],
   github: ['GITHUB_TOKEN', 'GH_TOKEN'],
   canvas: ['CANVAS_TOKEN'],
+  sync: ['OPERATOR_SYNC_TOKEN'],
 };
 
 export async function readSecret(account, { platform = process.platform, exec = run } = {}) {

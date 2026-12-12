@@ -11,7 +11,8 @@
 //     "feeds": [{"name": "Internships", "url": "https://…/rss", "keywords": ["intern"]}],
 //     "documents": {"paths": ["~/Documents/Inbox"]},
 //     "briefing": {"hour": 8, "model": true},
-//     "notifications": {"enabled": true, "quietHours": [22, 7], "dueSoonMinutes": 60} }
+//     "notifications": {"enabled": true, "quietHours": [22, 7], "dueSoonMinutes": 60},
+//     "sync": {"url": "https://sync.example.com"} }   (device token: OPERATOR_SYNC_TOKEN or "sync")
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -63,9 +64,9 @@ export class ProactiveEngine {
    * @param {any} [o.router]               provider router, for a written briefing (optional)
    * @param {object} [o.config]            the connectors.json content (briefing, notifications)
    */
-  constructor({ client, connectors = [], notify, router = null, config = {}, fetch: fetchImpl = globalThis.fetch, now = Date.now,
+  constructor({ client, connectors = [], jobs = [], notify, router = null, config = {}, fetch: fetchImpl = globalThis.fetch, now = Date.now,
     tickMs = MIN, log = () => {} }) {
-    this.client = client; this.connectors = connectors; this.router = router; this.config = config;
+    this.client = client; this.connectors = connectors; this.jobs = jobs; this.router = router; this.config = config;
     this.fetch = fetchImpl; this.now = now; this.tickMs = tickMs; this.log = log;
     this.notify = notify === undefined ? systemNotifier() : notify;
     const n = config.notifications || {};
@@ -85,6 +86,7 @@ export class ProactiveEngine {
       const saved = (await this.client.call('kv.get', { key: `proactive:seen:${c.name}` }).catch(() => null))?.value;
       this.state.set(c.name, { seen: saved && typeof saved === 'object' ? saved : {}, nextAt: 0, failures: 0, status: { state: 'starting' } });
     }
+    for (const j of this.jobs) this.state.set(j.name, { nextAt: 0, failures: 0, status: { state: 'starting' } });
     this.notified = (await this.client.call('kv.get', { key: 'proactive:notified' }).catch(() => null))?.value || {};
     this.sub = await this.client.subscribe({ types: ['approval.requested', 'screen.signal', 'task.failed', 'item.created', 'briefing.requested'] }, (e) => {
       this.onEvent(e).catch((err) => this.log('Notification failed: ' + err.message));
@@ -112,6 +114,16 @@ export class ProactiveEngine {
       const st = this.state.get(c.name);
       if (now >= st.nextAt) await this.poll(c, st, now);
     }
+    for (const j of this.jobs) {
+      const st = this.state.get(j.name);
+      if (now >= st.nextAt) {
+        try {
+          const result = await j.run();
+          st.failures = 0; st.nextAt = now + j.intervalMs;
+          st.status = { state: 'ok', at: now, next_at: st.nextAt, result };
+        } catch (e) { this.failed(j, st, now, e); }
+      }
+    }
     await this.suggestNextSteps(now);
     await this.dueSoon(now);
     await this.maybeBriefing(now);
@@ -123,14 +135,7 @@ export class ProactiveEngine {
     let result;
     try {
       result = await c.poll({ fetch: this.fetch, now, has: (ext) => Boolean(st.seen[ext]) });
-    } catch (e) {
-      st.failures++;
-      const auth = e.status === 401 || e.status === 403;
-      st.nextAt = now + (auth ? 6 * HOUR : Math.min(6 * HOUR, c.intervalMs * 2 ** Math.min(st.failures, 6)));
-      st.status = { state: auth ? 'auth' : 'error', error: auth ? 'The token was rejected.' : String(e.message).slice(0, 200), at: now, next_at: st.nextAt };
-      this.log(`Connector ${c.name} failed: ${st.status.error}`);
-      return;
-    }
+    } catch (e) { this.failed(c, st, now, e); return; }
     st.failures = 0;
     st.nextAt = now + c.intervalMs;
     const present = new Set();
@@ -168,6 +173,15 @@ export class ProactiveEngine {
       st.saved = true;
     }
     st.status = { state: result.partial ? 'partial' : 'ok', at: now, next_at: st.nextAt, items: present.size, created, updated, resolved };
+  }
+
+  /** Backs off after a failure: exponentially, or for hours when the credentials were rejected. */
+  failed(c, st, now, e) {
+    st.failures++;
+    const auth = e.status === 401 || e.status === 403;
+    st.nextAt = now + (auth ? 6 * HOUR : Math.min(6 * HOUR, c.intervalMs * 2 ** Math.min(st.failures, 6)));
+    st.status = { state: auth ? 'auth' : 'error', error: auth ? 'The token was rejected.' : String(e.message).slice(0, 200), at: now, next_at: st.nextAt };
+    this.log(`${c.name} failed: ${st.status.error}`);
   }
 
   /**
@@ -294,7 +308,7 @@ export class ProactiveEngine {
   }
 
   async saveStatus(now) {
-    const connectors = Object.fromEntries(this.connectors.map((c) => [c.name, this.state.get(c.name)?.status || {}]));
+    const connectors = Object.fromEntries([...this.connectors, ...this.jobs].map((c) => [c.name, this.state.get(c.name)?.status || {}]));
     await this.client.call('kv.set', { key: 'proactive:status', value: { at: now, connectors } }).catch(() => {});
   }
 }

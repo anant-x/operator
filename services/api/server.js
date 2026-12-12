@@ -139,7 +139,12 @@ export function createApi({ dbPath = ':memory:', adminKey, rateLimit = { max: 12
 
   route('PUT', '/memory/:id', ({ auth, params, body }) => {
     if (!body.content || !body.type) throw new HttpError(400, 'type and content required');
-    const t = now();
+    // With updatedAt (the time of the edit on the device that made it), the newest edit wins and
+    // a copy that is not newer is ignored, so devices that pull and push the same record don't loop.
+    const edited = Number.isFinite(body.updatedAt) ? Math.min(body.updatedAt, now() + 60000) : null;
+    const cur = edited !== null ? db.prepare('SELECT updated_at FROM memories WHERE user_id=? AND id=?').get(auth.userId, params.id) : null;
+    if (cur && cur.updated_at >= edited) return [200, { ok: true, ignored: 'stale' }];
+    const t = edited ?? now();
     db.prepare(`INSERT INTO memories (id,user_id,type,content,confidence,scope,provenance,expires_at,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)
       ON CONFLICT(user_id,id) DO UPDATE SET type=excluded.type, content=excluded.content, confidence=excluded.confidence, scope=excluded.scope, provenance=excluded.provenance, expires_at=excluded.expires_at, status=excluded.status, updated_at=excluded.updated_at`)
       .run(params.id, auth.userId, body.type, String(body.content).slice(0, 4000), body.confidence ?? null, body.scope ?? null, j(body.provenance), body.expiresAt ?? null, body.status || 'active', t, t);
@@ -183,8 +188,8 @@ export function createApi({ dbPath = ':memory:', adminKey, rateLimit = { max: 12
         const d = db.prepare('SELECT * FROM dots WHERE user_id=? AND id=?').get(auth.userId, c.entity_id);
         out.dots.push(d ? { id: d.id, name: d.name, body: p(d.body), updatedAt: d.updated_at } : { id: c.entity_id, status: 'deleted' });
       } else {
-        const m = db.prepare('SELECT id,type,content,status,updated_at FROM memories WHERE user_id=? AND id=?').get(auth.userId, c.entity_id);
-        if (m) out.memories.push(m);
+        const m = db.prepare('SELECT id,type,content,status,confidence,provenance,updated_at FROM memories WHERE user_id=? AND id=?').get(auth.userId, c.entity_id);
+        if (m) out.memories.push({ ...m, provenance: p(m.provenance) });
       }
     }
     return [200, out];

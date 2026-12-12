@@ -19,6 +19,7 @@ import { migrateDesktopMemory } from './knowledge.js';
 import { browserWorker, desktopWorker, physicalDisplay, toolWorker } from './workers.js';
 import { AwarenessMonitor, linuxObserver, macObserver } from './awareness.js';
 import { buildConnectors, loadProactiveConfig, ProactiveEngine } from './proactive.js';
+import { KnowledgeSync } from './sync.js';
 
 const int = (v, d) => (Number.isFinite(Number(v)) && v !== undefined && v !== '' ? Number(v) : d);
 
@@ -89,13 +90,22 @@ export async function startHost({ env = process.env, home = env.HOME || homedir(
   }
 
   // Proactive intelligence: connectors, suggestions, notifications and the daily briefing.
-  let engine = null;
+  let engine = null, syncOwner = null;
   if (proactive) {
     try {
       const config = proactiveConfig ?? await loadProactiveConfig({ home, env });
       const built = await buildConnectors(config, { resolveKey: (p) => resolveKey(p, { env }), home, redact: (t) => redactText(t).text });
       notes.push(...built.notes);
-      engine = await new ProactiveEngine({ client, connectors: built.connectors, router, config, log, ...(notify !== undefined ? { notify } : {}), ...(fetchImpl ? { fetch: fetchImpl } : {}) }).start();
+      const jobs = [];
+      if (config.sync?.url) {
+        // Knowledge sync across devices; merging is an owner operation in the daemon.
+        try {
+          syncOwner = await connect({ role: 'owner', client: { name: 'agent-host-sync' }, env });
+          jobs.push(new KnowledgeSync({ owner: syncOwner, url: config.sync.url, token: await resolveKey('sync', { env }), types: config.sync.types,
+            ...(fetchImpl ? { fetch: fetchImpl } : {}) }));
+        } catch (e) { syncOwner?.close(); syncOwner = null; notes.push('Sync: ' + e.message); }
+      }
+      engine = await new ProactiveEngine({ client, connectors: built.connectors, jobs, router, config, log, ...(notify !== undefined ? { notify } : {}), ...(fetchImpl ? { fetch: fetchImpl } : {}) }).start();
     } catch (e) { notes.push('Proactive engine: ' + e.message); }
   }
 
@@ -111,6 +121,7 @@ export async function startHost({ env = process.env, home = env.HOME || homedir(
       stopped = true;
       monitor?.stop();
       await engine?.stop();
+      syncOwner?.close();
       await Promise.all(workers.map((w) => w.stop({ graceMs }).catch(() => {})));
       pool?.stop();
       client.close();
