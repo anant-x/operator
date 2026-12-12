@@ -67,14 +67,13 @@ export function stateStore(dir) {
   };
 }
 
-export function autopilotBridge(panel, url, { makeDriver, makeClient = (apiKey) => new Anthropic(apiKey ? { apiKey } : {}), window: win, home = homedir(), agentOptions = {} } = {}) {
+export function autopilotBridge(panel, url, { makeDriver, makeClient = (apiKey) => new Anthropic(apiKey ? { apiKey } : {}), window: win, home = homedir(), agentOptions = {}, store = stateStore(join(home, '.operator')) } = {}) {
   let agent = null;
   let current = null;            // {id, goal, settings, startedAt}
   let transcript = [];           // the Autopilot conversation: follow-up goals continue it until the owner starts a new one
   let queue = [];                // [{id, goal, settings, apiKey, fresh}]
   let interrupted = null;        // a run that was active when Operator last stopped unexpectedly
   const pending = new Map();
-  const store = stateStore(join(home, '.operator'));
   const loaded = store.read().then((s) => {
     // `active` still set means the process ended mid-run; `interrupted` is one not yet resumed or discarded.
     const left = s.active?.goal ? s.active : s.interrupted?.goal ? s.interrupted : null;
@@ -117,7 +116,11 @@ export function autopilotBridge(panel, url, { makeDriver, makeClient = (apiKey) 
         send('ask', q);
       }),
     });
-    for (const type of ['status', 'frame', 'thought', 'say', 'action', 'file', 'done', 'stopped']) run.on(type, (d) => send(type, d));
+    for (const type of ['status', 'frame', 'thought', 'say', 'action', 'file']) run.on(type, (d) => send(type, d));
+    // The panel hears that the run ended only once the saved state says so: a crash right after
+    // "done" must not bring the finished task back as interrupted.
+    let ending = null;
+    for (const type of ['done', 'stopped']) run.on(type, (d) => { ending = [type, d]; });
     run.on('checkpoint', (c) => persist(c.transcript));
     await persist(run.transcript);
     await hide(settings.hide);
@@ -126,6 +129,7 @@ export function autopilotBridge(panel, url, { makeDriver, makeClient = (apiKey) 
       if (agent === run) { agent = null; current = null; }
       cancelPending();
       await persist();
+      if (ending) send(...ending);
       const next = queue.shift();
       if (next && !run.stopReasonIsOwner) {
         send('queue', { queue: publicQueue(), starting: { id: next.id, goal: next.goal } });

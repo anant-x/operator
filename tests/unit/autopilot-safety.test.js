@@ -6,7 +6,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile, mkdir, appendFile } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Autopilot, estimateCost } from '../../apps/desktop/autopilot/agent.js';
-import { autopilotBridge, pickModel, runSettings } from '../../apps/desktop/autopilot/bridge.js';
+import { autopilotBridge, pickModel, runSettings, stateStore } from '../../apps/desktop/autopilot/bridge.js';
 import { fakeDriver } from '../../apps/desktop/autopilot/drivers.js';
 import { ExecutionPolicy, normalizePolicy, containsCardNumber, luhn } from '../../apps/desktop/autopilot/policy.js';
 import { ChangeWatcher, compareGrids, toGrid, gridOf, describeChange } from '../../apps/desktop/autopilot/change.js';
@@ -362,7 +362,10 @@ test('goals sent while Autopilot runs are queued and run in order, not rejected'
     async (body) => { goals.push(body.messages[0].content[0].text); await first.p; return complete('A done'); }, verdict(true),
     (body) => { goals.push(body.messages[0].content[0].text); return complete('B done'); }, verdict(true),
   ]);
-  const call = autopilotBridge(panel, panel.frame.url(), { makeDriver: () => fakeDriver(), makeClient: () => client, home, agentOptions: { settleMs: 0 } });
+  // A slow disk: the panel must not hear "done" before the saved state says the task is over.
+  const real = stateStore(join(home, '.operator'));
+  const store = { ...real, write: async (state) => { await new Promise((r) => setTimeout(r, 30)); return real.write(state); } };
+  const call = autopilotBridge(panel, panel.frame.url(), { makeDriver: () => fakeDriver(), makeClient: () => client, home, store, agentOptions: { settleMs: 0 } });
   const req = (r) => call({ page: panel, frame: panel.frame }, r);
   try {
     assert.equal((await req({ kind: 'start', goal: 'Task A', hide: false })).queued, undefined);
