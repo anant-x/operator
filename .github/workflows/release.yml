@@ -17,6 +17,10 @@ on:
         type: choice
         options: [stable, nightly]
         default: stable
+      allow_unsigned:
+        description: Publish even though release signing is not set up (the build cannot update itself)
+        type: boolean
+        default: false
 permissions:
   contents: write
 concurrency:
@@ -57,6 +61,32 @@ jobs:
           elif [ "${{ github.event_name }}" = schedule ] && [ "${{ steps.v.outputs.changed }}" != true ]; then
             echo "needed=false" >> "$GITHUB_OUTPUT"; echo "Nothing changed since v${{ steps.v.outputs.previous }}."
           else echo "needed=true" >> "$GITHUB_OUTPUT"; fi
+      # Installed copies update only from builds that carry the update public key and a feed signed with its private
+      # key, so a release without them strands everyone who installs it. Checked before anything is built.
+      - name: Check release signing
+        if: steps.n.outputs.needed == 'true'
+        env:
+          OPERATOR_UPDATE_PRIVATE_KEY: ${{ secrets.OPERATOR_UPDATE_PRIVATE_KEY }}
+          OPERATOR_UPDATE_PUBLIC_KEY: ${{ vars.OPERATOR_UPDATE_PUBLIC_KEY }}
+          MAC_SIGNING_P12: ${{ secrets.MAC_SIGNING_P12 }}
+          MAC_SIGNING_PASSWORD: ${{ secrets.MAC_SIGNING_PASSWORD }}
+          MAC_SIGNING_IDENTITY: ${{ vars.MAC_SIGNING_IDENTITY }}
+          ALLOW_UNSIGNED: ${{ inputs.allow_unsigned == true }}
+        run: |
+          if [ "$ALLOW_UNSIGNED" = true ]; then
+            echo "::warning::Publishing without checking release signing: if it is not set up, this build cannot update itself."; exit 0
+          fi
+          fail() { echo "::error::Release signing is not ready: $1. Run 'bash scripts/release/setup-signing.sh' once on your Mac (it needs gh, openssl and node). Nothing was built or published."; exit 1; }
+          node scripts/release/manifest.js check || fail "the update signing key"
+          [ -n "$MAC_SIGNING_P12" ] && [ -n "$MAC_SIGNING_PASSWORD" ] || fail "the secrets MAC_SIGNING_P12 and MAC_SIGNING_PASSWORD are not set"
+          [ -n "$MAC_SIGNING_IDENTITY" ] || fail "the variable MAC_SIGNING_IDENTITY is not set"
+          p12=$(mktemp); trap 'rm -f "$p12"' EXIT
+          printf '%s' "$MAC_SIGNING_P12" | base64 -d > "$p12" 2>/dev/null || fail "MAC_SIGNING_P12 is not base64"
+          subject=$( { openssl pkcs12 -in "$p12" -passin env:MAC_SIGNING_PASSWORD -nokeys -clcerts 2>/dev/null \
+            || openssl pkcs12 -legacy -in "$p12" -passin env:MAC_SIGNING_PASSWORD -nokeys -clcerts 2>/dev/null; } | openssl x509 -noout -subject 2>/dev/null) \
+            || fail "MAC_SIGNING_P12 does not open with MAC_SIGNING_PASSWORD"
+          case "$subject" in *"$MAC_SIGNING_IDENTITY"*) ;; *) fail "the certificate ($subject) is not '$MAC_SIGNING_IDENTITY'" ;; esac
+          echo "Release signing is ready: $subject"
 
   verify:
     needs: plan
