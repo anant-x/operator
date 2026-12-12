@@ -433,3 +433,31 @@ test('after a crash, the interrupted run is offered for resume with its transcri
     assert.equal((await req({ kind: 'status' })).interrupted, null);
   } finally { await rm(home, { recursive: true, force: true }); }
 });
+
+test('an update pauses the open run as interrupted, keeps the queue and starts nothing new', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'autopilot-bridge-'));
+  const panel = fakePanel();
+  const client = scripted([
+    (_b, opts) => new Promise((_, reject) => opts.signal.addEventListener('abort', () => reject(Object.assign(Error('aborted'), { name: 'AbortError' })))),
+  ]);
+  const call = autopilotBridge(panel, panel.frame.url(), { makeDriver: () => fakeDriver(), makeClient: () => client, home, agentOptions: { settleMs: 0 } });
+  const req = (r) => call({ page: panel, frame: panel.frame }, r);
+  try {
+    assert.equal(call.busy(), false);
+    await req({ kind: 'start', goal: 'Book the dentist', hide: false });
+    await req({ kind: 'start', goal: 'Then file the receipt', hide: false });
+    assert.equal(call.busy(), true);
+    await call.suspend('Operator is installing an update.');
+    assert.equal(call.busy(), false);
+    const saved = JSON.parse(await readFile(join(home, '.operator', 'autopilot-state.json'), 'utf8'));
+    assert.equal(saved.active, null);
+    assert.match(saved.interrupted.goal, /Book the dentist/);
+    assert.deepEqual(saved.queue.map((q) => q.goal), ['Then file the receipt'], 'the queue is kept, not started');
+    assert.equal(client.requests.length, 1, 'the queued goal did not start');
+    // After the restart (a new bridge over the same state) the run is offered for resume.
+    const p2 = fakePanel();
+    const status = await autopilotBridge(p2, p2.frame.url(), { makeDriver: () => fakeDriver(), makeClient: () => client, home })({ page: p2, frame: p2.frame }, { kind: 'status' });
+    assert.match(status.interrupted.goal, /Book the dentist/);
+    assert.equal(status.running, false);
+  } finally { await rm(home, { recursive: true, force: true }); }
+});

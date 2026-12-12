@@ -145,7 +145,7 @@ export function autopilotBridge(panel, url, { makeDriver, makeClient = (apiKey) 
     return { platform: driver.platform };
   }
 
-  return async ({ page, frame }, request = {}) => {
+  const handler = async ({ page, frame }, request = {}) => {
     if (page !== panel || frame !== panel.mainFrame() || frame.url() !== url) throw Error('Dedicated Operator panel only.');
     await loaded;
     switch (request.kind) {
@@ -223,6 +223,24 @@ export function autopilotBridge(panel, url, { makeDriver, makeClient = (apiKey) 
       default: throw Error('Unknown Autopilot request.');
     }
   };
+  /** True while an Autopilot run is open: an update waits for it. */
+  handler.busy = () => Boolean(agent);
+  /**
+   * Stops the open run for an update without losing it: it is kept as interrupted (the panel
+   * offers to resume it after the restart) and the queue stays paused.
+   */
+  handler.suspend = async (reason = 'Operator is restarting.') => {
+    await loaded;
+    const run = agent;
+    if (!run) return;
+    interrupted = { ...current, transcript: (run.transcript || transcript).slice(-30) };
+    run.stopReasonIsOwner = true;
+    stop(reason);
+    const end = Date.now() + 15000;
+    while (agent === run && Date.now() < end) await new Promise((r) => setTimeout(r, 50));
+    await persist();
+  };
+  return handler;
 }
 
 function clamp(v, lo, hi, fallback) {

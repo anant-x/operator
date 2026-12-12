@@ -652,6 +652,23 @@
           </div>
           <span class="save-msg" id="settings-save-msg"></span>
         </form>
+        <div class="settings-form" id="updates-section">
+          <h3>Updates</h3>
+          <p class="hint" id="update-state" role="status">Updates come with the Operator app.</p>
+          <label>Update channel
+            <select id="update-channel" disabled>
+              <option value="stable">Stable</option>
+              <option value="nightly">Nightly (each change that passed every test)</option>
+            </select>
+          </label>
+          <label class="checkbox-row"><input type="checkbox" id="update-auto" disabled /><span>Install updates automatically when Operator is idle</span></label>
+          <div class="field-grid">
+            <button type="button" class="btn btn-secondary" id="update-check" disabled>Check for Updates</button>
+            <button type="button" class="btn btn-primary hidden" id="update-install">Install Now</button>
+          </div>
+          <button type="button" class="btn btn-xs btn-secondary hidden" id="update-rollback"></button>
+          <details><summary>Update history</summary><ul class="hint" id="update-history"></ul></details>
+        </div>
       </div>
     </div>
 
@@ -747,5 +764,6 @@
   <script type="module" src="mac.js"></script>
   <script type="module" src="autopilot.js"></script>
   <script type="module" src="core.js"></script>
+  <script type="module" src="updates.js"></script>
   </body>
 </html>
