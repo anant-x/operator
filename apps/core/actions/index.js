@@ -1,0 +1,230 @@
+// Application actions: what Operator does in other systems, as typed operations rather than raw
+// HTTP from a model. For each one the harness
+//   1. checks the input against the action's schema,
+//   2. asks the daemon's standing policy (category, merchant/domain, amount): never the model,
+//   3. adds the credential from the OS credential store (the model never sees it),
+//   4. runs it under the action journal, so a crash or a retry never does it twice blindly,
+//   5. verifies it independently against the system it changed (the event's new time, the message
+//      in the Sent folder, the branch at the pushed commit), and records that evidence,
+//   6. when an interrupted attempt left the outcome unknown, settles it the same way, from the
+//      system's own records, before anything is tried again.
+// Read-only actions (lists, statuses, logs) skip 2, 4 and 5.
+import { createHash } from 'node:crypto';
+import { homedir } from 'node:os';
+import { Credentials } from './credentials.js';
+import { ApiError } from './http.js';
+import { githubActions, GitHub } from './github.js';
+import { googleActions, Google } from './google.js';
+import { declarativeActions } from './declarative.js';
+
+export { ApiError } from './http.js';
+export { Credentials } from './credentials.js';
+
+/** Stable JSON (sorted keys), so the same input always gives the same idempotency key. */
+export function stable(v) {
+  if (Array.isArray(v)) return `[${v.map(stable).join(',')}]`;
+  if (v && typeof v === 'object') return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stable(v[k])}`).join(',')}}`;
+  return JSON.stringify(v ?? null);
+}
+const digest = (v) => createHash('sha256').update(stable(v)).digest('hex').slice(0, 20);
+
+/** Checks a value against the small JSON-schema subset actions use. Returns a list of problems. */
+export function validate(schema, value, path = 'input') {
+  const out = [];
+  if (!schema) return out;
+  const t = schema.type;
+  if (t === 'object') {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return [`${path} must be an object`];
+    for (const k of schema.required || []) if (value[k] === undefined || value[k] === null || value[k] === '') out.push(`${path}.${k} is required`);
+    for (const [k, v] of Object.entries(value)) {
+      const s = schema.properties?.[k];
+      if (!s) { if (schema.additionalProperties === false) out.push(`${path}.${k} is not allowed`); continue; }
+      if (v !== undefined && v !== null) out.push(...validate(s, v, `${path}.${k}`));
+    }
+    return out;
+  }
+  if (t === 'string') {
+    if (typeof value !== 'string') return [`${path} must be a string`];
+    if (schema.maxLength && value.length > schema.maxLength) out.push(`${path} is longer than ${schema.maxLength}`);
+    if (schema.enum && !schema.enum.includes(value)) out.push(`${path} must be one of ${schema.enum.join(', ')}`);
+    if (schema.pattern && !new RegExp(schema.pattern).test(value)) out.push(`${path} has the wrong format`);
+    return out;
+  }
+  if (t === 'number' || t === 'integer') {
+    if (typeof value !== 'number' || !Number.isFinite(value) || (t === 'integer' && !Number.isInteger(value))) return [`${path} must be a${t === 'integer' ? 'n integer' : ' number'}`];
+    if (schema.minimum !== undefined && value < schema.minimum) out.push(`${path} must be at least ${schema.minimum}`);
+    if (schema.maximum !== undefined && value > schema.maximum) out.push(`${path} must be at most ${schema.maximum}`);
+    return out;
+  }
+  if (t === 'boolean') return typeof value === 'boolean' ? out : [`${path} must be true or false`];
+  if (t === 'array') {
+    if (!Array.isArray(value)) return [`${path} must be a list`];
+    if (schema.maxItems && value.length > schema.maxItems) out.push(`${path} has more than ${schema.maxItems} items`);
+    value.forEach((v, i) => out.push(...validate(schema.items, v, `${path}[${i}]`)));
+    return out;
+  }
+  return out;
+}
+
+export class NotAuthorizedError extends Error {
+  constructor(message, { pending = null, denied = false } = {}) { super(message); this.name = 'NotAuthorized'; this.pending = pending; this.denied = denied; }
+}
+
+export class ActionRunner {
+  /**
+   * @param {object} o
+   * @param {Credentials} [o.credentials]
+   * @param {Function} [o.fetch]
+   * @param {string} [o.home]
+   * @param {object} [o.config]   connectors.json "actions": {github: {api, gitBase, pushToOwnPullRequests}, google: {...}}
+   * @param {any[]} [o.connectors] enabled generated connector specs (from the daemon's registry)
+   */
+  constructor({ credentials, fetch: fetchImpl = globalThis.fetch, home = homedir(), config = {}, connectors = [], now = Date.now, log = () => {}, exec, loadConnectors = null, refreshMs = 60000 } = {}) {
+    this.credentials = credentials || new Credentials({ fetch: fetchImpl });
+    this.fetch = fetchImpl; this.home = home; this.config = config; this.now = now; this.log = log;
+    this.loadConnectors = loadConnectors; this.refreshMs = refreshMs; this.loadedAt = 0;
+    this.apis = {
+      github: new GitHub({ credentials: this.credentials, fetch: fetchImpl, home, ...(config.github || {}), exec }),
+      google: new Google({ credentials: this.credentials, fetch: fetchImpl, ...(config.google || {}) }),
+    };
+    this.defs = new Map();
+    for (const d of [...githubActions(), ...googleActions()]) this.defs.set(d.name, d);
+    this.setConnectors(connectors);
+  }
+
+  /** Replaces the generated connectors' actions (called when the owner enables or disables one). */
+  setConnectors(specs) {
+    for (const name of [...this.defs.keys()]) if (name.startsWith('connector.')) this.defs.delete(name);
+    for (const d of declarativeActions(specs, { credentials: this.credentials, fetch: this.fetch })) this.defs.set(d.name, d);
+  }
+
+  /** Reloads the enabled generated connectors from the daemon (at most once a minute). */
+  async refresh({ force = false } = {}) {
+    if (!this.loadConnectors || (!force && this.now() - this.loadedAt < this.refreshMs)) return;
+    try { this.setConnectors(await this.loadConnectors()); this.loadedAt = this.now(); }
+    catch (e) { this.log(`Generated connectors not loaded: ${e.message}`); }
+  }
+
+  has(name) { return this.defs.has(name); }
+  changes(name) { const d = this.defs.get(name); return Boolean(d && !d.read); }
+  def(name) {
+    const d = this.defs.get(name);
+    if (!d) throw new ApiError(`Unknown action ${name}. Available: ${[...this.defs.keys()].join(', ')}`);
+    return d;
+  }
+
+  /** Descriptions for a model: name, what it does, its input, and whether it changes anything. */
+  describe({ prefix } = {}) {
+    return [...this.defs.values()].filter((d) => !prefix || prefix.some((p) => d.name.startsWith(p)))
+      .map((d) => ({ name: d.name, description: d.description, input_schema: d.input, changes: !d.read }));
+  }
+
+  /**
+   * Runs an action.
+   * @param {string} name
+   * @param {object} input
+   * @param {object} env
+   * @param {Function} env.authorize  (req) => Promise<void>; throws when not authorized
+   * @param {Function} env.act        the journal: (kind, intent, fn, {key, verify}) => {duplicate, action, result}
+   * @param {Function} [env.reconcile] (actionId, outcome, evidence) => Promise
+   * @param {string} env.key          a stable prefix for idempotency (the task or problem and attempt)
+   * @returns {Promise<{ok:boolean, result:any, verification:{ok:boolean, detail:string, evidence:any}|null, duplicate?:boolean, reconciled?:string}>}
+   */
+  async run(name, input = {}, env) {
+    const def = this.def(name);
+    const problems = validate(def.input, input);
+    if (problems.length) throw new ApiError(`${name}: ${problems.join('; ')}`);
+    const api = def.api || this.apis[def.connector];
+    if (def.read) return { ok: true, result: await def.run(api, input, this, env), verification: null, read: true };
+    const req = await def.authorize(api, input, this);
+    await env.authorize({ app: def.connector, ...req, summary: String(req.summary).slice(0, 900) });
+    const key = `${env.key}:${name}:${digest(def.key ? def.key(input) : input)}`;
+    const intent = { describe: String(req.summary).slice(0, 300), action: name, input: redact(input) };
+    let verification = null;
+    const verify = async (result) => {
+      verification = await def.verify(api, input, result, this).catch((e) => ({ ok: false, detail: `could not verify: ${e.message}` }));
+      return { verified: verification.ok, evidence: { detail: verification.detail, ...(verification.evidence || {}) } };
+    };
+    for (let round = 0; round < 2; round++) {
+      try {
+        const done = await env.act(`action.${name}`, intent, () => def.run(api, input, this, env), { key, verify });
+        if (done.duplicate) {
+          // It already happened (an earlier attempt): check the world again rather than trust the record.
+          await verify(done.result);
+          return { ok: verification.ok, result: done.result, verification, duplicate: true };
+        }
+        return { ok: true, result: done.result, verification };
+      } catch (e) {
+        if (e?.name !== 'ReconcileRequired' || !def.reconcile || !env.reconcile || round) throw e;
+        // An interrupted attempt: look at the system's own records before doing anything again.
+        const r = await def.reconcile(api, input, this).catch((err) => ({ outcome: 'unknown', evidence: err.message }));
+        await env.reconcile(e.action.id, r.outcome, r.evidence ?? null);
+        if (r.outcome === 'happened') {
+          await verify(r.result ?? null);
+          return { ok: verification.ok, result: r.result ?? null, verification, reconciled: 'happened' };
+        }
+        if (r.outcome !== 'not_happened') throw e;
+        // Not done: the journal lets the action run again.
+      }
+    }
+    throw new ApiError(`${name} could not be settled`);
+  }
+
+  /**
+   * Settles a journal action left uncertain by an interrupted attempt, from the system's own
+   * records (the branch on GitHub, the message in Sent, the event's time). Returns
+   * {outcome, evidence}, or null when the action cannot be checked this way.
+   */
+  async settle(action) {
+    const name = action?.intent?.action || String(action?.kind || '').replace(/^action\./, '');
+    const def = this.defs.get(name);
+    if (!def?.reconcile || !action.intent?.input) return null;
+    const r = await def.reconcile(def.api || this.apis[def.connector], action.intent.input, this).catch((e) => ({ outcome: 'unknown', evidence: e.message }));
+    return { outcome: r.outcome, evidence: typeof r.evidence === 'string' ? r.evidence : JSON.stringify(r.evidence ?? null) };
+  }
+}
+
+/**
+ * Inputs as recorded in the journal: nothing that looks like a secret. Kept whole otherwise
+ * (schemas bound their size), because settling an interrupted action reads them back.
+ */
+function redact(input) {
+  const out = {};
+  for (const [k, v] of Object.entries(input || {})) out[k] = /token|secret|password|key$/i.test(k) ? '[redacted]' : v;
+  return out;
+}
+
+/**
+ * The journal and authorization for actions the intelligence engine runs itself (no agent task):
+ * an `ask` does not wait; it raises NotAuthorizedError with the pending approval, so the problem
+ * can wait for the owner.
+ */
+export function engineEnv(client, { key, problemId, kind, summary: context = '', worker = 'intelligence' }) {
+  return {
+    key,
+    async authorize(req) {
+      const d = await client.call('authz.check', { ...req, kind, goal: context, problem_id: problemId, create_approval: true, expires_ms: 3 * 86400000, default: 'ask' });
+      if (d.decision === 'allow') return d;
+      if (d.decision === 'deny') throw new NotAuthorizedError(`${d.reason} (${req.category}: ${req.summary})`, { denied: true });
+      throw new NotAuthorizedError(`Waiting for the owner: ${req.summary}`, { pending: d.approval_id });
+    },
+    async act(kindName, intent, fn, { key: k, verify } = {}) {
+      const begun = await client.call('journal.begin', { kind: kindName, intent: { ...intent, problem: problemId }, idempotency_key: k, consequential: true });
+      if (begun.duplicate) return { duplicate: true, action: begun.action, result: begun.action.result };
+      if (begun.reconcile) { const e = new Error(`${kindName} may already have happened`); e.name = 'ReconcileRequired'; e.action = begun.action; throw e; }
+      let result;
+      try { result = await fn(begun.action); }
+      catch (e) {
+        await client.call('journal.update', { id: begun.action.id, status: e?.uncertain ? 'uncertain' : 'failed', error: String(e?.message || e).slice(0, 2000) }).catch(() => {});
+        throw e;
+      }
+      await client.call('journal.update', { id: begun.action.id, status: 'succeeded', result: result ?? null });
+      if (verify) {
+        const v = await verify(result).catch((e) => ({ verified: false, evidence: e.message }));
+        await client.call('journal.verify', { id: begun.action.id, verified: Boolean(v.verified), evidence: v.evidence ?? null, by: worker }).catch(() => {});
+      }
+      return { duplicate: false, action: begun.action, result };
+    },
+    reconcile: (id, outcome, evidence) => client.call('journal.reconcile', { id, outcome, evidence }),
+  };
+}

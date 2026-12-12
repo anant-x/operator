@@ -21,6 +21,7 @@ import { AwarenessMonitor, linuxObserver, macObserver } from './awareness.js';
 import { buildConnectors, loadProactiveConfig, ProactiveEngine } from './proactive.js';
 import { KnowledgeSync } from './sync.js';
 import { IntelligenceEngine } from './intelligence/engine.js';
+import { ActionRunner, Credentials } from './actions/index.js';
 
 const int = (v, d) => (Number.isFinite(Number(v)) && v !== undefined && v !== '' ? Number(v) : d);
 
@@ -39,7 +40,7 @@ export async function startHost({ env = process.env, home = env.HOME || homedir(
   virtualDisplays = int(env.OPERATOR_VIRTUAL_DISPLAYS, 0), browserCapacity = int(env.OPERATOR_BROWSER_AGENTS, 3),
   toolCapacity = int(env.OPERATOR_TOOL_AGENTS, 4), invoke, anthropic, router, physical, launch, settings = {},
   monitorSeconds = int(env.OPERATOR_MONITOR_SECONDS, 5), observer, proactive = env.OPERATOR_PROACTIVE !== '0', proactiveConfig, notify, fetch: fetchImpl,
-  intelligence = env.OPERATOR_INTELLIGENCE !== '0',
+  intelligence = env.OPERATOR_INTELLIGENCE !== '0', actions,
   log = (m) => console.error(m) } = {}) {
   const client = await connect({ role: 'agent', client: { name: 'agent-host', pid: process.pid }, env });
 
@@ -58,11 +59,24 @@ export async function startHost({ env = process.env, home = env.HOME || homedir(
     anthropic = key || env.ANTHROPIC_AUTH_TOKEN ? new Anthropic(key ? { apiKey: key } : {}) : null;
   }
 
-  const workers = [];
   const notes = [];
+  let engine = null, syncOwner = null, intel = null, config = proactiveConfig ?? null;
+  try { config ??= await loadProactiveConfig({ home, env }); }
+  catch (e) { notes.push('connectors.json: ' + e.message); config = {}; }
+
+  // Application actions (GitHub, Google Calendar and Gmail, and generated connectors the owner
+  // enabled): credentials come from the environment or the OS credential store, never a model.
+  if (actions === undefined) {
+    actions = new ActionRunner({ home, config: config?.actions || {}, log, ...(fetchImpl ? { fetch: fetchImpl } : {}),
+      credentials: new Credentials({ env, ...(fetchImpl ? { fetch: fetchImpl } : {}) }),
+      loadConnectors: () => client.call('connector.list', { status: ['enabled'] }) });
+    await actions.refresh({ force: true });
+  }
+
+  const workers = [];
   let pool = null;
   if (tool) {
-    if (Object.keys(router.providers).length) workers.push(toolWorker(client, { router, home, capacity: toolCapacity }));
+    if (Object.keys(router.providers).length) workers.push(toolWorker(client, { router, home, capacity: toolCapacity, actions }));
     else notes.push('Tool agents (api, research, communication, development) need a model provider key.');
   }
   if (anthropic) {
@@ -92,11 +106,6 @@ export async function startHost({ env = process.env, home = env.HOME || homedir(
   }
 
   // Proactive intelligence: connectors, suggestions, notifications and the daily briefing.
-  let engine = null, syncOwner = null, intel = null, config = proactiveConfig ?? null;
-  if (proactive || intelligence) {
-    try { config ??= await loadProactiveConfig({ home, env }); }
-    catch (e) { notes.push('connectors.json: ' + e.message); config = {}; }
-  }
   if (proactive) {
     try {
       const built = await buildConnectors(config, { resolveKey: (p) => resolveKey(p, { env }), home, redact: (t) => redactText(t).text });
@@ -119,7 +128,7 @@ export async function startHost({ env = process.env, home = env.HOME || homedir(
   // Personal intelligence: the world model, permanent objectives and the problem-solving loop.
   if (intelligence && config?.intelligence?.enabled !== false) {
     try {
-      intel = await new IntelligenceEngine({ client, router, config: config?.intelligence || {}, home, log }).start();
+      intel = await new IntelligenceEngine({ client, router, config: config?.intelligence || {}, home, log, actions }).start();
     } catch (e) { notes.push('Intelligence: ' + e.message); }
   }
   const summary = workers.map((w) => ({ name: w.name, kinds: w.kinds, capacity: w.capacity, capabilities: w.capabilities }));
@@ -127,7 +136,7 @@ export async function startHost({ env = process.env, home = env.HOME || homedir(
 
   let stopped = false;
   return {
-    client, router, workers, pool, notes, anthropic, monitor, engine, intelligence: intel,
+    client, router, workers, pool, notes, anthropic, monitor, engine, intelligence: intel, actions,
     async stop({ graceMs = 10000 } = {}) {
       if (stopped) return;
       stopped = true;
