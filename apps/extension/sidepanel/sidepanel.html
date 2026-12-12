@@ -261,10 +261,19 @@
           <div class="ap-actions">
             <button type="button" class="btn btn-lux" id="ap-start"><span class="lux-glyph" aria-hidden="true">◆</span> Engage Autopilot</button>
             <button type="button" class="btn btn-danger-lux hidden" id="ap-stop">■ Stop</button>
+            <button type="button" class="btn btn-secondary hidden" id="ap-queue" title="Run this goal after the current one finishes">＋ Queue next</button>
             <button type="button" class="btn btn-secondary" id="ap-new" title="Forget this conversation and start fresh">New conversation</button>
             <button type="button" class="btn btn-secondary" id="ap-handoff-open">Ask ChatGPT</button>
           </div>
           <p class="ap-status" id="ap-status" role="status">Checking this computer…</p>
+          <div class="ap-resume hidden" id="ap-resume" role="alert">
+            <p class="hint" id="ap-resume-text"></p>
+            <div class="ap-actions">
+              <button type="button" class="btn btn-lux" id="ap-resume-go">Resume</button>
+              <button type="button" class="btn btn-secondary" id="ap-resume-discard">Discard</button>
+            </div>
+          </div>
+          <ol class="ap-queue-list hidden" id="ap-queue-list" aria-label="Queued Autopilot tasks"></ol>
         </section>
 
         <section class="apple-card lux-card hidden" id="ap-live">

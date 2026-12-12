@@ -13,7 +13,8 @@ import { PolyUCanvasClient, normalizeCanvasUrl } from './canvas/canvasClient.js'
 import { parseDocument } from '../shared/files/documentParser.js';
 import { parseDomainList } from '../shared/policy/policyEngine.js';
 import { searchChats } from '../shared/memory.js';
-import { connectMail, disconnectMail, searchMail } from './connectors/gmail.js';
+import { connectMail, disconnectMail, readMail, searchMail } from './connectors/gmail.js';
+import { frameSnapshot, pickFrames } from '../shared/frames.js';
 import { makeClip, attachClip } from './media.js';
 import { suggestions } from './intelligence/briefing.js';
 import { DeviceWorker } from './sync/deviceWorker.js';
@@ -105,16 +106,30 @@ async function waitForTabComplete(tabId, timeoutMs = 10000) {
   });
 }
 
+// Only the top frame runs the agent's content script; pin every message to it so an injected
+// child frame can never answer in its place.
+const TOP_FRAME = { frameId: 0 };
+
+/** Text and controls inside embedded iframes, read-only. Empty when there are none or they cannot be read. */
+async function readFrames(tabId) {
+  try {
+    const results = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: frameSnapshot });
+    return pickFrames(results);
+  } catch {
+    return [];
+  }
+}
+
 async function ensureContentScripts(tabId) {
   try {
-    const ping = await chrome.tabs.sendMessage(tabId, { type: MSG_TYPE.CS_PING });
+    const ping = await chrome.tabs.sendMessage(tabId, { type: MSG_TYPE.CS_PING }, TOP_FRAME);
     if (ping?.ok) return;
   } catch {
     // Content script not yet injected
   }
 
   await chrome.scripting.executeScript({
-    target: { tabId },
+    target: { tabId, frameIds: [0] },
     files: ['content/domObserver.js', 'content/actionExecutor.js', 'content/chatAdapters.js', 'content/contentScript.js','media/upload.js'],
   });
 }
@@ -123,7 +138,7 @@ async function sendTabMessageWithRetry(tabId, payload) {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       await ensureContentScripts(tabId);
-      return await chrome.tabs.sendMessage(tabId, payload);
+      return await chrome.tabs.sendMessage(tabId, payload, TOP_FRAME);
     } catch (err) {
       if (attempt === 1 || payload.type === MSG_TYPE.CS_EXECUTE) throw err;
       await waitForTabComplete(tabId, 5000);
@@ -252,7 +267,12 @@ const chromeBrowserAdapter = {
     if (!response?.ok) {
       throw new Error(response?.error || 'Failed to observe tab.');
     }
-    return response.observation;
+    const observation = response.observation;
+    if (observation?.iframeCount > 0) {
+      const frames = await readFrames(tabId);
+      if (frames.length) observation.frames = frames;
+    }
+    return observation;
   },
 
   /** Screenshot of the visible viewport (only possible for the foreground tab). Used when Vision is enabled. */
@@ -260,8 +280,8 @@ const chromeBrowserAdapter = {
     return (await chrome.runtime.sendMessage({ type: 'OPERATOR_SCREEN_FRAME', taskId }).catch(() => null))?.frame || null;
   },
   mailConnected: async () => Boolean((await chrome.storage.local.get('operator_mail_connected')).operator_mail_connected),
-  searchMail, makeClip,
-  attachClip(tabId, task) { return attachClip(tabId, task, (id, msg) => chrome.tabs.sendMessage(id, msg)); },
+  searchMail, readMail, makeClip,
+  attachClip(tabId, task) { return attachClip(tabId, task, (id, msg) => chrome.tabs.sendMessage(id, msg, TOP_FRAME)); },
 
   async captureTab(tabId) {
     const tab = await chrome.tabs.get(tabId).catch(() => null);

@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Autopilot, estimateCost, safeName } from '../../apps/desktop/autopilot/agent.js';
+import { MemoryStore } from '../../apps/desktop/autopilot/memory.js';
 import { fakeDriver } from '../../apps/desktop/autopilot/drivers.js';
 import { fitSize, parseCombo, parseMods, toPhysical, toShot, regionToPhysical } from '../../apps/desktop/autopilot/screen.js';
 
@@ -11,6 +12,11 @@ const use = (name, input = {}, id = name + Math.random().toString(36).slice(2, 7
 const tool = (name, input = {}, id = name + Math.random().toString(36).slice(2, 7)) => ({ type: 'tool_use', id, name, input });
 const reply = (content, stop_reason = content.some((b) => b.type === 'tool_use') ? 'tool_use' : 'end_turn') =>
   ({ model: 'claude-opus-5-5', content, stop_reason, usage: { input_tokens: 1000, output_tokens: 100 } });
+// The model claims completion, then the independent verifier rules on it.
+const complete = (summary, evidence = 'visible on screen', id = 'tc' + Math.random().toString(36).slice(2, 7)) =>
+  reply([{ type: 'tool_use', id, name: 'task_complete', input: { summary, evidence } }]);
+const verdict = (verified, reason = verified ? 'The screen shows it.' : 'Nothing on screen shows it.') =>
+  reply([{ type: 'text', text: JSON.stringify({ verified, reason }) }]);
 
 function scripted(responses) {
   const requests = [];
@@ -66,11 +72,13 @@ test('key combos normalise model key names', () => {
 test('autopilot runs a batch of computer actions, echoes toolset_name and returns a fresh screenshot', async () => {
   const h = await harness([
     reply([{ type: 'thinking', thinking: 'Open the search box' }, use('left_click', { coordinate: [960, 540] }), use('type', { text: 'hello\nworld' }), use('key', { text: 'Return' })]),
-    reply([{ type: 'text', text: 'Searched for hello.' }]),
+    complete('Searched for hello.', 'Results for hello are listed'),
+    verdict(true),
   ]);
   try {
     const result = await h.agent.run('search hello');
     assert.equal(result.ok, true);
+    assert.equal(result.verified, true);
     assert.equal(result.summary, 'Searched for hello.');
     const click = h.driver.log.find((l) => l.op === 'click');
     assert.deepEqual(click.pt, { x: 1280, y: 720 }, '2560x1440 display mapped from 1920x1080 screenshot');
@@ -176,11 +184,12 @@ test('remember, open and screenshots stay local and refuse secrets', async () =>
     assert.match(res[2].content, /Opened/);
     assert.equal(res[3].is_error, true);
     assert.match(res[4].content, /Downloads[\/\\]Operator[\/\\]_?\.?.*evil\.jpg/);
-    assert.deepEqual(JSON.parse(await readFile(join(h.home, '.operator', 'autopilot-memory.json'), 'utf8')), ['Prefers dark mode']);
+    const lines = (await readFile(join(h.home, '.operator', 'autopilot-memory.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
+    assert.ok(lines.some((r) => r.text === 'Prefers dark mode' && r.source === 'remember'));
+    assert.ok(!lines.some((r) => /hunter2/.test(r.text)), 'secrets never reach disk');
     assert.ok(h.client.requests[0].system.length > 100);
-    const h2 = await harness([reply([{ type: 'text', text: 'hi' }])], { agent: {} });
-    h2.agent.memoryFile = join(h.home, '.operator', 'autopilot-memory.json');
-    await h2.agent.run('x');
+    const h2 = await harness([reply([{ type: 'text', text: 'hi' }])], { agent: { memory: new MemoryStore(join(h.home, '.operator')) } });
+    await h2.agent.run('switch the editor theme');
     assert.match(h2.client.requests[0].system, /Prefers dark mode/);
     await h2.cleanup();
   } finally { await h.cleanup(); }
@@ -189,11 +198,11 @@ test('remember, open and screenshots stay local and refuse secrets', async () =>
 });
 
 test('a follow-up run continues the earlier conversation instead of starting blank', async () => {
-  const h = await harness([reply([{ type: 'text', text: 'Opened WhatsApp and sent Ada "hello".' }])]);
+  const h = await harness([complete('Opened WhatsApp and sent Ada "hello".'), verdict(true)]);
   await h.agent.run('Send Ada hello on WhatsApp');
   const history = h.agent.transcript;
   assert.deepEqual(history.map((m) => m.role), ['user', 'assistant']);
-  const next = await harness([reply([{ type: 'text', text: 'Told her you are on your way.' }])], { agent: { history } });
+  const next = await harness([complete('Told her you are on your way.'), verdict(true)], { agent: { history } });
   await next.agent.run("now tell her I'm on my way");
   const first = next.client.requests[0].messages[0].content[0].text;
   assert.match(first, /EARLIER IN THIS CONVERSATION/);

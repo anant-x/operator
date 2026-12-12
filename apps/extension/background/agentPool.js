@@ -134,6 +134,7 @@ export class ScopedBrowser {
   reloadTab(id) { return this.base.reloadTab ? this.base.reloadTab(id) : this.base.navigateTab(id, null); }
   mailConnected() { return this.base.mailConnected?.(); }
   searchMail(goal, query) { return this.base.searchMail(goal, query); }
+  readMail(goal, id) { return this.base.readMail(goal, id); }
   sharedFrame(taskId) { return this.base.sharedFrame?.(taskId); }
   makeClip(task, action) { return this.base.makeClip(task, action); }
   attachClip(id, task) { return this.base.attachClip(id, task); }

@@ -12,6 +12,7 @@ Your personal AI operator. **Autopilot** takes over your whole screen and works 
 - **No check-ins.** The default permission mode is **Full autonomy**: it sends messages, submits forms and moves between sites by itself. Only spending money, typing passwords or card numbers, and deleting accounts stop for you. *Ask Every Time*, *Trusted sites* and *Read-only* are still in Settings.
 - **Logins and QR codes.** When a site needs you (WhatsApp Web QR code, CAPTCHA, 2FA), Operator brings the tab to the front, tells you what to do, re-checks every 0.5 s and carries on by itself the moment you're in. No "reply done".
 - **Waiting without wasting steps.** `wait_until` re-checks the page every 0.5 s until text appears, disappears or the page changes; `reload` refreshes stale pages. Autopilot's `watch_screen` does the same for the whole screen.
+- **Embedded frames.** Text and controls inside iframes (course players, embedded forms, documents) are shown to the browser agent read-only. To act inside one, it opens the frame's page. Captcha, payment and sign-in frames are never read.
 - **Pause / Resume work.** Looking at Operator's tab no longer pauses it, and Resume continues the conversation you're viewing.
 
 ## Autopilot
@@ -23,10 +24,12 @@ Autopilot is a full-screen computer agent built on Claude's computer-use tools (
   - *Balanced* asks before it sends, submits, deletes or changes accounts.
   - *Supervised* asks you to approve every input.
 
-  In every mode, purchases and credentials always come back to you, so a web page cannot trick it into spending money or leaking logins. It also never types into password fields.
+  In every mode, purchases and credentials always come back to you, so a web page cannot trick it into spending money or leaking logins. It also never types into password fields. These rules are enforced by Operator itself on every keystroke, not left to the model (see [Standing policy](#standing-policy)).
+- **Done means checked:** Autopilot only reports success after it calls `task_complete` with evidence and a separate verifier looks at a fresh screenshot and agrees. Files it said it downloaded must still exist, unchanged. If the verifier disagrees twice, the run ends as *Not confirmed* instead of *Complete*, and a run that just stops talking ends as *Needs you*.
 - **Stop instantly:** hold <kbd>Esc</kbd> (macOS), press **Stop**, or use **Pause all** or its shortcut. Every run also has a time limit and a spending cap, and the panel shows live cost.
 - **Speed:** each turn can batch several actions, and a fresh screenshot comes back automatically after the last one. The `open` tool launches apps and URLs directly. Pick a depth (Quick → Meticulous), a model (Opus, Sonnet or Haiku) and optional Turbo (Opus fast mode).
-- **Tools beyond the mouse:** `download_file` saves straight to `~/Downloads/Operator`, `save_screenshot` saves the screen or a region, and `remember` keeps preferences in `~/.operator/autopilot-memory.json` (secrets are refused). It asks you when it needs information, a CAPTCHA or 2FA.
+- **Tools beyond the mouse:** `download_file` streams straight to `~/Downloads/Operator` (stopped at the size limit, never overwriting a file), `save_screenshot` saves the screen or a region, and `remember` / `recall` keep facts in `~/.operator/autopilot-memory.jsonl`, an append-only log with no size cap. Each run starts with the memories most relevant to its goal, and finished runs are remembered too. Secrets are refused. It asks you when it needs information, a CAPTCHA or 2FA.
+- **Queue and recovery:** goals you send while it is busy wait in a queue (up to 10) and run in order. Stopping pauses the queue. If the launcher crashes or the computer restarts mid-run, the panel offers to **Resume**, continuing from the saved transcript without repeating actions that may already have happened, or to discard it. Your API key is never written to disk.
 - **Live view:** a mirror of what it sees, a click indicator, its reasoning summary, and a full action log.
 - **Conversation:** type in the box while it works to redirect it; your next goal continues the same conversation until you press **New conversation**.
 - **Coursework:** it will organise, download, research, explain and draft. It asks before submitting anything graded. Follow your school's academic integrity rules.
@@ -39,6 +42,27 @@ Autopilot is a full-screen computer agent built on Claude's computer-use tools (
 4. Open the **Autopilot** tab, describe the task, and press **Engage Autopilot**. With *Hide Operator while working* on, the Operator window minimises so Claude sees your desktop. It comes back when Claude needs you.
 
 Screenshots of your display go to the Anthropic API while a run is active. Close or hide private windows first.
+
+### Standing policy
+
+Create `~/.operator/autopilot-policy.json` to decide in advance what Autopilot may do in *Full* mode. Every field is optional:
+
+```json
+{
+  "autoApprove": ["send", "submit"],
+  "blockedDomains": ["example-casino.com"],
+  "allowedDomains": [],
+  "protectedApps": ["Terminal", "System Settings", "Keychain Access"],
+  "maxDownloadMb": 500,
+  "maxActionsPerMinute": 120
+}
+```
+
+- `autoApprove` lists the approval categories that need no prompt in *Full* mode (`send`, `submit`, `delete`, `account`, `other`). `purchase` and `credentials` are ignored here: they always ask.
+- With `allowedDomains` set, opening or downloading from any other site asks first. `blockedDomains` are refused, subdomains included.
+- Regardless of the file, Operator asks you before it types a card number, an API key or private key, or a command such as `rm -rf` or `sudo`, before it presses shortcuts that quit, lock or shut down the computer, and before it opens a protected app.
+
+To use a model that is not in the picker, set `OPERATOR_AUTOPILOT_MODELS` to a comma-separated list of model ids before launching. Unknown models are budgeted at the highest known price, so the spending cap stays safe.
 
 **Get a second opinion:** In Autopilot, choose **Ask ChatGPT**. Edit and copy the handoff brief, then paste it into your ChatGPT conversation. You can separately preview and copy the latest captured screen image. The handoff opens ChatGPT but doesn't send anything on your behalf, and it doesn't attach the full action log or your provider key.
 
@@ -145,7 +169,9 @@ The Mac loop supports pointer movement, clicks, double clicks, scrolling, draggi
 
 ## Gmail and local semantic memory
 
-Gmail OAuth is optional. Enable the Gmail API in your Google Cloud project, register a Chrome Extension OAuth client for this extension’s ID, and make the Google account an authorized test user when applicable. Run the following with the public client ID, reload the extension, then select **Settings → Connect Gmail**. Keep the unpacked extension at a stable path to retain its ID. Disconnect in Settings to disable the connector on this device. Google Account permissions control the upstream grant.
+Gmail OAuth is optional. With it, the browser agent's `search_mail` lists up to 25 matching messages (100 at most, across pages) with sender, subject and a short preview, and `read_mail` reads one message's text when the task needs it. Long bodies are truncated, and codes near words like *code* or *PIN* are masked. Verification-code tasks only locate the message, and the text of sign-in, password-reset and security emails is never read or previewed, so a code is never passed to a model. Access is read-only.
+
+Enable the Gmail API in your Google Cloud project, register a Chrome Extension OAuth client for this extension’s ID, and make the Google account an authorized test user when applicable. Run the following with the public client ID, reload the extension, then select **Settings → Connect Gmail**. Keep the unpacked extension at a stable path to retain its ID. Disconnect in Settings to disable the connector on this device. Google Account permissions control the upstream grant.
 
 ```sh
 node scripts/configure-gmail.js YOUR_CLIENT_ID.apps.googleusercontent.com

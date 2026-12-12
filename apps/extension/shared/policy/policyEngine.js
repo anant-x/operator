@@ -46,6 +46,7 @@ export function isReplySend(action, elementText = '') {
 
 const READ_ONLY_TYPES = new Set([
   ACTION_TYPE.SEARCH_MAIL,
+  ACTION_TYPE.READ_MAIL,
   ACTION_TYPE.REMEMBER,
   ACTION_TYPE.RECALL,
   ACTION_TYPE.WATCH_PAGE,
