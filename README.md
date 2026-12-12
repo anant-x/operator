@@ -1,10 +1,41 @@
-# Operator · 14.0.0
+# Operator · 15.0.0
 
 Your personal AI operator. **Autopilot** takes over your whole screen and works like you would, with the mouse and keyboard, across any app. Operator also runs browser tasks in dedicated tabs, plans and verifies file operations, inspects Mac apps by name, and checks Mail and Calendar.
 
-[Chrome extension](https://github.com/anant-x/operator/releases/download/v14.0.0/Operator-v14-extension.zip) · [Mac app (Apple silicon)](https://github.com/anant-x/operator/releases/download/v14.0.0/Operator-v14-mac-arm64.zip) · [Full project](https://github.com/anant-x/operator/releases/download/v14.0.0/Operator-v14.zip) · [All releases](https://github.com/anant-x/operator/releases) · [Run the tests](#verify-the-build)
+[Chrome extension](https://github.com/anant-x/operator/releases/download/v15.0.0/Operator-v15-extension.zip) · [Mac app (Apple silicon)](https://github.com/anant-x/operator/releases/download/v15.0.0/Operator-v15-mac-arm64.zip) · [Full project](https://github.com/anant-x/operator/releases/download/v15.0.0/Operator-v15.zip) · [All releases](https://github.com/anant-x/operator/releases) · [Run the tests](#verify-the-build)
 
-**Install the extension:** unzip it, open `chrome://extensions`, turn on Developer mode, choose **Load unpacked** and select the unzipped `Operator-v14-extension` folder (the one containing `manifest.json`). Autopilot needs the Mac app or the full project, because the extension alone cannot control your screen.
+**Install the extension:** unzip it, open `chrome://extensions`, turn on Developer mode, choose **Load unpacked** and select the unzipped `Operator-v15-extension` folder (the one containing `manifest.json`). Autopilot needs the Mac app or the full project, because the extension alone cannot control your screen.
+
+## Personal intelligence (v15)
+
+Operator keeps an understanding of your life and works on its problems without being asked. It is measured by what changes for you (time saved, deadlines kept, money recovered, interruptions avoided), not by how much machinery runs.
+
+- **A world model.** The core keeps entities (you, your goals, skills and interests, courses, people you correspond with, projects, trips, applications, subscriptions, documents) and the relations between them. It is updated from your connectors and from the profile you write, and you can tell it more or correct it in the **Life** tab. What you say about yourself is never overwritten by what Operator infers.
+- **Permanent objectives.** Objectives such as "Never miss a university deadline" survive restarts, run on a cadence and generate work: a module check, or a recurring task. Operator can propose objectives (for example from work you repeat every week); a proposal stays off until you accept it or a standing rule allows it.
+- **A problem-solving loop.** Twelve modules watch the same shared state and report problems, risks and opportunities: **university** (deadlines and exams coming up, missed work, several deadlines in 48 hours), **career** (postings that fit your goals, applications nobody answered), **communication** (messages waiting too long, weighted by who sent them), **schedule** (overlaps, slipped commitments), **finance** (duplicate charges, price rises, subscriptions worth a review, new large charges and bills, from your bank's CSV exports), **travel** (trips to prepare, nights with nowhere booked, passports that expire too soon), **development** (failing checks, review requests, commits that exist only on this computer), **maintenance** (disk space, old downloads, rejected tokens, connectors and tasks failing the same way), **retrieval** (an agent's question your records already answer, plus **Ask** in the Life tab), **opportunity** (scholarships, hackathons and events that fit you), **decision** (weighted scenario analysis) and **workflow** (work you repeat, turned into skills and automations). The daemon deduplicates what they report. The engine then ranks each one by importance, urgency and the objective it serves. It chooses a solution by expected value (confidence × value × (1 − risk), adjusted by each skill's track record), asks other models when the choice is close and the problem matters, and delegates a keyed task graph to the agents or runs one of Operator's own journaled actions. Finally it **verifies the outcome in the world**: the file exists, the commitment was recorded, the duplicate is gone. The agents' word is not enough. A failed attempt moves on to the next way, and a solved problem is watched; if it comes back, that counts against the solution.
+- **Crash-safe and concurrent.** Problems are leased like tasks. An engine that dies is replaced exactly where it stopped. Every side effect is keyed, so repeating a step never creates a second task or runs an action twice, and two engines never work on the same problem.
+- **Your authority, enforced by the daemon.** Preparing work (plans, drafts, comparisons, reports) runs without asking by default. Anything else (sending, deleting, buying) goes through your standing rules; without one, Operator asks once in the Today tab and acts only on your yes. Purchases, credentials and agents' questions always come to you. A deny rule always wins. When you have approved the same kind of work three times and never refused, Operator offers a standing rule; it never adds one itself. None of this is decided by a model.
+- **It learns.** Each solution that worked becomes a versioned skill: its steps (as templates, not one problem's words), prerequisites, verification, the failures seen on the way and the recovery that worked. Every use is a run, and a version that keeps failing is degraded so the next option is preferred. Work you repeat (the same request three times, or the same kind of inbox item accepted three times) becomes a proposed automation, off until you switch it on.
+- **Outcomes.** Time saved, money saved, problems resolved and failed, missed and late deadlines, task reliability, interruptions and unnecessary ones (refused or ignored), recurring problems and autonomous success, each compared with the previous week, at the top of the Life tab. Time an automation saves is counted when it runs, not when it is proposed.
+
+Configure it in the `intelligence` section of `~/.operator/connectors.json` (all optional):
+
+```json
+{
+  "intelligence": {
+    "profile": { "name": "Sam", "university": "State University", "program": "Computer Science", "year": 2,
+                 "goals": ["Land a machine learning internship for next summer"], "skills": ["Python"], "interests": ["robotics"] },
+    "autonomy": "prepare",
+    "finance": { "statements": ["~/Documents/Bank exports"], "reviewAbove": 60, "alertAbove": 200 },
+    "development": { "repos": ["~/code/my-project"] },
+    "communication": { "replyWithinHours": 24, "allowSend": false },
+    "maintenance": { "minFreeGb": 10, "oldDays": 30 },
+    "disabled": ["travel"]
+  }
+}
+```
+
+`autonomy: "ask"` makes Operator ask before preparing anything too. `modules` lists the only modules to run, `disabled` the ones to skip, and `minScore` (0.45) sets how important a problem must be before Operator acts on it. `OPERATOR_INTELLIGENCE=0`, or `"enabled": false` in this section, turns the engine off. Without a model provider the modules still detect problems and Operator's own actions (saving a skill, proposing an automation) still run; the agents, research, decisions and answers need one.
 
 ## The persistent core (v14)
 
@@ -105,7 +136,7 @@ To use a model that is not in the picker, set `OPERATOR_AUTOPILOT_MODELS` to a c
 
 ## Install the Mac launcher
 
-[Download Operator.app for Apple silicon](https://github.com/anant-x/operator/releases/download/v14.0.0/Operator-v14-mac-arm64.zip). This is a locally signed development build for macOS 14 or newer. It has no Apple notarization. Install Node.js 24.2+ in a standard Homebrew location and Brave in Applications, or install the matching Playwright Chromium. The menu item opens the workspace, pauses work and quits the dedicated browser. The source launcher and packaged app share the default profile, so use one at a time. If Gatekeeper blocks the download, build locally from reviewed source with `npm ci` and `npm run build:mac`.
+[Download Operator.app for Apple silicon](https://github.com/anant-x/operator/releases/download/v15.0.0/Operator-v15-mac-arm64.zip). This is a locally signed development build for macOS 14 or newer. It has no Apple notarization. Install Node.js 24.2+ in a standard Homebrew location and Brave in Applications, or install the matching Playwright Chromium. The menu item opens the workspace, pauses work and quits the dedicated browser. The source launcher and packaged app share the default profile, so use one at a time. If Gatekeeper blocks the download, build locally from reviewed source with `npm ci` and `npm run build:mac`.
 
 **Check access** reports permissions for the running helper. macOS treats different builds or launchers separately. Use **Screen tools → Test capture** to capture only a generated test window and verify OCR without an AI account. Use **List windows & displays** to choose a monitor or review allowed app destinations for the next task. Screen Recording and Accessibility are controlled by macOS. Only grant them to a build you trust.
 
