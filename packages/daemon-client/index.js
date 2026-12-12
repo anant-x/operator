@@ -15,6 +15,7 @@ import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DAEMON_CONTRACT, validateCall } from '../contracts/daemon.js';
 
 export const PROTOCOL = 1;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -52,9 +53,9 @@ export function findDaemonBinary(env = process.env) {
 }
 
 export class DaemonClient extends EventEmitter {
-  constructor({ socket, tokenFile, client = {}, reconnect = true, callTimeoutMs = 30000 } = {}) {
+  constructor({ socket, tokenFile, client = {}, reconnect = true, callTimeoutMs = 30000, validate = true } = {}) {
     super();
-    Object.assign(this, { socketPath: socket, tokenFile, clientInfo: client, reconnect, callTimeoutMs });
+    Object.assign(this, { socketPath: socket, tokenFile, clientInfo: client, reconnect, callTimeoutMs, validate });
     this.nextId = 1;
     this.pending = new Map();
     this.subs = new Map();      // local id -> {params, handler, remoteId, lastSeq}
@@ -166,7 +167,12 @@ export class DaemonClient extends EventEmitter {
    * (only use it for idempotent calls).
    */
   async call(method, params = {}, { timeoutMs, retry = false } = {}) {
-    const wait = Number(params.wait_ms) || 0;
+    // Calls are checked against the daemon's generated contract before they go on the wire.
+    if (this.validate && DAEMON_CONTRACT.methods[method]) {
+      const v = validateCall(method, params ?? {});
+      if (!v.ok) throw new DaemonError('bad_params', `${method}: ${v.errors.join('; ')}`);
+    }
+    const wait = Number(params?.wait_ms) || 0;
     const t = timeoutMs ?? (this.callTimeoutMs + wait);
     for (let attempt = 0; ; attempt++) {
       if (this.closed) throw new DaemonError('closed', 'Client closed.');
