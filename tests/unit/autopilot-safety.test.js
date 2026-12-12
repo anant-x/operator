@@ -6,7 +6,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile, mkdir, appendFile } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Autopilot, estimateCost } from '../../apps/desktop/autopilot/agent.js';
-import { autopilotBridge, pickModel, runSettings } from '../../apps/desktop/autopilot/bridge.js';
+import { autopilotBridge, pickModel, runSettings, stateStore } from '../../apps/desktop/autopilot/bridge.js';
 import { fakeDriver } from '../../apps/desktop/autopilot/drivers.js';
 import { ExecutionPolicy, normalizePolicy, containsCardNumber, luhn } from '../../apps/desktop/autopilot/policy.js';
 import { ChangeWatcher, compareGrids, toGrid, gridOf, describeChange } from '../../apps/desktop/autopilot/change.js';
@@ -362,7 +362,10 @@ test('goals sent while Autopilot runs are queued and run in order, not rejected'
     async (body) => { goals.push(body.messages[0].content[0].text); await first.p; return complete('A done'); }, verdict(true),
     (body) => { goals.push(body.messages[0].content[0].text); return complete('B done'); }, verdict(true),
   ]);
-  const call = autopilotBridge(panel, panel.frame.url(), { makeDriver: () => fakeDriver(), makeClient: () => client, home, agentOptions: { settleMs: 0 } });
+  // A slow disk: the panel must not hear "done" before the saved state says the task is over.
+  const real = stateStore(join(home, '.operator'));
+  const store = { ...real, write: async (state) => { await new Promise((r) => setTimeout(r, 30)); return real.write(state); } };
+  const call = autopilotBridge(panel, panel.frame.url(), { makeDriver: () => fakeDriver(), makeClient: () => client, home, store, agentOptions: { settleMs: 0 } });
   const req = (r) => call({ page: panel, frame: panel.frame }, r);
   try {
     assert.equal((await req({ kind: 'start', goal: 'Task A', hide: false })).queued, undefined);
@@ -428,5 +431,33 @@ test('after a crash, the interrupted run is offered for resume with its transcri
     assert.match(first, /EARLIER IN THIS CONVERSATION[\s\S]*Opened the chat with Ada/);
     assert.match(first, /interrupted[\s\S]*Never repeat an action that may already have happened/);
     assert.equal((await req({ kind: 'status' })).interrupted, null);
+  } finally { await rm(home, { recursive: true, force: true }); }
+});
+
+test('an update pauses the open run as interrupted, keeps the queue and starts nothing new', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'autopilot-bridge-'));
+  const panel = fakePanel();
+  const client = scripted([
+    (_b, opts) => new Promise((_, reject) => opts.signal.addEventListener('abort', () => reject(Object.assign(Error('aborted'), { name: 'AbortError' })))),
+  ]);
+  const call = autopilotBridge(panel, panel.frame.url(), { makeDriver: () => fakeDriver(), makeClient: () => client, home, agentOptions: { settleMs: 0 } });
+  const req = (r) => call({ page: panel, frame: panel.frame }, r);
+  try {
+    assert.equal(call.busy(), false);
+    await req({ kind: 'start', goal: 'Book the dentist', hide: false });
+    await req({ kind: 'start', goal: 'Then file the receipt', hide: false });
+    assert.equal(call.busy(), true);
+    await call.suspend('Operator is installing an update.');
+    assert.equal(call.busy(), false);
+    const saved = JSON.parse(await readFile(join(home, '.operator', 'autopilot-state.json'), 'utf8'));
+    assert.equal(saved.active, null);
+    assert.match(saved.interrupted.goal, /Book the dentist/);
+    assert.deepEqual(saved.queue.map((q) => q.goal), ['Then file the receipt'], 'the queue is kept, not started');
+    assert.equal(client.requests.length, 1, 'the queued goal did not start');
+    // After the restart (a new bridge over the same state) the run is offered for resume.
+    const p2 = fakePanel();
+    const status = await autopilotBridge(p2, p2.frame.url(), { makeDriver: () => fakeDriver(), makeClient: () => client, home })({ page: p2, frame: p2.frame }, { kind: 'status' });
+    assert.match(status.interrupted.goal, /Book the dentist/);
+    assert.equal(status.running, false);
   } finally { await rm(home, { recursive: true, force: true }); }
 });

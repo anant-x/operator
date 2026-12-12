@@ -59,7 +59,7 @@ fn paths(dir_flag: Option<String>) -> Paths {
 
 fn usage() -> ! {
     eprintln!(
-        "operatord {}\n\nUsage:\n  operatord run [--dir DIR] [--remote ADDR]  run the daemon in the foreground; --remote also accepts\n                                             paired agents on other machines over TLS (e.g. 0.0.0.0:7443)\n  operatord status [--dir DIR]               print health as JSON (exit 1 when not running)\n  operatord stop [--dir DIR]                 ask a running daemon to shut down\n  operatord paths [--dir DIR]                print socket, token and database paths\n  operatord remote pair NAME [--host HOST] [--kinds a,b]  pair a device; prints its one-time pairing JSON\n  operatord remote list                      list paired devices\n  operatord remote revoke DEVICE_ID          revoke a device (closes its sessions, requeues its tasks)\n  operatord version",
+        "operatord {}\n\nUsage:\n  operatord run [--dir DIR] [--remote ADDR]  run the daemon in the foreground; --remote also accepts\n                                             paired agents on other machines over TLS (e.g. 0.0.0.0:7443)\n  operatord status [--dir DIR]               print health as JSON (exit 1 when not running)\n  operatord stop [--dir DIR]                 ask a running daemon to shut down\n  operatord paths [--dir DIR]                print socket, token and database paths\n  operatord remote pair NAME [--host HOST] [--kinds a,b]  pair a device; prints its one-time pairing JSON\n  operatord remote list                      list paired devices\n  operatord remote revoke DEVICE_ID          revoke a device (closes its sessions, requeues its tasks)\n  operatord schema [--db FILE]               the schema this build supports, and a database's (exit 3 when newer)\n  operatord migrate --db FILE                bring a database (e.g. a copy) to this build's schema\n  operatord backup [--db FILE] --to FILE     consistent copy of the database, safe while running\n  operatord version",
         util::VERSION
     );
     std::process::exit(2)
@@ -78,6 +78,8 @@ fn main() {
     let remote = take_flag(&mut args, "--remote").or_else(|| std::env::var("OPERATOR_REMOTE_LISTEN").ok().filter(|s| !s.is_empty()));
     let host = take_flag(&mut args, "--host");
     let kinds = take_flag(&mut args, "--kinds");
+    let db_flag = take_flag(&mut args, "--db").map(PathBuf::from);
+    let to_flag = take_flag(&mut args, "--to").map(PathBuf::from);
     let p = paths(dir);
     match args.first().map(String::as_str) {
         Some("run") => std::process::exit(run(p, remote)),
@@ -102,7 +104,55 @@ fn main() {
             );
         }
         Some("version") | Some("--version") | Some("-V") => println!("{}", util::VERSION),
+        Some("build") => println!("{}", json!({ "version": util::VERSION, "build": util::BUILD, "schema": db::SCHEMA_VERSION, "protocol": util::PROTOCOL })),
+        Some("schema") => std::process::exit(schema_cmd(db_flag)),
+        Some("migrate") => std::process::exit(migrate_cmd(db_flag)),
+        Some("backup") => {
+            let from = db_flag.unwrap_or_else(|| p.db.clone());
+            let Some(to) = to_flag else { usage() };
+            match db::backup(&from, &to) {
+                Ok(()) => println!("{}", json!({ "ok": true, "to": to, "schema": db::file_schema(&to).unwrap_or(-1) })),
+                Err(e) => {
+                    println!("{}", json!({ "ok": false, "error": e }));
+                    std::process::exit(1)
+                }
+            }
+        }
         _ => usage(),
+    }
+}
+
+/// Exit 0 when this build can open the database, 3 when it is from a newer build, 1 on error.
+fn schema_cmd(db_path: Option<PathBuf>) -> i32 {
+    let Some(path) = db_path else {
+        println!("{}", json!({ "supported": db::SCHEMA_VERSION }));
+        return 0;
+    };
+    match db::file_schema(&path) {
+        Ok(v) => {
+            println!("{}", json!({ "user_version": v, "supported": db::SCHEMA_VERSION, "newer": v > db::SCHEMA_VERSION }));
+            if v > db::SCHEMA_VERSION { 3 } else { 0 }
+        }
+        Err(e) => {
+            println!("{}", json!({ "ok": false, "error": e }));
+            1
+        }
+    }
+}
+
+fn migrate_cmd(db_path: Option<PathBuf>) -> i32 {
+    let Some(path) = db_path else { usage() };
+    let from = db::file_schema(&path).unwrap_or(0);
+    let result = rusqlite::Connection::open(&path).map_err(|e| e.to_string()).and_then(|mut c| db::migrate(&mut c));
+    match result {
+        Ok(to) => {
+            println!("{}", json!({ "ok": true, "from": from, "to": to }));
+            0
+        }
+        Err(e) => {
+            println!("{}", json!({ "ok": false, "from": from, "error": e }));
+            1
+        }
     }
 }
 
@@ -297,7 +347,8 @@ async fn serve(p: Paths, database: db::Db, token: String, owner_token: String, s
     };
 
     let _ = stop_tx.send(true);
-    let _ = tokio::time::timeout(Duration::from_secs(8), sup).await;
+    // Each supervised process has its own stop timeout (agent hosts release their tasks first).
+    let _ = tokio::time::timeout(Duration::from_secs(70), sup).await;
     let _ = state
         .write("daemon", move |tx| {
             tx.emit("daemon.stopped", None, json!({ "reason": reason }))?;
@@ -305,6 +356,7 @@ async fn serve(p: Paths, database: db::Db, token: String, owner_token: String, s
             db::kv_set(tx.c, "daemon:last_alive", &json!(tx.now), tx.now)
         })
         .await;
+    let _ = state.read(|c| Ok(db::checkpoint(c)?)).await;
     let _ = std::fs::remove_file(&p.socket);
     eprintln!("operatord: stopped ({reason})");
     0

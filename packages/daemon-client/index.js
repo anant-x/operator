@@ -15,8 +15,8 @@ import { EventEmitter } from 'node:events';
 import { createConnection } from 'node:net';
 import { connect as tlsConnect } from 'node:tls';
 import { readFile, stat, mkdir } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
-import { spawn } from 'node:child_process';
+import { existsSync, openSync, closeSync } from 'node:fs';
+import { spawn, execFile } from 'node:child_process';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -315,10 +315,14 @@ export async function ensureDaemon({ env = process.env, paths = daemonPaths(env)
   if (await isRunning({ paths })) return { started: false, binary };
   if (!binary) throw new DaemonError('no_binary', 'operatord is not built. Run: cargo build --release --manifest-path native/operatord/Cargo.toml');
   await mkdir(paths.dir, { recursive: true, mode: 0o700 });
+  // Its output goes to operatord.log, so a failed start (a migration, say) can be explained.
+  let log = 'ignore';
+  try { log = openSync(join(paths.dir, 'operatord.log'), 'a', 0o600); } catch { /* keep going without a log */ }
   const child = spawn(binary, ['run', '--dir', paths.dir], {
-    detached, stdio: 'ignore',
+    detached, stdio: ['ignore', log, log],
     env: { ...env, OPERATOR_DAEMON_SOCKET: paths.socket },
   });
+  if (typeof log === 'number') closeSync(log);
   child.unref();
   const deadline = Date.now() + timeoutMs;
   let exited = null;
@@ -329,6 +333,30 @@ export async function ensureDaemon({ env = process.env, paths = daemonPaths(env)
     await sleep(50);
   }
   throw new DaemonError('start_failed', 'operatord did not start in time.');
+}
+
+/** What a daemon binary is: {version, build, schema}. Older binaries only report a version. */
+export function describeBinary(binary) {
+  const run = (args) => new Promise((res) => execFile(binary, args, { timeout: 10000 }, (e, out) => res(e ? null : String(out).trim())));
+  return run(['build']).then(async (out) => {
+    try { const b = JSON.parse(out); return { version: String(b.version), build: String(b.build ?? '0'), schema: Number(b.schema) }; } catch { /* older binary */ }
+    const version = await run(['version']);
+    return version ? { version, build: null, schema: null } : null;
+  });
+}
+
+/** Asks a running daemon to stop and waits until it has (its tasks are handed back first). */
+export async function stopDaemon({ env = process.env, paths = daemonPaths(env), client = null, timeoutMs = 60000 } = {}) {
+  if (!(await isRunning({ paths }))) return { stopped: false };
+  const owner = client || await connect({ role: 'owner', client: { name: 'stop' }, env, paths, reconnect: false });
+  try { await owner.call('daemon.shutdown', {}, { timeoutMs: 5000 }); } catch { /* it may close the connection first */ }
+  if (!client) owner.close();
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!(await isRunning({ paths }))) return { stopped: true };
+    await sleep(100);
+  }
+  throw new DaemonError('stop_failed', 'operatord did not stop in time.');
 }
 
 export async function socketExists(paths = daemonPaths()) {

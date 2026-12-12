@@ -1,10 +1,14 @@
 [package]
 name = "operatord"
-version = "14.0.0"
+version = "15.0.0"
 edition = "2021"
 description = "Operator core daemon: task registry, scheduler, event bus, locks, action journal and knowledge store."
 license = "MIT"
 publish = false
+
+[features]
+# Test builds only: one extra migration, used to test updates that change the database schema.
+update-test = []
 
 [dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal", "process", "fs"] }

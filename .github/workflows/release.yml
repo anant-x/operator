@@ -1,42 +1,70 @@
 name: Release
-# Publishes every download the README links to (Chrome extension, full project,
-# Apple silicon app). Runs when main gets a version in package.json that has no
-# release yet, so merging a version bump is all it takes. Tags or a manual run work too.
+# Builds, tests, signs and publishes Operator, then adds the build to the signed update feed that
+# installed copies check every 15 minutes (the `updates` branch).
+#   push to main   a Nightly build; a Stable release instead when package.json names a version
+#                  that has no release yet (merging a version bump is all it takes)
+#   every Monday   a Stable release with the next patch version, when anything changed
+#   manual         either channel
 on:
   push:
     branches: [main]
-    tags: ['v*']
+  schedule:
+    - cron: '17 3 * * 1'
   workflow_dispatch:
     inputs:
-      tag:
-        description: Release tag to publish (e.g. v12.0.0)
-        required: true
+      channel:
+        description: Channel to release
+        type: choice
+        options: [stable, nightly]
+        default: stable
 permissions:
   contents: write
+concurrency:
+  group: release
+  cancel-in-progress: false
 jobs:
-  check:
+  plan:
     runs-on: ubuntu-latest
     outputs:
+      version: ${{ steps.v.outputs.version }}
+      build: ${{ steps.v.outputs.build }}
+      channel: ${{ steps.v.outputs.channel }}
       tag: ${{ steps.v.outputs.tag }}
-      needed: ${{ steps.v.outputs.needed }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+      previous: ${{ steps.v.outputs.previous }}
+      needed: ${{ steps.n.outputs.needed }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - id: v
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          if [ "${{ github.event_name }}" = workflow_dispatch ]; then tag="${{ inputs.tag }}"
-          elif [ "${{ github.ref_type }}" = tag ]; then tag="${{ github.ref_name }}"
-          else tag="v$(node -p "require('./package.json').version")"; fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          # On main, skip versions that already have a release with downloads.
-          if [ "${{ github.ref_type }}" != tag ] && [ "${{ github.event_name }}" = push ] && \
-             [ "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets | length' 2>/dev/null || echo 0)" -gt 0 ]; then
-            echo "needed=false" >> "$GITHUB_OUTPUT"; echo "$tag is already published."
+          case "${{ github.event_name }}" in
+            workflow_dispatch) channel="${{ inputs.channel }}" ;;
+            schedule) channel=stable ;;
+            *) channel=nightly
+               pkg=$(node -p "require('./package.json').version")
+               git rev-parse -q --verify "refs/tags/v$pkg" >/dev/null || channel=stable ;;
+          esac
+          node scripts/release/version.js --channel "$channel" --github-output
+      - id: n
+        run: |
+          if [ "${{ github.ref }}" != refs/heads/main ]; then
+            echo "needed=false" >> "$GITHUB_OUTPUT"; echo "Releases are built from main only (build numbers count main's commits)."
+          elif [ "${{ github.event_name }}" = schedule ] && [ "${{ steps.v.outputs.changed }}" != true ]; then
+            echo "needed=false" >> "$GITHUB_OUTPUT"; echo "Nothing changed since v${{ steps.v.outputs.previous }}."
           else echo "needed=true" >> "$GITHUB_OUTPUT"; fi
+
+  verify:
+    needs: plan
+    if: needs.plan.outputs.needed == 'true'
+    uses: ./.github/workflows/verify.yml
+
   package:
-    needs: check
-    if: needs.check.outputs.needed == 'true'
+    needs: [plan, verify]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -45,24 +73,25 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - run: cargo build --release --locked --manifest-path native/operatord/Cargo.toml
       - run: npm ci --ignore-scripts
       - run: npm run check
-      - run: npm test
       - name: Package extension and project
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
         run: |
-          v=$(node -p "require('./package.json').version.split('.')[0]")
+          v=${VERSION%%.*}
           mkdir -p artifacts stage
           cp -R apps/extension "stage/Operator-v$v-extension"
+          node -e 'const f=process.argv[1],m=JSON.parse(require("fs").readFileSync(f));m.version=process.argv[2].split("-")[0];m.version_name=process.argv[2];require("fs").writeFileSync(f,JSON.stringify(m,null,2)+"\n")' "stage/Operator-v$v-extension/manifest.json" "$VERSION"
           (cd stage && zip -qr "../artifacts/Operator-v$v-extension.zip" "Operator-v$v-extension")
           git archive --format=zip --prefix="Operator-v$v/" -o "artifacts/Operator-v$v.zip" HEAD
       - uses: actions/upload-artifact@v4
         with:
           name: package
           path: artifacts/*
+
   mac:
-    needs: check
-    if: needs.check.outputs.needed == 'true'
+    needs: [plan, verify]
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -74,33 +103,147 @@ jobs:
         with:
           workspaces: native/operatord
       - run: npm ci --ignore-scripts
-      - run: bash scripts/build-mac.sh
+      - name: Build, stamp and sign Operator.app
+        env:
+          OPERATOR_VERSION: ${{ needs.plan.outputs.version }}
+          OPERATOR_BUILD: ${{ needs.plan.outputs.build }}
+          OPERATOR_CHANNEL: ${{ needs.plan.outputs.channel }}
+          OPERATOR_UPDATE_PUBLIC_KEY: ${{ vars.OPERATOR_UPDATE_PUBLIC_KEY }}
+          MAC_SIGNING_P12: ${{ secrets.MAC_SIGNING_P12 }}
+          MAC_SIGNING_PASSWORD: ${{ secrets.MAC_SIGNING_PASSWORD }}
+        run: |
+          [ -n "$OPERATOR_UPDATE_PUBLIC_KEY" ] || echo "::warning::No update signing key yet: this build cannot update itself. Run scripts/release/setup-signing.sh once."
+          [ -n "$MAC_SIGNING_P12" ] || echo "::warning::No code-signing certificate yet: the app is signed ad hoc. Run scripts/release/setup-signing.sh once."
+          bash scripts/build-mac.sh
       - uses: actions/upload-artifact@v4
         with:
           name: mac
           path: artifacts/*.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-build
+          path: artifacts/build.json
+
   publish:
-    needs: [check, package, mac]
+    needs: [plan, package, mac]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - uses: actions/download-artifact@v4
         with:
+          name: package
           path: dist
-          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac
+          path: dist
+      - name: Release notes
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          CHANNEL: ${{ needs.plan.outputs.channel }}
+          PREVIOUS: ${{ needs.plan.outputs.previous }}
+        run: |
+          node scripts/release/notes.js --version "$VERSION" --channel "$CHANNEL" ${PREVIOUS:+--since "v$PREVIOUS"} --out notes.md
+          cp notes.md feed-notes.md
+          cat >> notes.md <<'MD'
+
+          ### Downloads
+          - **Operator-v*-mac-arm64.zip**: the Apple silicon menu app with Autopilot and the bundled operatord core (macOS 14+, not notarized: right-click → Open the first time). It updates itself from then on.
+          - **Operator-v*-extension.zip**: unzip, then Chrome Extensions → Developer mode → Load unpacked → select the folder containing manifest.json.
+          - **Operator-v*.zip**: full source project. Run `npm ci`, build the core with `cargo build --release --manifest-path native/operatord/Cargo.toml`, then `npm run desktop`.
+          MD
+      - uses: actions/upload-artifact@v4
+        with:
+          name: notes
+          path: feed-notes.md
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.check.outputs.tag }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          PRERELEASE: ${{ needs.plan.outputs.prerelease }}
         run: |
-          cd dist && sha256sum *.zip > SHA256SUMS && cat SHA256SUMS
-          notes="Operator ${TAG#v}: a persistent local core (operatord) with concurrent agents, paired remote workers over TLS, a durable journal, AI-to-AI consultation, desktop awareness, one knowledge database and proactive briefings.
-
-          ### Downloads
-          - **Operator-v*-extension.zip**: unzip, then Chrome Extensions → Developer mode → Load unpacked → select the folder containing manifest.json.
-          - **Operator-v*-mac-arm64.zip**: Apple silicon menu app with Autopilot and the bundled operatord core (macOS 14+, locally signed, not notarized: right-click → Open the first time).
-          - **Operator-v*.zip**: full source project. Run \`npm ci\`, build the core with \`cargo build --release --manifest-path native/operatord/Cargo.toml\`, then \`npm run desktop\`."
+          (cd dist && sha256sum *.zip > SHA256SUMS && cat SHA256SUMS)
+          flags=(); [ "$PRERELEASE" = true ] && flags=(--prerelease)
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" *.zip SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
+            gh release upload "$TAG" dist/*.zip dist/SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$TAG" *.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Operator ${TAG#v}" --notes "$notes"
+            gh release create "$TAG" dist/*.zip dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "Operator $VERSION" --notes-file notes.md ${flags[@]+"${flags[@]}"}
           fi
+
+  feed:
+    needs: [plan, publish]
+    runs-on: ubuntu-latest
+    env:
+      OPERATOR_UPDATE_PRIVATE_KEY: ${{ secrets.OPERATOR_UPDATE_PRIVATE_KEY }}
+      OPERATOR_UPDATE_PUBLIC_KEY: ${{ vars.OPERATOR_UPDATE_PUBLIC_KEY }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - id: keys
+        run: |
+          if [ -z "$OPERATOR_UPDATE_PRIVATE_KEY" ] || [ -z "$OPERATOR_UPDATE_PUBLIC_KEY" ]; then
+            echo "::warning::The update feed was not updated: run scripts/release/setup-signing.sh once to create the signing keys."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else echo "ready=true" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.keys.outputs.ready == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: mac
+          path: dist
+      - if: steps.keys.outputs.ready == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: mac-build
+          path: dist
+      - if: steps.keys.outputs.ready == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: notes
+          path: dist
+      - name: Add the build to the signed feed
+        if: steps.keys.outputs.ready == 'true'
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          BUILD: ${{ needs.plan.outputs.build }}
+          CHANNEL: ${{ needs.plan.outputs.channel }}
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          archive="dist/$(node -p 'require("path").basename(require("./dist/build.json").archive)')"
+          test "$(node -p 'require("./dist/build.json").build')" = "$BUILD"
+          for attempt in 1 2 3 4; do
+            rm -rf feed
+            if git ls-remote --exit-code origin refs/heads/updates >/dev/null; then
+              git clone --quiet --depth 1 --branch updates "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" feed
+            else
+              mkdir feed && git -C feed init --quiet -b updates && git -C feed remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+              printf '# Operator update feed\n\nSigned by the release workflow. Installed copies of Operator read manifest.json and verify manifest.json.sig.\n' > feed/README.md
+            fi
+            node scripts/release/manifest.js add --dir feed --archive "$archive" --platform mac-arm64 \
+              --version "$VERSION" --build "$BUILD" --channel "$CHANNEL" --tag "$TAG" \
+              --url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/$(basename "$archive")" \
+              --notes-file dist/feed-notes.md --notes-url "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}" \
+              --run-id "${{ github.run_id }}" --run-url "${{ github.server_url }}/${GITHUB_REPOSITORY}/actions/runs/${{ github.run_id }}" --min-os 14.0
+            node scripts/release/manifest.js verify --dir feed
+            git -C feed add -A && git -C feed commit --quiet -m "Publish $VERSION ($CHANNEL, build $BUILD)"
+            if git -C feed push --quiet origin updates; then exit 0; fi
+            sleep $((attempt * 5))
+          done
+          exit 1
+      - name: Keep the ten newest nightly releases
+        if: needs.plan.outputs.channel == 'nightly'
+        run: |
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 200 --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | test("-nightly\\."))] | sort_by(.createdAt) | reverse | .[10:] | .[].tagName' |
+          while read -r tag; do gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes; done

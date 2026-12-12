@@ -102,7 +102,7 @@ export function generate() {
 
   const owner = [];
   for (const special of server.matchAll(/role != Role::Owner && method == "([a-z_.]+)"\s*\{\s*return Err/g)) owner.push(special[1]);
-  const ownerArray = /pub const OWNER_ONLY: \[&str; \d+\] = (\[[^\]]*\])/.exec(server)[1];
+  const ownerArray = /pub const OWNER_ONLY: (?:\[&str; \d+\]|&\[&str\]) = &?(\[[^\]]*\])/.exec(server)[1];
   for (const n of JSON.parse(ownerArray.replace(/,\s*\]/, ']'))) if (methods[n]) methods[n].owner = true;
   for (const n of owner) if (methods[n]) methods[n].owner = true;
 

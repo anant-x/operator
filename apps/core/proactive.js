@@ -88,7 +88,7 @@ export class ProactiveEngine {
     }
     for (const j of this.jobs) this.state.set(j.name, { nextAt: 0, failures: 0, status: { state: 'starting' } });
     this.notified = (await this.client.call('kv.get', { key: 'proactive:notified' }).catch(() => null))?.value || {};
-    this.sub = await this.client.subscribe({ types: ['approval.requested', 'screen.signal', 'task.failed', 'item.created', 'briefing.requested'] }, (e) => {
+    this.sub = await this.client.subscribe({ types: ['approval.requested', 'screen.signal', 'task.failed', 'item.created', 'briefing.requested', 'problem.failed', 'problem.recurred'] }, (e) => {
       this.onEvent(e).catch((err) => this.log('Notification failed: ' + err.message));
     }).catch(() => null);
     const loop = async () => {
@@ -258,6 +258,10 @@ export class ProactiveEngine {
       if (t?.source?.startsWith('automation:') || t?.source?.startsWith('item:') || !t?.parent_id) {
         await this.send(`failed:${e.task_id}`, { title: 'An Operator task failed', body: `${t?.goal?.slice(0, 160) || e.task_id}: ${String(d.error || '').slice(0, 160)}` });
       }
+    } else if (e.type === 'problem.failed') {
+      await this.send(`problem-failed:${d.id}:${d.attempts}`, { title: 'Operator could not solve a problem', body: `${String(d.title || '').slice(0, 200)} (${d.attempts} attempt${d.attempts === 1 ? '' : 's'})` });
+    } else if (e.type === 'problem.recurred' && d.within_monitoring) {
+      await this.send(`problem-recurred:${d.id}:${d.occurrences}`, { title: 'A solved problem came back', body: String(d.title || '').slice(0, 240) });
     } else if (e.type === 'item.created' && d.kind === 'suggestion' && (d.importance ?? 0) >= 0.8) {
       await this.send(`suggest:${d.id}`, { title: 'Operator suggests', body: d.title || '' });
     }

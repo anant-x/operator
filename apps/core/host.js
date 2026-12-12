@@ -20,6 +20,7 @@ import { browserWorker, desktopWorker, physicalDisplay, toolWorker } from './wor
 import { AwarenessMonitor, linuxObserver, macObserver } from './awareness.js';
 import { buildConnectors, loadProactiveConfig, ProactiveEngine } from './proactive.js';
 import { KnowledgeSync } from './sync.js';
+import { IntelligenceEngine } from './intelligence/engine.js';
 
 const int = (v, d) => (Number.isFinite(Number(v)) && v !== undefined && v !== '' ? Number(v) : d);
 
@@ -38,6 +39,7 @@ export async function startHost({ env = process.env, home = env.HOME || homedir(
   virtualDisplays = int(env.OPERATOR_VIRTUAL_DISPLAYS, 0), browserCapacity = int(env.OPERATOR_BROWSER_AGENTS, 3),
   toolCapacity = int(env.OPERATOR_TOOL_AGENTS, 4), invoke, anthropic, router, physical, launch, settings = {},
   monitorSeconds = int(env.OPERATOR_MONITOR_SECONDS, 5), observer, proactive = env.OPERATOR_PROACTIVE !== '0', proactiveConfig, notify, fetch: fetchImpl,
+  intelligence = env.OPERATOR_INTELLIGENCE !== '0',
   log = (m) => console.error(m) } = {}) {
   const client = await connect({ role: 'agent', client: { name: 'agent-host', pid: process.pid }, env });
 
@@ -90,10 +92,13 @@ export async function startHost({ env = process.env, home = env.HOME || homedir(
   }
 
   // Proactive intelligence: connectors, suggestions, notifications and the daily briefing.
-  let engine = null, syncOwner = null;
+  let engine = null, syncOwner = null, intel = null, config = proactiveConfig ?? null;
+  if (proactive || intelligence) {
+    try { config ??= await loadProactiveConfig({ home, env }); }
+    catch (e) { notes.push('connectors.json: ' + e.message); config = {}; }
+  }
   if (proactive) {
     try {
-      const config = proactiveConfig ?? await loadProactiveConfig({ home, env });
       const built = await buildConnectors(config, { resolveKey: (p) => resolveKey(p, { env }), home, redact: (t) => redactText(t).text });
       notes.push(...built.notes);
       const jobs = [];
@@ -110,16 +115,24 @@ export async function startHost({ env = process.env, home = env.HOME || homedir(
   }
 
   for (const w of workers) await w.start();
+
+  // Personal intelligence: the world model, permanent objectives and the problem-solving loop.
+  if (intelligence && config?.intelligence?.enabled !== false) {
+    try {
+      intel = await new IntelligenceEngine({ client, router, config: config?.intelligence || {}, home, log }).start();
+    } catch (e) { notes.push('Intelligence: ' + e.message); }
+  }
   const summary = workers.map((w) => ({ name: w.name, kinds: w.kinds, capacity: w.capacity, capabilities: w.capabilities }));
-  await client.call('event.publish', { type: 'host.started', data: { pid: process.pid, workers: summary, providers: Object.keys(router.providers), notes, connectors: engine ? engine.connectors.map((c) => c.name) : null, awareness: monitor ? { interval_ms: monitor.intervalMs, ...(monitor.observer.capabilities || {}) } : null } }).catch(() => {});
+  await client.call('event.publish', { type: 'host.started', data: { pid: process.pid, workers: summary, providers: Object.keys(router.providers), notes, connectors: engine ? engine.connectors.map((c) => c.name) : null, intelligence: intel ? intel.modules.map((m) => m.name) : null, awareness: monitor ? { interval_ms: monitor.intervalMs, ...(monitor.observer.capabilities || {}) } : null } }).catch(() => {});
 
   let stopped = false;
   return {
-    client, router, workers, pool, notes, anthropic, monitor, engine,
+    client, router, workers, pool, notes, anthropic, monitor, engine, intelligence: intel,
     async stop({ graceMs = 10000 } = {}) {
       if (stopped) return;
       stopped = true;
       monitor?.stop();
+      await intel?.stop();
       await engine?.stop();
       syncOwner?.close();
       await Promise.all(workers.map((w) => w.stop({ graceMs }).catch(() => {})));
@@ -143,7 +156,9 @@ async function main() {
   console.log(`Operator agent host ready: ${host.workers.map((w) => `${w.name}×${w.capacity}`).join(', ') || 'no workers'}`);
   for (const n of host.notes) console.log('  note: ' + n);
   const lost = () => process.exit(1);
-  const shutdown = async () => { host.client.off('closed', lost); await host.stop(); process.exit(0); };
+  // Running tasks get a short grace period, then go back to the queue with their checkpoints
+  // (inside the daemon's stop window for this process).
+  const shutdown = async () => { host.client.off('closed', lost); await host.stop({ graceMs: int(env.OPERATOR_STOP_GRACE_MS, 3000) }); process.exit(0); };
   process.once('SIGTERM', shutdown);
   process.once('SIGINT', shutdown);
   host.client.on('closed', lost);

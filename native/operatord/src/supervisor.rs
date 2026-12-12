@@ -32,6 +32,14 @@ pub struct ProcSpec {
     pub max_restarts: u32,
     #[serde(default = "default_enabled")]
     pub enabled: bool,
+    /// How long a process gets after SIGTERM before SIGKILL. Agent hosts use it to hand running
+    /// tasks back with their checkpoints.
+    #[serde(default = "default_stop_timeout")]
+    pub stop_timeout_ms: u64,
+}
+
+fn default_stop_timeout() -> u64 {
+    5000
 }
 
 fn default_restart() -> String {
@@ -200,7 +208,7 @@ async fn keep_alive(state: Arc<State>, spec: ProcSpec, ctx: Arc<Context>, mut st
                 if let Some(pid) = pid {
                     unsafe { libc::kill(pid as i32, libc::SIGTERM); }
                 }
-                if timeout(Duration::from_secs(5), child.wait()).await.is_err() {
+                if timeout(Duration::from_millis(spec.stop_timeout_ms.clamp(1000, 60_000)), child.wait()).await.is_err() {
                     let _ = child.kill().await;
                 }
                 set_status(&state, &spec.name, json!({ "name": spec.name, "status": "stopped", "restarts": restarts }));

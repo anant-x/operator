@@ -69,6 +69,45 @@ pub fn add(tx: &mut Tx, p: P) -> R<Value> {
     get(tx.c, &id)
 }
 
+/// automation.propose (agents): an automation Operator found worth having, from repeated work.
+/// It is stored disabled and switched on here only when the owner's standing rules allow
+/// automation of this kind (category "automation"); the model's own judgement never enables it.
+pub fn propose(tx: &mut Tx, p: P) -> R<Value> {
+    let name = p.str("name")?;
+    let event_type = p.str("event_type")?;
+    let task = p.get("task").cloned().ok_or_else(|| RpcError::bad("task template is required"))?;
+    let kind = P(&task).str("kind")?.to_string();
+    let goal = P(&task).str("goal")?.to_string();
+    let mode = p.opt_str("mode").unwrap_or("suggest");
+    if !["auto", "suggest"].contains(&mode) {
+        return Err(RpcError::bad("mode must be auto or suggest"));
+    }
+    let m = p.get("match").cloned().unwrap_or(json!({}));
+    // The same proposal twice is one automation.
+    let same: Option<String> = crate::db::optional(tx.c.query_row(
+        "SELECT id FROM automations WHERE event_type = ?1 AND match = ?2 AND task = ?3",
+        params![event_type, m.to_string(), task.to_string()],
+        |r| r.get(0),
+    ))?;
+    if let Some(id) = same {
+        return Ok(json!({ "automation": get(tx.c, &id)?, "decision": "exists", "created": false }));
+    }
+    let check = crate::store::authz::check(
+        tx,
+        P(&json!({ "category": "automation", "kind": kind, "goal": goal, "summary": format!("Automate: {name}"), "default": "ask", "create_approval": false })),
+    )?;
+    let enabled = check["decision"] == "allow";
+    let id = crate::util::new_id("auto");
+    tx.c.execute(
+        "INSERT INTO automations (id, name, event_type, match, task, mode, cooldown_ms, enabled, created_at, proposed_by, evidence)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![id, truncate(name, 200), event_type, m.to_string(), task.to_string(), mode, p.i64_or("cooldown_ms", 0).max(0), enabled as i64, tx.now,
+                tx.source, p.json_text("evidence").map(|e| truncate(&e, 4000))],
+    )?;
+    tx.emit("automation.proposed", None, json!({ "id": id, "name": name, "event_type": event_type, "enabled": enabled, "decision": check["decision"] }))?;
+    Ok(json!({ "automation": get(tx.c, &id)?, "decision": check["decision"], "reason": check["reason"], "created": true }))
+}
+
 pub fn get(c: &Connection, id: &str) -> R<Value> {
     list(c)?
         .as_array()
@@ -78,13 +117,14 @@ pub fn get(c: &Connection, id: &str) -> R<Value> {
 
 pub fn list(c: &Connection) -> R<Value> {
     let rows: Vec<Value> = c
-        .prepare("SELECT id, name, event_type, match, task, mode, cooldown_ms, enabled, last_fired, fired_count, created_at FROM automations ORDER BY created_at")?
+        .prepare("SELECT id, name, event_type, match, task, mode, cooldown_ms, enabled, last_fired, fired_count, created_at, proposed_by, evidence FROM automations ORDER BY created_at")?
         .query_map([], |r| {
             Ok(json!({
                 "id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "event_type": r.get::<_, String>(2)?,
                 "match": parse_json(r.get(3)?), "task": parse_json(r.get(4)?), "mode": r.get::<_, String>(5)?,
                 "cooldown_ms": r.get::<_, i64>(6)?, "enabled": r.get::<_, i64>(7)? != 0, "last_fired": r.get::<_, Option<i64>>(8)?,
-                "fired_count": r.get::<_, i64>(9)?, "created_at": r.get::<_, i64>(10)?
+                "fired_count": r.get::<_, i64>(9)?, "created_at": r.get::<_, i64>(10)?,
+                "proposed_by": r.get::<_, Option<String>>(11)?, "evidence": parse_json(r.get(12)?)
             }))
         })?
         .collect::<Result<_, _>>()?;
