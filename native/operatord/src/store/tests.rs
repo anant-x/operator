@@ -454,3 +454,25 @@ fn secret_detection_is_specific() {
         assert!(!memory::looks_secret(s), "{s}");
     }
 }
+
+#[test]
+fn a_worker_that_said_goodbye_leases_nothing_until_it_registers_again() {
+    let mut c = conn();
+    ok(&mut c, workers::register, json!({ "id": "w1", "kinds": ["api"] }));
+    let t = ok(&mut c, tasks::create, json!({ "kind": "api", "goal": "x" }));
+    let id = t["id"].as_str().unwrap().to_string();
+    let (_, events) = we(&mut c, |tx| workers::goodbye(tx, P(&json!({ "id": "w1" }))));
+    assert!(events.iter().any(|e| e.kind == "worker.offline"), "goodbye wakes parked lease requests");
+    let err = call(&mut c, tasks::lease, json!({ "worker_id": "w1", "kinds": ["api"] })).unwrap_err();
+    assert_eq!(err.code, "conflict");
+    assert_eq!(status(&c, &id), "queued");
+    // A heartbeat still in flight does not revive it.
+    ok(&mut c, workers::heartbeat, json!({ "id": "w1" }));
+    let row = workers::list(&c).unwrap();
+    assert_eq!(row[0]["status"], "stopped");
+    // Registering again does; unregistered and silent (reaped) workers may lease as before.
+    ok(&mut c, workers::register, json!({ "id": "w1", "kinds": ["api"] }));
+    assert_eq!(ids(&lease(&mut c, "w1", json!({ "kinds": ["api"] }))), vec![id]);
+    ok(&mut c, tasks::create, json!({ "kind": "api", "goal": "y" }));
+    assert_eq!(lease(&mut c, "never-registered", json!({ "kinds": ["api"] })).len(), 1);
+}

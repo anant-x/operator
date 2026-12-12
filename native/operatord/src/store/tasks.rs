@@ -243,6 +243,7 @@ pub fn list(c: &Connection, p: P) -> R<Value> {
 /// per ten minutes of waiting so low-priority work is not starved.
 pub fn lease(tx: &mut Tx, p: P) -> R<Value> {
     let worker = p.str("worker_id")?.to_string();
+    crate::store::workers::ensure_not_stopped(tx, &worker)?;
     let kinds: HashSet<String> = p.strs("kinds").into_iter().collect();
     let caps: HashSet<String> = p.strs("capabilities").into_iter().collect();
     let max = p.i64_or("max", 1).clamp(1, 16) as usize;

@@ -72,7 +72,8 @@ impl State {
     pub fn publish(&self, events: Vec<Event>) {
         let (mut t, mut l, mut a) = (false, false, false);
         for e in events {
-            t |= e.kind.starts_with("task.");
+            // A worker's goodbye also wakes parked lease requests, so its own returns at once.
+            t |= e.kind.starts_with("task.") || e.kind == "worker.offline";
             l |= e.kind.starts_with("lock.");
             a |= e.kind.starts_with("approval.");
             let _ = self.bus.send(e);

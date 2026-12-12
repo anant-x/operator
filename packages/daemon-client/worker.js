@@ -272,6 +272,11 @@ export class Worker {
         await sleep(e.code === 'disconnected' ? 200 : 1000);
         continue;
       }
+      if (this.stopping) {
+        // Leased while shutting down (the request was parked before stop()): hand it straight back.
+        await Promise.all(tasks.map((task) => this.client.call('task.release', { id: task.id, worker_id: this.id, reason: 'worker stopping' }, { retry: true }).catch(() => {})));
+        break;
+      }
       for (const task of tasks) this.#run(task);
     }
   }
@@ -328,6 +333,9 @@ export class Worker {
     for (const ctx of this.running.values()) ctx.controller.abort(Object.assign(new TaskCancelled('Worker stopping.'), { stopping: true }));
     while (this.running.size && Date.now() < end + 3000) await sleep(50);
     clearInterval(this.beat);
+    // Goodbye also ends a lease request still parked in the daemon, so the loop exits now rather
+    // than taking one more task after stop() has returned.
     await this.client.call('worker.goodbye', { id: this.id }).catch(() => {});
+    if (this.loop) await Promise.race([this.loop, sleep(3000)]);
   }
 }

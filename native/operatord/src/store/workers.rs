@@ -32,7 +32,12 @@ pub fn register(tx: &mut Tx, p: P) -> R<Value> {
 
 pub fn touch(tx: &mut Tx, id: &str) -> R<()> {
     let was: Option<String> = optional(tx.c.query_row("SELECT status FROM workers WHERE id = ?1", params![id], |r| r.get(0)))?;
-    tx.c.execute("UPDATE workers SET last_seen = ?1, status = 'online' WHERE id = ?2", params![tx.now, id])?;
+    // A worker that said goodbye stays stopped until it registers again: a heartbeat still in
+    // flight when it shut down must not bring it back.
+    tx.c.execute(
+        "UPDATE workers SET last_seen = ?1, status = CASE status WHEN 'stopped' THEN 'stopped' ELSE 'online' END WHERE id = ?2",
+        params![tx.now, id],
+    )?;
     if was.as_deref() == Some("offline") {
         tx.emit("worker.online", None, json!({ "id": id, "reconnected": true }))?;
     }
@@ -52,13 +57,24 @@ pub fn heartbeat(tx: &mut Tx, p: P) -> R<Value> {
     Ok(json!({ "ok": true }))
 }
 
+/// A worker shutting down. It is marked stopped (not merely offline): no task is leased to it
+/// again until it registers anew, and a lease request it still has parked returns at once.
 pub fn goodbye(tx: &mut Tx, p: P) -> R<Value> {
     let id = p.str("id")?;
-    tx.c.execute("UPDATE workers SET status = 'offline', last_seen = ?1 WHERE id = ?2", params![tx.now, id])?;
+    tx.c.execute("UPDATE workers SET status = 'stopped', last_seen = ?1 WHERE id = ?2", params![tx.now, id])?;
     tx.emit("worker.offline", None, json!({ "id": id, "reason": "goodbye" }))?;
     // Anything it still holds goes back to the queue on the next reaper tick.
     tx.c.execute("UPDATE tasks SET lease_expires = ?1 WHERE lease_owner = ?2 AND status IN ('running', 'waiting')", params![tx.now - 1, id])?;
     Ok(json!({ "ok": true }))
+}
+
+/// Refuses work to a worker that has said goodbye.
+pub fn ensure_not_stopped(tx: &Tx, id: &str) -> R<()> {
+    let status: Option<String> = optional(tx.c.query_row("SELECT status FROM workers WHERE id = ?1", params![id], |r| r.get(0)))?;
+    if status.as_deref() == Some("stopped") {
+        return Err(RpcError::conflict(format!("worker {id} has stopped; register again to lease tasks")));
+    }
+    Ok(())
 }
 
 pub fn reap(tx: &mut Tx) -> R<usize> {
@@ -92,7 +108,7 @@ pub fn get(c: &Connection, id: &str) -> R<Value> {
 
 pub fn list(c: &Connection) -> R<Value> {
     let rows: Vec<Value> = c
-        .prepare(&format!("SELECT {COLS} FROM workers ORDER BY status DESC, last_seen DESC LIMIT 200"))?
+        .prepare(&format!("SELECT {COLS} FROM workers ORDER BY status = 'online' DESC, last_seen DESC LIMIT 200"))?
         .query_map([], row)?
         .collect::<Result<_, _>>()?;
     Ok(json!(rows))

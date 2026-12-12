@@ -248,6 +248,34 @@ test('cancellation interrupts a running agent', async (t) => {
   assert.equal(aborted, true);
 });
 
+test('a stopped worker takes no more tasks, even with a lease request parked in the daemon', async (t) => {
+  if (skipWithoutDaemon(t)) return;
+  const d = await startDaemon();
+  t.after(() => d.stop());
+  const owner = await d.client('owner');
+  const c = await d.client('agent', 'stopping');
+  const ran = [];
+  const w = await new Worker(c, { name: 'stopping', kinds: ['research'], handler: async (ctx) => { ran.push(ctx.id); return 'ok'; } }).start();
+  await sleep(200); // its task.lease is now parked in the daemon (wait_ms 15 s)
+  const t0 = Date.now();
+  await w.stop({ graceMs: 100 });
+  assert.ok(Date.now() - t0 < 2500, 'stop() returns without waiting out the parked lease');
+  const task = await owner.call('task.create', { kind: 'research', goal: 'after stop' });
+  await sleep(700);
+  assert.deepEqual(ran, []);
+  assert.equal((await owner.call('task.get', { id: task.id })).status, 'queued');
+  const status = (await owner.call('worker.list', {})).find((x) => x.id === w.id)?.status;
+  assert.equal(status, 'stopped');
+  await assert.rejects(c.call('task.lease', { worker_id: w.id, kinds: ['research'] }), (e) => e.code === 'conflict');
+  // A heartbeat that arrives late does not revive it; registering again does.
+  await c.call('worker.heartbeat', { id: w.id });
+  assert.equal((await owner.call('worker.list', {})).find((x) => x.id === w.id)?.status, 'stopped');
+  const w2 = await new Worker(c, { name: 'stopping', id: w.id, kinds: ['research'], handler: async (ctx) => { ran.push(ctx.id); return 'ok'; } }).start();
+  t.after(() => w2.stop({ graceMs: 100 }));
+  assert.equal((await owner.call('task.wait', { ids: [task.id], wait_ms: 5000 })).tasks[0].status, 'completed');
+  assert.deepEqual(ran, [task.id]);
+});
+
 test('supervised worker processes are restarted after a crash', async (t) => {
   if (skipWithoutDaemon(t)) return;
   const script = `
