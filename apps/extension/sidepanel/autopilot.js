@@ -1,10 +1,12 @@
 // Autopilot tab: hands the whole screen to the desktop agent running in the
 // Operator launcher (apps/desktop/autopilot). Talks to it via window.operatorAutopilot.
 import { defaultStore } from '../shared/storage.js';
+import { buildAssistantBrief } from '../shared/assistantHandoff.js';
 
 const $ = (id) => document.getElementById(id);
 const api = (req) => window.operatorAutopilot(req);
 let running = false, started = 0, actions = 0, cost = 0, timer = null, askId = null, fresh = false;
+let handoffGoal = '', handoffPhase = 'idle';
 const START_LABEL = '<span class="lux-glyph" aria-hidden="true">◆</span> Engage Autopilot';
 
 const setStatus = (text, tone = '') => { const el = $('ap-status'); el.textContent = text; el.dataset.tone = tone; };
@@ -50,7 +52,7 @@ async function init() {
     const s = await api({ kind: 'status' });
     if (!s.available) { setStatus(s.reason, 'warn'); $('ap-start').disabled = true; return; }
     setStatus(`Ready on ${s.platform === 'darwin' ? 'macOS' : s.platform}. Grant Screen Recording and Accessibility when macOS asks.`, 'ok');
-    if (s.running) setRunning(true);
+    if (s.running) { handoffPhase = 'running'; setRunning(true); }
   } catch (e) { setStatus(e.message, 'warn'); }
 }
 
@@ -69,6 +71,9 @@ async function engage() {
   if (settings.emergencyStop) { setStatus('Operator is paused. Unlock it (Pause all) first.', 'warn'); return; }
   const autonomy = $('ap-autonomy').value;
   try {
+    handoffGoal = goal;
+    handoffPhase = 'running';
+    $('ap-frame').removeAttribute('src');
     setRunning(true);
     $('ap-live').classList.remove('hidden');
     log('start', 'Engaged: ' + goal, `${autonomy} · ${$('ap-model').selectedOptions[0].textContent}`);
@@ -82,13 +87,17 @@ async function engage() {
     fresh = false;
     $('ap-goal').value = '';
     setStatus('Working… type in the box to talk to it, hold Esc to stop instantly.', 'ok');
-  } catch (e) { setRunning(false); setStatus(e.message, 'warn'); log('error', e.message); }
+  } catch (e) { handoffPhase = 'stopped'; setRunning(false); setStatus(e.message, 'warn'); log('error', e.message); }
 }
 
 $('ap-stop').addEventListener('click', () => api({ kind: 'stop' }).catch(() => {}));
 $('ap-clear').addEventListener('click', () => { $('ap-log').replaceChildren(); });
 $('ap-new').addEventListener('click', async () => {
   fresh = true;
+  handoffGoal = '';
+  handoffPhase = 'idle';
+  $('ap-frame').removeAttribute('src');
+  $('ap-live').classList.add('hidden');
   await api({ kind: 'reset' }).catch(() => {});
   $('ap-log').replaceChildren();
   setStatus('New conversation. Your next goal starts fresh.', 'ok');
@@ -99,6 +108,63 @@ $('ap-goal').addEventListener('keydown', (e) => {
 });
 document.querySelectorAll('[data-ap]').forEach((chip) => chip.addEventListener('click', () => { if (!running) { $('ap-goal').value = chip.dataset.ap; $('ap-goal').focus(); } }));
 window.addEventListener('keydown', (e) => { if (running && e.key === 'Escape') api({ kind: 'stop' }).catch(() => {}); });
+
+const handoff = $('ap-handoff');
+const handoffStatus = (text) => { $('ap-handoff-status').textContent = text; };
+
+$('ap-handoff-open').addEventListener('click', (event) => {
+  if (!event.isTrusted || handoff.open) return;
+  const draft = $('ap-goal').value.trim();
+  $('ap-handoff-brief').value = buildAssistantBrief({
+    goal: draft || handoffGoal,
+    phase: draft ? 'idle' : handoffPhase,
+  });
+  const frame = $('ap-frame').getAttribute('src') || '';
+  const hasFrame = /^data:image\/(?:jpeg|png);base64,/.test(frame);
+  $('ap-handoff-frame-wrap').classList.toggle('hidden', !hasFrame);
+  if (hasFrame) $('ap-handoff-frame').src = frame;
+  else $('ap-handoff-frame').removeAttribute('src');
+  handoffStatus('');
+  handoff.showModal();
+  $('ap-handoff-brief').focus();
+});
+handoff.addEventListener('close', () => {
+  $('ap-handoff-frame').removeAttribute('src');
+  $('ap-handoff-brief').value = '';
+});
+$('ap-handoff-copy').addEventListener('click', async (event) => {
+  if (!event.isTrusted) return;
+  const field = $('ap-handoff-brief');
+  try {
+    if (!field.value.trim()) { handoffStatus('Enter a brief first.'); return; }
+    await navigator.clipboard.writeText(field.value);
+    handoffStatus('Brief copied. Paste it into ChatGPT.');
+  } catch {
+    field.select();
+    handoffStatus('Clipboard unavailable. Press Command+C or Ctrl+C to copy the selected text.');
+  }
+});
+$('ap-handoff-image').addEventListener('click', async (event) => {
+  if (!event.isTrusted) return;
+  try {
+    const img = $('ap-handoff-frame');
+    if (!img.complete || !img.naturalWidth || !img.naturalHeight) {
+      handoffStatus('The frame isn’t ready to copy yet.');
+      return;
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = img.naturalWidth;
+    canvas.height = img.naturalHeight;
+    canvas.getContext('2d').drawImage(img, 0, 0);
+    const png = new Promise((resolve, reject) => canvas.toBlob(
+      (blob) => blob ? resolve(blob) : reject(new Error('Could not encode the frame.')), 'image/png'
+    ));
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+    handoffStatus('Screen image copied. Paste it into ChatGPT only if you want to share it.');
+  } catch {
+    handoffStatus('Image copy isn’t available here. Right-click the preview and choose Copy image.');
+  }
+});
 
 async function answer(approved) {
   if (!askId) return;
@@ -146,12 +212,14 @@ window.addEventListener('operator-autopilot', ({ detail: e }) => {
       break;
     }
     case 'done':
+      handoffPhase = 'done';
       cost = e.cost; stats(); setRunning(false);
       $('ap-phase').textContent = 'Complete';
       log('done', e.summary, `${e.actions} actions · ${e.turns} turns · $${e.cost.toFixed(2)}`);
       setStatus('Done. ' + e.summary.slice(0, 160), 'ok');
       break;
     case 'stopped':
+      handoffPhase = 'stopped';
       cost = e.cost ?? cost; stats(); setRunning(false);
       if ($('ap-ask').open) $('ap-ask').close();
       $('ap-phase').textContent = e.error ? 'Stopped: error' : 'Stopped';

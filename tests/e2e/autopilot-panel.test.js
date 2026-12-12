@@ -52,5 +52,15 @@ test('Autopilot tab runs a task end to end through the desktop bridge, with an a
   assert.deepEqual(driver.log.find((l) => l.op === 'click'), { op: 'click', pt: { x: 133, y: 267 }, button: 'left', count: 2, mods: [] });
   assert.match(JSON.stringify(requests[2].messages.at(-1)), /Approved by the owner/);
   assert.equal(await panel.isVisible('#ap-start'), true);
+  await panel.click('#ap-handoff-open');
+  await panel.waitForSelector('#ap-handoff[open]');
+  const brief = await panel.locator('#ap-handoff-brief').inputValue();
+  assert.match(brief, /Goal: Send my report to Sam/);
+  assert.match(brief, /Reported complete by Operator/);
+  assert.doesNotMatch(brief, /sk-ant-test|report\.pdf|Opening the file/);
+  assert.equal(await panel.locator('#ap-handoff a').getAttribute('href'), 'https://chatgpt.com/');
+  await panel.click('#ap-handoff button[type=submit]');
+  await panel.waitForSelector('#ap-handoff[open]', { state: 'hidden' });
+
   await panel.screenshot({ path: join(process.env.OPERATOR_SHOTS || temp, 'autopilot-done.png'), fullPage: true });
 });

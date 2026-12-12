@@ -40,6 +40,8 @@ Autopilot is a full-screen computer agent built on Claude's computer-use tools (
 
 Screenshots of your display go to the Anthropic API while a run is active. Close or hide private windows first.
 
+**Get a second opinion:** In Autopilot, choose **Ask ChatGPT**. Edit and copy the handoff brief, then paste it into your ChatGPT conversation. You can separately preview and copy the latest captured screen image. The handoff opens ChatGPT but doesn't send anything on your behalf, and it doesn't attach the full action log or your provider key.
+
 ## Choose a workspace
 
 | Mode | Where it works | What to expect |
