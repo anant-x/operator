@@ -45,6 +45,7 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - run: cargo build --release --locked --manifest-path native/operatord/Cargo.toml
       - run: npm ci --ignore-scripts
       - run: npm run check
       - run: npm test
@@ -63,12 +64,15 @@ jobs:
     needs: check
     if: needs.check.outputs.needed == 'true'
     runs-on: macos-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/operatord
       - run: npm ci --ignore-scripts
       - run: bash scripts/build-mac.sh
       - uses: actions/upload-artifact@v4
@@ -89,12 +93,12 @@ jobs:
           TAG: ${{ needs.check.outputs.tag }}
         run: |
           cd dist && sha256sum *.zip > SHA256SUMS && cat SHA256SUMS
-          notes="Operator ${TAG#v}: full-screen Autopilot, the luxe redesign and bug fixes.
+          notes="Operator ${TAG#v}: a persistent local core (operatord) with concurrent agents, paired remote workers over TLS, a durable journal, AI-to-AI consultation, desktop awareness, one knowledge database and proactive briefings.
 
           ### Downloads
           - **Operator-v*-extension.zip**: unzip, then Chrome Extensions → Developer mode → Load unpacked → select the folder containing manifest.json.
-          - **Operator-v*-mac-arm64.zip**: Apple silicon menu app with Autopilot (macOS 14+, locally signed, not notarized: right-click → Open the first time).
-          - **Operator-v*.zip**: full source project. Run \`npm ci\` then \`npm run desktop\`."
+          - **Operator-v*-mac-arm64.zip**: Apple silicon menu app with Autopilot and the bundled operatord core (macOS 14+, locally signed, not notarized: right-click → Open the first time).
+          - **Operator-v*.zip**: full source project. Run \`npm ci\`, build the core with \`cargo build --release --manifest-path native/operatord/Cargo.toml\`, then \`npm run desktop\`."
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" *.zip SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
           else

@@ -47,7 +47,7 @@ export async function mcp(config,call,signal){
     });}finally{clearTimeout(timeout);}
   }
   try{
-    const init=await request('initialize',{protocolVersion:'2025-06-18',clientInfo:{name:'Operator',version:'13.0.0'},capabilities:{}});
+    const init=await request('initialize',{protocolVersion:'2025-06-18',clientInfo:{name:'Operator',version:'14.0.0'},capabilities:{}});
     if(!['2025-06-18','2025-03-26','2024-11-05'].includes(init?.protocolVersion)||!init.capabilities?.tools)throw Error('Unsupported MCP server.');
     send({method:'notifications/initialized'});
     const tools=[];

@@ -386,6 +386,42 @@ func autoKey(_ key:String,_ flags:CGEventFlags) {
             send(["apps":NSWorkspace.shared.runningApplications.filter{$0.activationPolicy == .regular}.compactMap{$0.localizedName}.sorted()]);return
         }
         guard CGPreflightScreenCaptureAccess() else { _=CGRequestScreenCaptureAccess();throw Failure("Allow Screen Recording in Privacy & Security, then reopen Operator.") }
+        if mode=="observe" {
+            // Awareness monitor: a small local frame of the selected display, the frontmost app and
+            // its focused window (Accessibility), and OCR of one region only when asked.
+            let list=try await SCShareableContent.excludingDesktopWindows(false,onScreenWindowsOnly:true)
+            let wanted=request["display"] as? UInt32 ?? CGMainDisplayID()
+            guard let display=list.displays.first(where:{$0.displayID==wanted}) else {throw Failure("Selected display disconnected.")}
+            let config=SCStreamConfiguration()
+            config.width=min(1280,display.width);config.height=config.width*display.height/display.width
+            config.showsCursor=false
+            let image=try await SCScreenshotManager.captureImage(contentFilter:SCContentFilter(display:display,excludingWindows:[]),configuration:config)
+            guard let data=NSBitmapImageRep(cgImage:image).representation(using:.jpeg,properties:[.compressionFactor:0.6]) else {throw Failure("Capture failed")}
+            var result:Obj=["display":wanted,"width":image.width,"height":image.height,"image":data.base64EncodedString()]
+            if let app=NSWorkspace.shared.frontmostApplication {
+                result["app"]=app.localizedName ?? "App"
+                result["pid"]=app.processIdentifier
+                if AXIsProcessTrusted() {
+                    let element=AXUIElementCreateApplication(app.processIdentifier)
+                    AXUIElementSetMessagingTimeout(element,1)
+                    var focus=focusContext(app.processIdentifier)
+                    if let win=axAttr(element,kAXFocusedWindowAttribute) {
+                        focus["windowSubrole"]=axText(win as! AXUIElement,kAXSubroleAttribute)
+                    }
+                    result["focus"]=focus
+                }
+            }
+            if request["ocr"] as? Bool==true {
+                var target=image
+                if let r=request["region"] as? [Double], r.count==4 {
+                    let w=Double(image.width), h=Double(image.height)
+                    let rect=CGRect(x:r[0]*w/1000,y:r[1]*h/1000,width:max(8,r[2]*w/1000),height:max(8,r[3]*h/1000))
+                    if let crop=image.cropping(to:rect) {target=crop}
+                }
+                result["labels"]=readScreen(target)
+            }
+            send(result);return
+        }
         if mode=="test" {try await selfTest();return}
         if mode=="sources" || mode=="inspect" {
             let list=try await SCShareableContent.excludingDesktopWindows(true,onScreenWindowsOnly:true)

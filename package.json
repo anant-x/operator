@@ -1,6 +1,6 @@
 {
   "name": "operator",
-  "version": "13.0.0",
+  "version": "14.0.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -13,7 +13,9 @@
     "worker": "node apps/desktop/start.js --headless",
     "eval:desktop": "node scripts/evaluate-desktop.js",
     "benchmark": "node scripts/benchmark.js",
-    "build:mac": "bash scripts/build-mac.sh"
+    "bench:agents": "node scripts/bench-agents.js",
+    "build:mac": "bash scripts/build-mac.sh",
+    "contract:check": "node scripts/gen-daemon-contract.js --check"
   },
   "devDependencies": {
     "playwright-core": "1.62.1"

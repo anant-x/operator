@@ -16,20 +16,41 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/operatord
+      - name: Build and test operatord
+        run: |
+          cargo build --release --locked --manifest-path native/operatord/Cargo.toml
+          cargo test --release --locked --manifest-path native/operatord/Cargo.toml
       - run: npm ci --ignore-scripts
       - run: npm run check
-      - run: npm test
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg xvfb xdotool imagemagick
+      - name: Daemon contract matches the Rust source
+        run: npm run contract:check
+      # Displays and a browser first, so the computer-use agent tests run instead of skipping.
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg xvfb xdotool imagemagick tesseract-ocr
       - run: npx --no-install playwright-core install --with-deps chromium
+      - run: npm test
       - run: node --test --test-concurrency=2 tests/e2e/*.test.js
+      - name: Agent benchmark (fails on false completions, duplicate side effects or failed recoveries)
+        run: npm run bench:agents
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: agent-benchmark
+          path: artifacts/agent-benchmark.json
+          if-no-files-found: ignore
   native:
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/operatord
       - run: npm ci --ignore-scripts
       - run: sh tests/native/ocr.sh
       - run: bash scripts/build-mac.sh

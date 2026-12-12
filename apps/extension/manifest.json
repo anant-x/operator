@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Operator 13",
-  "version": "13.0.0",
+  "version": "14.0.0",
   "description": "Your personal AI operator: full-screen Autopilot, browser agents, Canvas LMS, live monitoring and document intelligence.",
   "icons": {
     "16": "icons/icon16.png",

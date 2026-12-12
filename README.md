@@ -1,10 +1,36 @@
-# Operator · 13.0.0
+# Operator · 14.0.0
 
 Your personal AI operator. **Autopilot** takes over your whole screen and works like you would, with the mouse and keyboard, across any app. Operator also runs browser tasks in dedicated tabs, plans and verifies file operations, inspects Mac apps by name, and checks Mail and Calendar.
 
-[Chrome extension](https://github.com/anant-x/operator/releases/download/v13.0.0/Operator-v13-extension.zip) · [Mac app (Apple silicon)](https://github.com/anant-x/operator/releases/download/v13.0.0/Operator-v13-mac-arm64.zip) · [Full project](https://github.com/anant-x/operator/releases/download/v13.0.0/Operator-v13.zip) · [All releases](https://github.com/anant-x/operator/releases) · [Run the tests](#verify-the-build)
+[Chrome extension](https://github.com/anant-x/operator/releases/download/v14.0.0/Operator-v14-extension.zip) · [Mac app (Apple silicon)](https://github.com/anant-x/operator/releases/download/v14.0.0/Operator-v14-mac-arm64.zip) · [Full project](https://github.com/anant-x/operator/releases/download/v14.0.0/Operator-v14.zip) · [All releases](https://github.com/anant-x/operator/releases) · [Run the tests](#verify-the-build)
 
-**Install the extension:** unzip it, open `chrome://extensions`, turn on Developer mode, choose **Load unpacked** and select the unzipped `Operator-v13-extension` folder (the one containing `manifest.json`). Autopilot needs the Mac app or the full project, because the extension alone cannot control your screen.
+**Install the extension:** unzip it, open `chrome://extensions`, turn on Developer mode, choose **Load unpacked** and select the unzipped `Operator-v14-extension` folder (the one containing `manifest.json`). Autopilot needs the Mac app or the full project, because the extension alone cannot control your screen.
+
+## The persistent core (v14)
+
+Operator now runs on **operatord**, a local Rust daemon (Tokio, SQLite in WAL mode) that keeps working with the browser panel closed. The Mac app bundles it; from source, build it with `cargo build --release --manifest-path native/operatord/Cargo.toml` and `npm run desktop` starts it.
+
+- **One source of truth.** Tasks, dependency graphs, priorities, leases, resource locks, the action journal, approvals, standing rules, memory and the inbox live in one database. Every change and its event are written in the same transaction, so subscribers resume from a sequence number after a crash without gaps.
+- **Authenticated local IPC.** A Unix socket readable only by your user, a peer UID check and a per-run token. Agents get an agent token; only the owner token (the panel) can decide approvals, change rules or automations, or correct memory. Authorization is decided by the daemon from your rules, never by a model.
+- **Concurrent agents.** The daemon supervises an agent host that runs browser agents (separate contexts), desktop agents (one physical mouse and keyboard, serialized by a lock; extra Xvfb displays on Linux with `OPERATOR_VIRTUAL_DISPLAYS`) and API, research, communication and development agents (`OPERATOR_BROWSER_AGENTS`, `OPERATOR_TOOL_AGENTS`). A blocked task frees its slot and locks, so the rest continue. Tasks delegate subtasks and wait on them.
+- **No double sends.** Consequential actions go through the journal. If a worker dies mid-action the outcome is marked uncertain, and the next worker must check and reconcile before anything is repeated.
+- **Models.** Anthropic, OpenAI, Gemini and a local OpenAI-compatible server (`OPERATOR_LOCAL_MODEL_URL`), with routing, fallback, cost and latency tracking, data boundaries, consultation of a second model and an independent verifier: a completion claim is accepted only when a verifier finds it backed by the tool log. The verifier is a different provider whenever more than one is configured. Keys come from the environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`) or the OS credential store (service `operator`, account `anthropic`, `openai`, `gemini`, `github`, `canvas` or `sync`, for example `security add-generic-password -s operator -a anthropic -w`). Keys are never written to Operator's files.
+- **Desktop awareness.** Every 5 seconds (`OPERATOR_MONITOR_SECONDS`, 0 turns it off) the selected display is captured locally and compared with the previous frame. Only when something changed is the changed region read: OCR (Vision on macOS, tesseract on Linux), plus the focused window's Accessibility context on macOS and the browser's active tab. Frames never leave the machine. Redacted text becomes screen events that automations can act on.
+- **Knowledge.** Episodic, semantic, procedural and preference memories with provenance, confidence, corrections and contradiction handling, full-text and vector search, and last-writer-wins sync between devices through the workspace API.
+- **Proactive.** Connectors for GitHub, Canvas, calendars (ICS), RSS feeds and a documents folder, configured in `~/.operator/connectors.json`, keep an inbox ranked by urgency. Each item can suggest a next step: **Do it** runs it once, **Always** makes it automatic. You also get desktop notifications (with quiet hours) and a daily briefing in the Today tab.
+
+`operatord status`, `operatord stop` and `operatord paths` inspect the running core.
+
+### Remote workers
+
+Agents on another machine can take work from your core. They connect over TLS 1.3 to a self-signed certificate that the device pins by fingerprint, and each device has its own revocable token.
+
+1. On the machine with the core, start it with a remote listener: `OPERATOR_REMOTE_LISTEN=0.0.0.0:7443 npm run desktop` (or `operatord run --remote 0.0.0.0:7443`).
+2. Pair a device: `operatord remote pair laptop --host 192.168.1.20`. It prints a one-time pairing JSON with the address, the certificate fingerprint and the device token. The core keeps only a hash of the token. By default a device may run `api`, `research`, `communication`, `development` and `browser` tasks. Add `--kinds api,desktop` to choose; `desktop` is never included unless you ask for it.
+3. On the other machine, run `node apps/core/remote.js join '<pairing JSON>'`. The token goes to the OS credential store (account `remote`); `~/.operator/remote.json` holds only the address, fingerprint and kinds. Then run `node apps/core/remote.js run`. It needs its own model keys and starts the agents it can run among the paired kinds.
+4. `operatord remote list` shows devices. `operatord remote revoke DEVICE_ID` closes the device's open sessions immediately, stops its workers and puts their tasks back in the queue for another worker. The device cannot reconnect.
+
+The daemon limits what a device can do, whatever its agents are told. A device can call 34 worker methods and nothing owner-only. Its worker ids and locks must carry its own prefix. It can see and act on only the tasks it leased and their subtasks, and the approvals, journal entries, conversations and messages that belong to them. It cannot read or write your memory, create top-level tasks, change rules or automations, or subscribe to other events. Subtasks a device delegates must be kinds it was paired for, and they run only on that device, so they cannot hand work to your local agents; revoking the device cancels them. Tasks that drive your own screen (`input.display: "physical"`) or that set `requirements.local: true` are never leased to a device. To send a task to one device, set `requirements.device` to its id. Remote connections are capped at 64, and a failed handshake is delayed.
 
 ## Talk to it like a person (v13)
 
@@ -79,7 +105,7 @@ To use a model that is not in the picker, set `OPERATOR_AUTOPILOT_MODELS` to a c
 
 ## Install the Mac launcher
 
-[Download Operator.app for Apple silicon](https://github.com/anant-x/operator/releases/download/v13.0.0/Operator-v13-mac-arm64.zip). This is a locally signed development build for macOS 14 or newer. It has no Apple notarization. Install Node.js 24.2+ in a standard Homebrew location and Brave in Applications, or install the matching Playwright Chromium. The menu item opens the workspace, pauses work and quits the dedicated browser. The source launcher and packaged app share the default profile, so use one at a time. If Gatekeeper blocks the download, build locally from reviewed source with `npm ci` and `npm run build:mac`.
+[Download Operator.app for Apple silicon](https://github.com/anant-x/operator/releases/download/v14.0.0/Operator-v14-mac-arm64.zip). This is a locally signed development build for macOS 14 or newer. It has no Apple notarization. Install Node.js 24.2+ in a standard Homebrew location and Brave in Applications, or install the matching Playwright Chromium. The menu item opens the workspace, pauses work and quits the dedicated browser. The source launcher and packaged app share the default profile, so use one at a time. If Gatekeeper blocks the download, build locally from reviewed source with `npm ci` and `npm run build:mac`.
 
 **Check access** reports permissions for the running helper. macOS treats different builds or launchers separately. Use **Screen tools → Test capture** to capture only a generated test window and verify OCR without an AI account. Use **List windows & displays** to choose a monitor or review allowed app destinations for the next task. Screen Recording and Accessibility are controlled by macOS. Only grant them to a build you trust.
 
@@ -219,15 +245,19 @@ OPERATOR_PROFILE chooses its profile directory. OPERATOR_CHROMIUM selects an exe
 
 ```sh
 npm ci
+cargo build --release --manifest-path native/operatord/Cargo.toml
+cargo test --release --manifest-path native/operatord/Cargo.toml
 npm test
 npm run check
+npm run contract:check
 npx playwright-core install chromium
 npm run test:e2e
+npm run bench:agents
 ```
 
 The browser tests require ffmpeg and ffprobe on PATH. They create temporary signed-out profiles, use a scripted planner, and exercise the real extension UI, content scripts and media renderer. The Studio, WhatsApp and survey pages in the suite are controlled fixtures. No account credentials are needed. To use Brave on macOS, set OPERATOR_CHROMIUM to its executable in the application bundle.
 
-Run `npm run benchmark` for the scripted suites. On a Mac with Swift, run `npm run eval:desktop` for file renaming, PDF extraction, recovery and a system check against temporary files. These exercises use fixed plans and scripted approvals. They measure execution, not autonomous planning accuracy.
+`npm run bench:agents` runs the daemon, agents, journal and verifier on workloads with known answers. It reports false completions, duplicate side effects, recovery time after a worker crash, latency and cost, and fails if any completion was false or any send was repeated. The models in it are scripted, so it measures Operator's machinery, not model quality. `--real` adds a small real-model run when a provider key is set. Run `npm run benchmark` for the scripted suites. On a Mac with Swift, run `npm run eval:desktop` for file renaming, PDF extraction, recovery and a system check against temporary files. These exercises use fixed plans and scripted approvals. They measure execution, not autonomous planning accuracy.
 
 ## Deployment limits
 

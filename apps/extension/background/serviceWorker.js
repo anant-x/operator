@@ -587,6 +587,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       case 'OPERATOR_DISCONNECT_MAIL':
         await disconnectMail();
         sendResponse({ ok: true }); break;
+      case 'OPERATOR_MAIL_DIGEST': {
+        // Recent inbox messages for the Today tab, which hands them to Operator's core as follow-ups.
+        // searchMail masks codes and withholds sensitive messages' contents.
+        try {
+          const { operator_mail_connected: on } = await chrome.storage.local.get('operator_mail_connected');
+          if (!on) { sendResponse({ ok: false, error: 'Gmail is not connected.' }); break; }
+          const messages = await searchMail('Check my inbox for emails that need a reply', 'in:inbox newer_than:3d -category:promotions -category:social', { limit: 25 });
+          sendResponse({ ok: true, messages });
+        } catch (e) { sendResponse({ ok: false, error: e.message }); }
+        break;
+      }
       case 'OPERATOR_HAS_DEBUGGER':
         sendResponse({ ok: true, granted: await hasDebugger() });
         break;
