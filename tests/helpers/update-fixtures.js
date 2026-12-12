@@ -129,7 +129,8 @@ export function zipBundle(app, file) {
 export async function startFeed({ keys = generateKeys() } = {}) {
   const files = new Map();
   let manifest = null, body = '', signature = '';
-  const faults = { cutAfter: 0, ignoreRange: false, tamper: false };
+  const faults = { cutAfter: 0, cutHoldMs: 300, ignoreRange: false, tamper: false };
+  let pendingCut = null;
   const requests = [];
   const server = createServer((req, res) => {
     const path = req.url.split('?')[0]; // like a CDN, query strings do not change what is served
@@ -153,9 +154,14 @@ export async function startFeed({ keys = generateKeys() } = {}) {
     res.setHeader('content-length', bytes.length - start);
     const slice = bytes.subarray(start);
     if (faults.cutAfter > 0) {
+      // Send n bytes, then drop the connection: when the test calls cut() (once the client has
+      // the bytes, so none are lost in flight) or after cutHoldMs.
       const n = faults.cutAfter;
       faults.cutAfter = 0;
-      res.write(slice.subarray(0, n), () => setTimeout(() => res.socket.destroy(), 20));
+      const drop = () => { clearTimeout(timer); if (pendingCut === drop) pendingCut = null; res.socket?.destroy(); };
+      const timer = setTimeout(drop, faults.cutHoldMs);
+      pendingCut = drop;
+      res.write(slice.subarray(0, n));
       return;
     }
     res.end(slice);
@@ -165,6 +171,8 @@ export async function startFeed({ keys = generateKeys() } = {}) {
   const resign = () => ({ body, signature } = signManifest(manifest, keys.private));
   return {
     keys, base, faults, requests,
+    /** Drops the connection held open by a cutAfter fault. */
+    cut() { pendingCut?.(); },
     feed: `${base}/manifest.json`,
     get manifest() { return manifest; },
     /** Publishes a zipped bundle as `build` on `channel`. */

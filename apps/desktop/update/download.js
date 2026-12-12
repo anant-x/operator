@@ -2,10 +2,9 @@
 // uses it. An interrupted download keeps what arrived and resumes with an HTTP range request;
 // a corrupt or tampered one is deleted.
 import { createHash } from 'node:crypto';
-import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { archiveMessage, verifyBytes } from './crypto.js';
 
@@ -74,22 +73,32 @@ export async function downloadUpdate({ asset, build, platform, dest, publicKey, 
     }
     info.etag = res.headers.get('etag') || info.etag;
     await writeFile(meta, JSON.stringify(info), { mode: 0o600 });
-    const out = createWriteStream(part, { flags: append ? 'a' : 'w', mode: 0o600 });
+    // Each chunk is on disk before the next one is read, so an interruption keeps everything
+    // that was received and the next attempt resumes from there.
+    const out = await open(part, append ? 'a' : 'w', 0o600);
     let received = offset;
-    const counter = async function* (source) {
-      for await (const chunk of source) {
-        received += chunk.length;
-        if (received > asset.size) throw new DownloadError('corrupt', 'The update is larger than published.');
-        onProgress(received / asset.size);
-        yield chunk;
-      }
-    };
     try {
-      await pipeline(Readable.fromWeb(res.body), counter, out);
+      const reader = res.body.getReader();
+      for (;;) {
+        let chunk;
+        try { chunk = await reader.read(); } catch {
+          throw new DownloadError('interrupted', `The download was interrupted at ${Math.round((received / asset.size) * 100)}%; it will resume.`);
+        }
+        if (chunk.done) break;
+        received += chunk.value.length;
+        if (received > asset.size) {
+          await reader.cancel().catch(() => {});
+          throw new DownloadError('corrupt', 'The update is larger than published.');
+        }
+        await out.write(chunk.value);
+        onProgress(received / asset.size);
+      }
     } catch (e) {
-      if (e instanceof DownloadError && e.code === 'corrupt') { await rm(part, { force: true }); await rm(meta, { force: true }); throw e; }
-      throw new DownloadError('interrupted', `The download was interrupted at ${Math.round((received / asset.size) * 100)}%; it will resume.`);
+      await out.close().catch(() => {});
+      if (e instanceof DownloadError && e.code === 'corrupt') { await rm(part, { force: true }); await rm(meta, { force: true }); }
+      throw e instanceof DownloadError ? e : new DownloadError('interrupted', `The download was interrupted: ${e.message}; it will resume.`);
     }
+    await out.close();
     if (received !== asset.size) throw new DownloadError('interrupted', `The download stopped at ${received} of ${asset.size} bytes; it will resume.`);
   }
   try {

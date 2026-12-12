@@ -123,7 +123,9 @@ test('download: resumes after a cut, restarts when the server ignores ranges, de
   const go = (o = {}) => downloadUpdate({ asset: a, build: 5, platform: Object.keys(feed.manifest.releases[0].assets)[0], dest, publicKey: keys.public, ...o });
 
   feed.faults.cutAfter = 100000;
-  await assert.rejects(go(), (e) => e instanceof DownloadError && e.code === 'interrupted' && e.retryable);
+  feed.faults.cutHoldMs = 20000;
+  const cutWhenArrived = (n) => ({ onProgress: (p) => { if (p * archive.size >= n) feed.cut(); } });
+  await assert.rejects(go(cutWhenArrived(100000)), (e) => e instanceof DownloadError && e.code === 'interrupted' && e.retryable);
   assert.ok(statSync(dest + '.part').size >= 100000, 'what arrived is kept');
   const progress = [];
   const r = await go({ onProgress: (p) => progress.push(p) });
@@ -140,7 +142,7 @@ test('download: resumes after a cut, restarts when the server ignores ranges, de
   // The server ignores the range request: start again from zero.
   rmSync(dest);
   feed.faults.cutAfter = 50000;
-  await assert.rejects(go(), { code: 'interrupted' });
+  await assert.rejects(go(cutWhenArrived(50000)), { code: 'interrupted' });
   feed.faults.ignoreRange = true;
   const full = await go();
   assert.equal(full.resumed, false);
