@@ -4,7 +4,7 @@
 import { homedir } from 'node:os';
 import { Autopilot } from '../desktop/autopilot/agent.js';
 import { DaemonPolicy, daemonAsk } from './policy.js';
-import { DaemonMemory } from './knowledge.js';
+import { DaemonMemory, NO_MEMORY } from './knowledge.js';
 
 // Tool calls that only observe: not journaled.
 const READ_ONLY = new Set(['screenshot', 'zoom', 'cursor_position', 'wait', 'watch_screen', 'recall', 'ask_user', 'request_approval',
@@ -56,7 +56,7 @@ export function hostTools({ ctx, router, uncertain }) {
  *   lock: resource(s) held for the run (the first free of several); makeDriver/openerFor build the
  *   driver and opener for whichever resource was taken (e.g. a virtual display).
  */
-export async function runAutopilotTask(ctx, { client, driver, router, lock, home = homedir(), opener, settings = {}, systemExtra = '', makeDriver, openerFor }) {
+export async function runAutopilotTask(ctx, { client, driver, router, lock, home = homedir(), opener, settings = {}, systemExtra = '', makeDriver, openerFor, memory: useMemory = true }) {
   const input = ctx.task.input || {};
   const uncertain = (await ctx.uncertainActions()).map((a) => ({ ...a }));
   const checkpoint = ctx.checkpoint || {};
@@ -66,10 +66,10 @@ export async function runAutopilotTask(ctx, { client, driver, router, lock, home
   const activeOpener = openerFor ? openerFor(held?.resource) : opener;
 
   const policy = await DaemonPolicy.create(ctx, { home, kind: ctx.task.kind });
-  const memory = new DaemonMemory(ctx.client, {
+  const memory = useMemory ? new DaemonMemory(ctx.client, {
     taskId: ctx.id, source: `agent:${ctx.task.kind}`,
     steps: async () => (await ctx.client.call('journal.list', { task_id: ctx.id })).filter((a) => ['succeeded', 'verified'].includes(a.status)).map((a) => a.intent?.describe),
-  });
+  }) : NO_MEMORY;
   // Reconciliation is enforced here, not just requested in the prompt.
   const baseEvaluate = policy.evaluate.bind(policy);
   policy.evaluate = async (a) => {

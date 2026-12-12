@@ -19,7 +19,7 @@ const BROWSER_NOTE = 'You control one isolated browser tab with no address bar o
   'This browser has its own cookies: you are not signed in to the owner\'s accounts unless you sign in (ask the owner for anything you need).';
 
 /** Browser agents: one Chromium, a fresh context (cookies, storage, downloads) per task. */
-export function browserWorker(client, { anthropic, router, home = homedir(), capacity = 3, launch, viewport = { width: 1280, height: 800 }, settings = {} } = {}) {
+export function browserWorker(client, { anthropic, router, home = homedir(), capacity = 3, launch, viewport = { width: 1280, height: 800 }, settings = {}, memory = true } = {}) {
   // One shared browser, launched once even when several tasks start at the same moment.
   let launching = null;
   const getBrowser = async () => {
@@ -46,7 +46,7 @@ export function browserWorker(client, { anthropic, router, home = homedir(), cap
           if (!/^https?:\/\//i.test(target)) throw Error('Browser agents open web addresses (https://…) only. Delegate desktop apps to a desktop agent.');
           await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 30000 });
         };
-        return await runAutopilotTask(ctx, { client: anthropic, driver: pageDriver(page), router, home, opener, settings, systemExtra: BROWSER_NOTE });
+        return await runAutopilotTask(ctx, { client: anthropic, driver: pageDriver(page), router, home, opener, settings, memory, systemExtra: BROWSER_NOTE });
       } finally {
         await context.close().catch(() => {});
       }
@@ -76,7 +76,7 @@ export function displayOpener(display) {
  * apps) — input.display === 'physical', or no pool — take the input:physical lock, which
  * serializes the real mouse and keyboard across every agent and process.
  */
-export function desktopWorker(client, { anthropic, router, home = homedir(), pool = null, physical = null, settings = {} } = {}) {
+export function desktopWorker(client, { anthropic, router, home = homedir(), pool = null, physical = null, settings = {}, memory = true } = {}) {
   const capabilities = ['desktop', 'computer-use'];
   if (pool?.displays.length) capabilities.push('display:virtual');
   if (physical) capabilities.push('display:physical');
@@ -90,11 +90,11 @@ export function desktopWorker(client, { anthropic, router, home = homedir(), poo
       const usePhysical = physical && (want === 'physical' || !pool?.displays.length);
       if (want === 'physical' && !physical) throw Object.assign(Error('This task needs the owner\'s physical display, which this host does not control.'), { retryable: false });
       if (usePhysical) {
-        return runAutopilotTask(ctx, { client: anthropic, driver: physical.driver, opener: physical.opener, router, home, settings, lock: PHYSICAL_INPUT,
+        return runAutopilotTask(ctx, { client: anthropic, driver: physical.driver, opener: physical.opener, router, home, settings, memory, lock: PHYSICAL_INPUT,
           systemExtra: 'You are using the owner\'s own screen. Other agents wait while you hold the mouse and keyboard: work efficiently.' });
       }
       return runAutopilotTask(ctx, {
-        client: anthropic, router, home, settings, lock: pool.resources,
+        client: anthropic, router, home, settings, memory, lock: pool.resources,
         makeDriver: (resource) => linuxDriver({ display: pool.byResource(resource).display }),
         openerFor: (resource) => displayOpener(pool.byResource(resource).display),
         systemExtra: 'You are on a private virtual display (not the owner\'s screen). Open apps with the open tool (an application name or a URL).',
@@ -111,11 +111,12 @@ export function physicalDisplay({ platform = process.platform, env = process.env
 }
 
 /** Tool agents for API, research, communication and development tasks. */
-export function toolWorker(client, { router, home = homedir(), capacity = 4, maxCostUsd, fetchImpl } = {}) {
+export function toolWorker(client, { router, home = homedir(), capacity = 4, maxCostUsd, fetchImpl, kinds = TOOL_KINDS, memory = true } = {}) {
   if (!router || !Object.keys(router.providers).length) throw Error('Tool agents need at least one model provider.');
+  if (!kinds.length) throw Error('Tool agents need at least one task kind.');
   return new Worker(client, {
-    name: 'tool-agents', kinds: TOOL_KINDS, capabilities: ['http', 'files', 'commands', ...Object.keys(router.providers).map((p) => 'model:' + p)], capacity,
-    meta: { providers: Object.keys(router.providers) },
-    handler: (ctx) => runToolTask(ctx, { router, home, ...(maxCostUsd ? { maxCostUsd } : {}), ...(fetchImpl ? { fetchImpl } : {}) }),
+    name: 'tool-agents', kinds, capabilities: ['http', 'files', 'commands', ...Object.keys(router.providers).map((p) => 'model:' + p)], capacity,
+    meta: { providers: Object.keys(router.providers), memory },
+    handler: (ctx) => runToolTask(ctx, { router, home, memory, ...(maxCostUsd ? { maxCostUsd } : {}), ...(fetchImpl ? { fetchImpl } : {}) }),
   });
 }

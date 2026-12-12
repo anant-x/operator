@@ -46,6 +46,19 @@ function inferType(text) {
   return 'semantic';
 }
 
+/**
+ * Memory for a device that may not reach the owner's knowledge base (a paired remote machine):
+ * same interface, remembers nothing and recalls nothing.
+ */
+export const NO_MEMORY = Object.freeze({
+  async remember() { throw Error('This device has no access to the owner\'s memory.'); },
+  async episode() { return null; },
+  async learnProcedure() { return null; },
+  async search() { return []; },
+  async contextFor() { return []; },
+  async forget() { return null; },
+});
+
 export class DaemonMemory {
   /**
    * @param {any} client daemon client
