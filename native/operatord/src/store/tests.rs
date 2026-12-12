@@ -261,6 +261,12 @@ fn journal_deduplicates_and_requires_reconciliation() {
     let n: i64 = c.query_row("SELECT COUNT(*) FROM metrics WHERE kind = 'duplicate_prevented'", [], |r| r.get(0)).unwrap();
     assert_eq!(n, 1);
     assert!(call(&mut c, journal::update, json!({ "id": id, "status": "verified" })).is_err(), "verification has its own path");
+    // The actions the engine ran for one problem are found by their key, without a task.
+    ok(&mut c, journal::begin, json!({ "kind": "action.calendar.move_event", "intent": {}, "idempotency_key": "problem:p1:move:1:action" }));
+    ok(&mut c, journal::begin, json!({ "kind": "action.calendar.move_event", "intent": {}, "idempotency_key": "problem:p10:move:1:action" }));
+    let found = journal::list(&c, P(&json!({ "key_prefix": "problem:p1:" }))).unwrap();
+    assert_eq!(found.as_array().unwrap().len(), 1);
+    assert_eq!(journal::list(&c, P(&json!({}))).unwrap().as_array().unwrap().len(), 3);
 }
 
 #[test]
@@ -1038,12 +1044,17 @@ fn outcomes_separate_estimates_from_confirmed_savings_and_count_interventions() 
     rec(&mut c, json!({ "kind": "confirmed", "module": "finance", "money_confirmed": 29.99, "evidence": { "transaction": "credit 29.99" } }));
     rec(&mut c, json!({ "kind": "intervention", "module": "career", "data": { "why": "submit needs you" } }));
     rec(&mut c, json!({ "kind": "interruption", "module": "travel" }));
+    // One problem executed and then resolved under a rule: one interruption avoided, not two.
+    let pb = ok(&mut c, intel::problem_report, json!({ "fingerprint": "schedule:conflict:1", "module": "schedule", "kind": "risk", "title": "Two events overlap" }));
+    let pid = pb["problem"]["id"].clone();
+    rec(&mut c, json!({ "kind": "executed", "problem_id": pid, "autonomous": true, "data": { "verified": true, "rule": "rule_2" } }));
+    rec(&mut c, json!({ "kind": "resolved", "problem_id": pid, "autonomous": true, "data": { "rule": "rule_2" } }));
     let s = w(&mut c, |tx| intel::outcomes_summary(tx.c, P(&json!({})))).unwrap()["current"].clone();
     assert_eq!(s["time_saved"], json!({ "estimated": 20.0, "confirmed": 0.0 }));
     assert_eq!(s["money"], json!({ "estimated": 30.0, "confirmed": 29.99 }));
-    assert_eq!(s["stages"], json!({ "prepared": 1, "executed": 2, "resolved": 1 }));
+    assert_eq!(s["stages"], json!({ "prepared": 1, "executed": 3, "resolved": 2 }));
     assert_eq!(s["human_interventions"], 2);
-    assert_eq!(s["interruptions_avoided"], 2);
-    assert_eq!(s["autonomous_executions"], json!({ "attempted": 2, "verified": 1, "rate": 0.5 }));
+    assert_eq!(s["interruptions_avoided"], 3, "rule_1's two outcomes have no problem; rule_2's problem counts once");
+    assert_eq!(s["autonomous_executions"], json!({ "attempted": 3, "verified": 2, "rate": 0.667 }));
     assert_eq!(s["money_saved"], 30.0, "the v15 field keeps its meaning");
 }

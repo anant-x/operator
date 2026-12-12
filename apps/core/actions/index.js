@@ -161,6 +161,9 @@ export class ActionRunner {
         await env.reconcile(e.action.id, r.outcome, r.evidence ?? null);
         if (r.outcome === 'happened') {
           await verify(r.result ?? null);
+          // Confirmed in the system after the fact: the journal holds that confirmation too, so later
+          // checks see a verified action and not merely one that seems to have happened.
+          if (verification.ok && env.verified) await env.verified(e.action.id, true, { detail: verification.detail, ...(verification.evidence || {}) }).catch(() => {});
           return { ok: verification.ok, result: r.result ?? null, verification, reconciled: 'happened' };
         }
         if (r.outcome !== 'not_happened') throw e;
@@ -197,14 +200,24 @@ function redact(input) {
 /**
  * The journal and authorization for actions the intelligence engine runs itself (no agent task):
  * an `ask` does not wait; it raises NotAuthorizedError with the pending approval, so the problem
- * can wait for the owner.
+ * can wait for the owner. `approved` names an approval the owner already gave: it covers exactly
+ * the action it was asked for (same category and summary), nothing else.
+ * `decisions` collects how each action was authorized (the standing rule, or the owner).
  */
-export function engineEnv(client, { key, problemId, kind, summary: context = '', worker = 'intelligence' }) {
+export function engineEnv(client, { key, problemId, kind, option = null, summary: context = '', worker = 'intelligence', approved = null }) {
+  const decisions = [];
   return {
-    key,
+    key, decisions,
     async authorize(req) {
-      const d = await client.call('authz.check', { ...req, kind, goal: context, problem_id: problemId, create_approval: true, expires_ms: 3 * 86400000, default: 'ask' });
-      if (d.decision === 'allow') return d;
+      if (approved) {
+        const a = await client.call('approval.get', { id: approved }).catch(() => null);
+        if (a?.status === 'approved' && a.category === req.category && a.summary === String(req.summary).slice(0, 1000)) {
+          decisions.push({ by: 'owner', approval_id: a.id, category: req.category });
+          return { decision: 'allow', approval_id: a.id };
+        }
+      }
+      const d = await client.call('authz.check', { ...req, kind, goal: context, problem_id: problemId, ...(option ? { option } : {}), create_approval: true, expires_ms: 3 * 86400000, default: 'ask', action: true });
+      if (d.decision === 'allow') { decisions.push({ by: d.rule_id ? 'rule' : 'default', rule_id: d.rule_id || null, category: req.category }); return d; }
       if (d.decision === 'deny') throw new NotAuthorizedError(`${d.reason} (${req.category}: ${req.summary})`, { denied: true });
       throw new NotAuthorizedError(`Waiting for the owner: ${req.summary}`, { pending: d.approval_id });
     },
@@ -226,5 +239,6 @@ export function engineEnv(client, { key, problemId, kind, summary: context = '',
       return { duplicate: false, action: begun.action, result };
     },
     reconcile: (id, outcome, evidence) => client.call('journal.reconcile', { id, outcome, evidence }),
+    verified: (id, ok, evidence) => client.call('journal.verify', { id, verified: ok, evidence, by: worker }),
   };
 }

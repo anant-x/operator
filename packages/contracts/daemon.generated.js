@@ -623,6 +623,10 @@ export const DAEMON_CONTRACT = {
   "journal.list": {
    "owner": false,
    "params": {
+    "key_prefix": {
+     "type": "string",
+     "required": false
+    },
     "limit": {
      "type": "number",
      "required": false

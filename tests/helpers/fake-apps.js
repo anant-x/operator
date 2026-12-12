@@ -222,5 +222,9 @@ export function memoryEnv({ decide = () => 'allow', key = 'test:1', workspace } 
       const a = [...journal.values()].find((x) => x.id === id);
       a.status = outcome === 'happened' ? 'succeeded' : outcome === 'not_happened' ? 'failed' : 'uncertain';
     },
+    async verified(id, ok, evidence) {
+      const a = [...journal.values()].find((x) => x.id === id);
+      if (ok) { a.status = 'verified'; a.evidence = evidence; }
+    },
   };
 }

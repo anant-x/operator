@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Context, DAY, fingerprint, generalize, HOUR, relevance, render, renderSteps } from '../../apps/core/intelligence/common.js';
 import { expectedValue, IntelligenceEngine, taskGraph } from '../../apps/core/intelligence/engine.js';
+import { CHECKS, classify, patience, PREPARATION, resolvesFor, runChecks, WORLD } from '../../apps/core/intelligence/checks.js';
 import { deriveEntities } from '../../apps/core/intelligence/world.js';
 import { enabledModules, MODULES } from '../../apps/core/intelligence/modules/index.js';
 import university from '../../apps/core/intelligence/modules/university.js';
@@ -41,6 +42,7 @@ function fakeDaemon({ items = [], tasks = [], entities = [], objectives = [], kv
         case 'kv.get': return kv[p.key] === undefined ? null : { key: p.key, value: kv[p.key] };
         case 'kv.set': kv[p.key] = p.value; writes.push([method, p]); return { ok: true };
         case 'approval.list': return approvals.filter((a) => a.status === (p.status || 'pending'));
+        case 'approval.get': return approvals.find((a) => a.id === p.id) || null;
         case 'memory.search': return memories;
         case 'problem.list': return [];
         case 'world.upsert': case 'outcome.record': writes.push([method, p]); return { ok: true };
@@ -73,6 +75,11 @@ test('expected value weighs confidence, risk, minutes, money and the owner\'s le
   assert.equal(expectedValue({ id: 'a', confidence: 0.8, risk: 0, value_minutes: 10, money: 20 }), 0.8 * 50, 'a dollar counts as two minutes');
   assert.equal(expectedValue({ id: 'a', confidence: 0.5, value_minutes: 10 }, { options: { 'm.a': 1.5 } }, 'm'), 7.5);
   assert.equal(expectedValue({ id: 'a', confidence: 3, risk: -1, value_minutes: 10 }), 10, 'confidence and risk are clamped');
+  // Preparing leaves the last step to the owner: worth less than resolving it.
+  const prepare = expectedValue({ id: 'p', category: 'prepare', confidence: 0.8, value_minutes: 20, verify: [{ type: 'tasks' }, { type: 'file', pattern: 'x' }] });
+  const act = expectedValue({ id: 'q', category: 'calendar.change', confidence: 0.8, value_minutes: 20, actions: [{ action: 'calendar.move_event', input: {} }] });
+  assert.ok(act > prepare);
+  assert.equal(prepare, 0.8 * 20 * 0.8);
 });
 
 test('a solution becomes a keyed task graph: retries deduplicate, order and deadlines are kept', () => {
@@ -328,6 +335,64 @@ test('workflow: a repeated pattern is worth acting on by default, and its saving
   const [option] = await workflow.plan({ ...c, id: 'pb' }, ctxFor({}));
   assert.equal(option.id, 'save_skill', 'no rhythm and no trigger: a skill, not an automation');
   assert.equal(option.saves, 'per_run');
+});
+
+// ------------------------------------------------------------------------- resolution
+
+test('preparation and resolution are different verdicts: only evidence from the world resolves, and waiting is not failing', () => {
+  const r = (check, ok, extra = {}) => ({ check, ok, ...extra });
+  assert.ok([...PREPARATION].every((c) => !WORLD.has(c)), 'no check is both');
+  assert.equal(classify({ results: [r('tasks', true), r('file', true)] }), 'waiting', 'a verified report is preparation');
+  assert.equal(classify({ results: [r('tasks', true), r('gone', false, { pending: true })] }), 'waiting');
+  assert.equal(classify({ results: [r('local', true), r('gone', true)] }), 'resolved');
+  assert.equal(classify({ results: [r('tasks', false), r('gone', true)] }), 'failed', 'a failed step is not excused by the world');
+  assert.equal(classify({ results: [r('ci', false, { pending: true }), r('action', false)] }), 'failed');
+  assert.equal(classify({ results: [] }), 'waiting', 'no evidence at all is never a resolution');
+});
+
+test('what resolves a solution: its own declaration, else its world checks and what was still pending, else the item or the detector', () => {
+  const withItem = { item_id: 'itm_1' }, without = {};
+  assert.deepEqual(resolvesFor({ resolves: [{ type: 'owner_confirmed' }], verify: [{ type: 'gone' }] }, without), [{ type: 'owner_confirmed' }]);
+  assert.deepEqual(resolvesFor({ verify: [{ type: 'tasks' }, { type: 'calendar' }] }, withItem), [{ type: 'calendar' }]);
+  assert.deepEqual(resolvesFor({ verify: [{ type: 'tasks' }, { type: 'ci' }] }, without, { results: [{ check: 'ci', ok: false, pending: true }, { check: 'reply', ok: false, pending: true }] }),
+    [{ type: 'ci' }, { type: 'reply' }], 'pending checks are watched, without repeating one already declared');
+  assert.deepEqual(resolvesFor({ verify: [{ type: 'tasks' }, { type: 'file' }] }, withItem), [{ type: 'item_done' }]);
+  assert.deepEqual(resolvesFor({ verify: [{ type: 'tasks' }] }, without), [{ type: 'gone' }]);
+  assert.equal(patience({}, 'executed'), 24 * HOUR);
+  assert.equal(patience({ settle_hours: 2 }, 'executed'), 2 * HOUR);
+  assert.equal(patience({}, 'prepared'), 21 * DAY);
+  assert.equal(patience({ prepared_days: 3 }, 'prepared'), 3 * DAY);
+});
+
+test('checks: an agent\'s claim is not a verified task, a deadline that passed is not a problem gone, and the owner\'s answer decides a confirmation', async () => {
+  const ctx = ctxFor({ items: [item({ id: 'itm_done', status: 'done' }), item({ id: 'itm_open' })],
+    approvals: [{ id: 'apr_yes', status: 'approved' }, { id: 'apr_no', status: 'denied', answer: 'still deciding' }, { id: 'apr_wait', status: 'pending' }] });
+  const t = (status, verified) => ({ id: `tsk_${status}_${verified}`, status, verified });
+  assert.equal((await CHECKS.tasks(ctx, { tasks: [t('completed', true)] })).ok, true);
+  assert.match((await CHECKS.tasks(ctx, { tasks: [t('completed', true), t('completed', null)] })).detail, /1 of 2 tasks did not complete verified: completed \(unverified\)/);
+  assert.equal((await CHECKS.tasks(ctx, { tasks: [] })).ok, false, 'no tasks is no evidence');
+
+  const seen = { detect: async () => [{ fingerprint: 'x:1' }] }, unseen = { detect: async () => [] };
+  assert.deepEqual(await CHECKS.gone(ctx, { problem: { fingerprint: 'x:1' }, module: seen }), { ok: false, check: 'gone', detail: 'the detector still sees it', pending: true });
+  assert.equal((await CHECKS.gone(ctx, { problem: { fingerprint: 'x:1' }, module: unseen })).ok, true);
+  const lapsed = { fingerprint: 'x:1', due_at: NOW - HOUR };
+  const r = await CHECKS.gone(ctx, { problem: lapsed, module: unseen });
+  assert.equal(r.ok, false);
+  assert.ok(!r.pending, 'final: the deadline was missed, not met');
+  assert.equal((await CHECKS.gone(ctx, { problem: lapsed, module: unseen }, { after_due: true })).ok, true, 'unless the option says the date passing is the point');
+
+  assert.equal((await CHECKS.item_done(ctx, { problem: { item_id: 'itm_done' } })).ok, true);
+  assert.equal((await CHECKS.item_done(ctx, { problem: { item_id: 'itm_open' } })).pending, true);
+
+  const confirm = (id) => CHECKS.owner_confirmed(ctx, { plan: { confirm_approval_id: id } });
+  assert.equal((await confirm('apr_yes')).ok, true);
+  assert.deepEqual(await confirm('apr_no'), { ok: false, check: 'owner_confirmed', detail: 'the owner said it is not resolved: still deciding' });
+  assert.equal((await confirm('apr_wait')).pending, true);
+  assert.equal((await CHECKS.owner_confirmed(ctx, { plan: {} })).pending, true);
+
+  const v = await runChecks(ctx, [{ type: 'tasks' }, { type: 'nonsense' }], { tasks: [t('completed', true)] });
+  assert.equal(v.ok, false);
+  assert.deepEqual(v.results.at(-1), { ok: false, check: 'nonsense', detail: 'unknown check' });
 });
 
 test('an engine runs one tick at a time, however its timer and kicks interleave', async () => {

@@ -64,6 +64,8 @@ export default {
     if (!ctx.router || !Object.keys(ctx.router.providers || {}).length) return [];
     return [{ id: 'scenario_analysis', title: 'Weighted scenario analysis with independent model scores', category: 'prepare', confidence: 0.8, risk: 0, value_minutes: 40,
       steps: [], local: { action: 'scenario_analysis' }, verify: [{ type: 'local' }, { type: 'report' }],
+      // An analysis prepares a decision; the decision is the owner's, so their word resolves it.
+      resolves: [{ type: 'owner_confirmed' }],
       skill: { id: 'decision.scenario_analysis', name: 'Analyze a decision', prerequisites: ['at least two options', 'a model provider'] } }];
   },
 

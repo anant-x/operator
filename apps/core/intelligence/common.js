@@ -1,7 +1,7 @@
 // Shared helpers for the intelligence layer: time, fingerprints, templates, the context modules
 // read the world through, and the verification checks every solution is held to.
 import { createHash } from 'node:crypto';
-import { mkdir, readdir, stat, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -57,8 +57,9 @@ export const workspaceOf = (home, taskId) => join(home || homedir(), '.operator'
  * so twelve modules looking at the same items cost one query.
  */
 export class Context {
-  constructor({ client, router = null, config = {}, home = homedir(), now = Date.now, fs = null, log = () => {} }) {
-    Object.assign(this, { client, router, config, home, nowFn: now, log, fs });
+  /** actions: the ActionRunner (application actions and the checks that read those applications), or null. */
+  constructor({ client, router = null, config = {}, home = homedir(), now = Date.now, fs = null, log = () => {}, actions = null }) {
+    Object.assign(this, { client, router, config, home, nowFn: now, log, fs, actions });
     this.cache = new Map();
   }
   get now() { return this.nowFn(); }
@@ -118,76 +119,5 @@ export class Context {
   }
 }
 
-// ---------------------------------------------------------------------------- verification
-
-/**
- * Checks a solution must pass before a problem counts as resolved. Each returns
- * {ok, check, detail}. The agents' own claims are never enough: tasks must be completed and
- * independently verified, and the change must be visible in the world.
- */
-export const CHECKS = {
-  /** Every task of the solution completed, and none was rejected by the independent checker. */
-  async tasks(ctx, { tasks }) {
-    const bad = tasks.filter((t) => t.status !== 'completed' || t.verified === false);
-    return { ok: tasks.length > 0 && !bad.length, check: 'tasks', detail: bad.length ? `${bad.length} of ${tasks.length} tasks did not complete verified: ${bad.map((t) => `${t.status}${t.verified === false ? ' (unverified)' : ''}`).join(', ')}` : `${tasks.length} completed` };
-  },
-  /** A file the step was asked to produce exists in its workspace and is not trivially short. */
-  async file(ctx, { tasks, plan }, spec) {
-    const task = tasks.find((t) => t.id === plan.task_refs?.[spec.ref]) || tasks[0];
-    if (!task) return { ok: false, check: 'file', detail: 'no task' };
-    const dir = workspaceOf(ctx.home, task.id);
-    const re = new RegExp(spec.pattern, 'i');
-    try {
-      for (const name of await readdir(dir)) {
-        if (!re.test(name)) continue;
-        const s = await stat(join(dir, name));
-        if (s.size >= (spec.minBytes ?? 80)) return { ok: true, check: 'file', detail: `${name} (${s.size} bytes)` };
-      }
-    } catch { /* no workspace */ }
-    return { ok: false, check: 'file', detail: `no ${spec.pattern} in the workspace of ${task.id}` };
-  },
-  /** The situation the detector saw is gone when it looks again. */
-  async gone(ctx, { problem, module }) {
-    ctx.reset();
-    const again = await module.detect(ctx).catch((e) => { throw Error(`could not re-check: ${e.message}`); });
-    const still = again.some((c) => c.fingerprint === problem.fingerprint);
-    return { ok: !still, check: 'gone', detail: still ? 'the detector still sees it' : 'no longer detected' };
-  },
-  /** The item behind the problem was dealt with at its source. */
-  async item_done(ctx, { problem }) {
-    if (!problem.item_id) return { ok: false, check: 'item_done', detail: 'no item' };
-    const list = await ctx.call('item.list', { status: ['done', 'accepted'], limit: 500 });
-    const ok = list.some((i) => i.id === problem.item_id);
-    return { ok, check: 'item_done', detail: ok ? 'done at the source' : 'still open' };
-  },
-  /** An action Operator ran itself reported success (and was journaled as succeeded). */
-  async local(ctx, { plan }) {
-    const r = plan.local_result;
-    return { ok: r?.ok === true, check: 'local', detail: r ? clip(r.detail || (r.ok ? 'done' : 'failed'), 300) : 'did not run' };
-  },
-  /** The report the action wrote exists and has content. */
-  async report(ctx, { plan }, spec) {
-    const path = plan.local_result?.path;
-    if (!path) return { ok: false, check: 'report', detail: 'no report written' };
-    const s = await stat(path).catch(() => null);
-    const ok = Boolean(s && s.size >= (spec.minBytes ?? 200));
-    return { ok, check: 'report', detail: ok ? `${path} (${s.size} bytes)` : `${path} is missing or too short` };
-  },
-  /** The agent recorded at least `min` commitments (milestones, follow-ups) for the owner. */
-  async commitments(ctx, { tasks }, spec) {
-    const items = await ctx.call('item.list', { status: ['open', 'done'], limit: 500 });
-    const ids = new Set(tasks.map((t) => t.id));
-    const n = items.filter((i) => ids.has(i.task_id) || ids.has(String(i.source).replace(/^task:/, ''))).length;
-    return { ok: n >= (spec.min ?? 1), check: 'commitments', detail: `${n} commitments recorded` };
-  },
-};
-
-export async function runChecks(ctx, specs, args) {
-  const results = [];
-  for (const spec of specs) {
-    const fn = CHECKS[spec.type];
-    if (!fn) { results.push({ ok: false, check: spec.type, detail: 'unknown check' }); continue; }
-    try { results.push(await fn(ctx, args, spec)); } catch (e) { results.push({ ok: false, check: spec.type, detail: e.message }); }
-  }
-  return { ok: results.length > 0 && results.every((r) => r.ok), results };
-}
+// Verification lives in checks.js; re-exported here for code written against v15.
+export { CHECKS, runChecks } from './checks.js';

@@ -140,6 +140,7 @@ test('GitHub: a refused authorization changes nothing; an interrupted push is se
   assert.equal(settled.result.sha, first.result.sha);
   assert.equal(env.reconciled[0].outcome, 'happened');
   assert.ok(env.journal.has(key));
+  assert.equal(env.journal.get(key).status, 'verified', 'the confirmation after settling is recorded, not only that it happened');
 
   // One that crashed before reaching GitHub: settled as not happened, then done once.
   const env2 = memoryEnv({ key: 'task-4', workspace: ws });

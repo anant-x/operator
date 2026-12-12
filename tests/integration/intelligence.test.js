@@ -1,9 +1,10 @@
-// The v15 intelligence layer end to end, under a real operatord with real tool agents: the model
+// The intelligence layer end to end, under a real operatord with real tool agents: the model
 // providers are scripted, everything else (daemon state, leases, journal, authorization, workers,
 // the independent checker, verification in the world) is real. Covers the whole loop on a real
-// module, recovery when an agent's claimed success does not hold up, an engine crash taken over
-// by another engine, two engines and duplicate events, recurrence, the owner's authorization
-// (ask, deny, learned standing rules), repeated work becoming an automation, and the owner's
+// module, the difference between preparing a problem and resolving it, recovery when an agent's
+// claimed success does not hold up, an engine crash taken over by another engine, two engines and
+// duplicate events, recurrence, the owner's authorization (ask, deny, learned standing rules),
+// repeated work becoming an automation that is resolved only once it runs, and the owner's
 // questions and decisions.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -52,7 +53,8 @@ const writes = (file, { commitment = false, content } = {}) => (v) => {
 };
 
 async function engineFor(t, ctx, { router, modules, config = {}, client = ctx.agent, id } = {}) {
-  const e = await new IntelligenceEngine({ client, router, home: ctx.home, modules, tickMs: 300, id, config: { worldMinutes: 0, pollSeconds: 1, ...config } }).start();
+  const e = await new IntelligenceEngine({ client, router, home: ctx.home, modules, tickMs: 300, id,
+    config: { worldMinutes: 0, pollSeconds: 1, preparedRecheckMinutes: 0.01, executedRecheckMinutes: 0.01, ...config } }).start();
   ctx.stops.push(() => e.stop());
   return e;
 }
@@ -83,11 +85,13 @@ test('a close deadline becomes a verified plan, a learned skill, an updated worl
     due_at: due, importance: 0.7, data: { course: 'CS 101', url: 'https://canvas.example.edu/courses/1/assignments/77', points: 50 } });
   const engine = await engineFor(t, ctx, { router, modules: [university] });
 
-  const pb = await waitStatus(owner, 'resolved', { timeoutMs: 60000 });
+  const pb = await waitStatus(owner, 'prepared', { timeoutMs: 60000 });
   assert.equal(pb.module, 'university');
   assert.equal(pb.item_id, item.id);
   assert.equal(pb.plan.option_id, 'work_plan');
-  assert.equal(pb.plan.persists, true, 'a plan prepares the owner; the deadline itself stays');
+  assert.equal(pb.plan.stage, 'prepared', 'a plan prepares the owner; the deadline itself is still open');
+  assert.deepEqual(pb.plan.resolves, [{ type: 'item_done' }]);
+  assert.equal(pb.plan.persists, true);
   assert.deepEqual(pb.verification.results.map((r) => [r.check, r.ok]), [['tasks', true], ['file', true], ['commitments', true]]);
   assert.ok(pb.history.some((h) => h.to === 'executing') && pb.history.some((h) => h.to === 'verifying'));
 
@@ -99,18 +103,16 @@ test('a close deadline becomes a verified plan, a learned skill, an updated worl
   assert.match(task.goal, /Essay on sorting algorithms/);
   assert.match(readFileSync(join(home, '.operator', 'workspaces', task.id, 'PLAN.md'), 'utf8'), /Step by step/);
 
-  // Outcomes count what changed for the owner.
-  const s = await owner.call('outcomes.summary', { since: Date.now() - DAY });
-  assert.equal(s.current.problems_resolved, 1);
-  assert.equal(s.current.time_saved_minutes, 25);
-  assert.deepEqual(s.current.autonomous, { attempted: 1, succeeded: 1, rate: 1 });
-  assert.equal(s.current.interruptions, 0);
+  // Preparing is not resolving: nothing counts as solved or saved yet.
+  let s = await owner.call('outcomes.summary', { since: Date.now() - DAY });
+  assert.equal(s.current.problems_resolved, 0);
+  assert.equal(s.current.time_saved_minutes, 0);
+  assert.equal(s.current.stages.prepared, 1);
 
-  // A skill was learned from it: versioned, with its steps, verification and one successful run.
-  const skill = await owner.call('skill.get', { id: 'university.work_plan' });
+  // A skill version exists for the way that worked; its runs count outcomes, so none yet.
+  let skill = await owner.call('skill.get', { id: 'university.work_plan' });
   assert.equal(skill.version, 1);
-  assert.equal(skill.runs, 1);
-  assert.equal(skill.successes, 1);
+  assert.equal(skill.runs, 0);
   assert.match(skill.steps[0].goal, /\{\{title\}\}/, 'stored as a template, not one problem\'s words');
   assert.deepEqual(skill.verification.map((v) => v.type), ['tasks', 'file', 'commitments']);
 
@@ -119,13 +121,28 @@ test('a close deadline becomes a verified plan, a learned skill, an updated worl
   assert.ok(course, 'course entity');
   assert.equal(course.attrs.open_deadlines, 1);
 
-  // Seen again while the deadline is still open: still solved, not a recurrence, no second task.
+  // Seen again while the deadline is still open: the same problem, no second task.
   await engine.detect(university);
   await sleep(500);
   const again = await owner.call('problem.get', { id: pb.id });
-  assert.equal(again.status, 'resolved');
+  assert.equal(again.status, 'prepared');
   assert.equal(again.occurrences, 1, 'seen once: it never came back');
   assert.equal((await owner.call('task.list', {})).filter((x) => x.source === `problem:${pb.id}`).length, 1);
+
+  // The owner hands the essay in: the deadline is done at its source, and only now is it resolved.
+  await owner.call('item.update', { id: item.id, status: 'done' });
+  const done = await waitStatus(owner, 'resolved', { timeoutMs: 20000 });
+  assert.equal(done.id, pb.id);
+  assert.deepEqual(done.verification.results.map((r) => [r.check, r.ok]), [['item_done', true]]);
+  s = await owner.call('outcomes.summary', { since: Date.now() - DAY });
+  assert.equal(s.current.problems_resolved, 1);
+  assert.equal(s.current.time_saved.estimated, 25);
+  assert.equal(s.current.time_saved.confirmed, 0, 'an estimate stays an estimate');
+  assert.deepEqual(s.current.autonomous, { attempted: 0, succeeded: 0, rate: null }, 'the owner did the deciding part');
+  assert.equal(s.current.interruptions, 0);
+  skill = await owner.call('skill.get', { id: 'university.work_plan' });
+  assert.equal(skill.runs, 1);
+  assert.equal(skill.successes, 1);
 });
 
 test('when an agent\'s claimed success does not hold up, the engine tries the next way and learns the recovery', { timeout: 90000 }, async (t) => {
@@ -139,7 +156,10 @@ test('when an agent\'s claimed success does not hold up, the engine tries the ne
   await workerFor(ctx, router);
   const verify = [{ type: 'tasks' }, { type: 'file', ref: 'sum', pattern: '^SUMMARY\\.md$' }];
   const life = lifeModule({
-    async detect() { return [{ fingerprint: 'life:visa:renewal', title: 'Visa renewal paperwork is due', importance: 0.8, urgency: 0.8 }]; },
+    async detect(c) {
+      const filed = (await c.call('kv.get', { key: 'test:visa' }))?.value?.filed;
+      return filed ? [] : [{ fingerprint: 'life:visa:renewal', title: 'Visa renewal paperwork is due', importance: 0.8, urgency: 0.8 }];
+    },
     async plan() {
       return [
         { id: 'quick', title: 'Write a quick summary', category: 'prepare', confidence: 0.9, risk: 0, value_minutes: 30, verify,
@@ -151,15 +171,23 @@ test('when an agent\'s claimed success does not hold up, the engine tries the ne
   });
   await engineFor(t, ctx, { router, modules: [life] });
 
-  const pb = await waitStatus(owner, 'resolved', { timeoutMs: 60000 });
+  const pb = await waitStatus(owner, 'prepared', { timeoutMs: 60000 });
   assert.equal(pb.attempts, 2);
   assert.equal(pb.plan.option_id, 'thorough');
+  assert.equal(pb.plan.stage, 'prepared');
+  assert.deepEqual(pb.plan.resolves, [{ type: 'gone' }], 'a summary is not a renewal: it is solved when the renewal is no longer due');
   assert.deepEqual(pb.plan.tried, ['quick']);
   assert.match(pb.plan.failures[0].detail, /file: no \^SUMMARY/);
   assert.ok(pb.history.some((h) => /quick did not work/.test(h.note || '')));
   const tasks = await tasksOf(owner, pb);
   assert.deepEqual(tasks.map((x) => x.idempotency_key).sort(), [`problem:${pb.id}:1:sum`, `problem:${pb.id}:2:sum`]);
   assert.ok(tasks.every((x) => x.status === 'completed' && x.verified === true), 'both agents\' claims were accepted by the checker');
+
+  // The owner files the renewal: the detector no longer sees it, and that is the resolution.
+  await owner.call('kv.set', { key: 'test:visa', value: { filed: true } });
+  const done = await waitStatus(owner, 'resolved', { timeoutMs: 20000 });
+  assert.equal(done.id, pb.id);
+  assert.deepEqual(done.verification.results.map((r) => [r.check, r.ok]), [['gone', true]]);
 
   // The skill that worked remembers what failed before it and what to do then.
   const skill = await owner.call('skill.get', { id: 'life.visa_thorough' });
@@ -214,24 +242,25 @@ test('an engine that dies after delegating is replaced exactly where it stopped;
   const c = await engineFor(t, ctx, { router, modules: [life], id: 'engine-c', config: { leaseSeconds: 5 } });
   await Promise.all([b.detect(life), c.detect(life), b.detect(life), c.detect(life)]);
 
-  await until(async () => (await problems(owner, { status: ['resolved'] })).length === 3, { timeoutMs: 90000, everyMs: 200, message: 'all three resolved' });
-  const all = await problems(owner, { status: ['resolved'] });
+  await until(async () => (await problems(owner, { status: ['prepared'] })).length === 3, { timeoutMs: 90000, everyMs: 200, message: 'all three prepared' });
+  const all = await problems(owner, { status: ['prepared'] });
   assert.equal(all.length, 3);
-  assert.equal((await problems(owner, { open: true })).length, 0, 'one problem per situation, however often and by whom it was reported');
+  assert.equal((await problems(owner, { open: true })).length, 3, 'one problem per situation, however often and by whom it was reported');
   for (const pb of all) {
     const tasks = await tasksOf(owner, pb);
     assert.equal(tasks.length, 1, `exactly one task for "${pb.title}"`);
     assert.equal(tasks[0].idempotency_key, `problem:${pb.id}:1:list`);
     assert.equal(pb.attempts, 1);
-    assert.ok(!pb.history.some((h) => h.by === 'engine-a' && ['executing', 'verifying', 'resolved'].includes(h.to)), 'A never got further');
-    assert.ok(pb.history.some((h) => ['engine-b', 'engine-c'].includes(h.by) && h.to === 'resolved'));
+    assert.ok(!pb.history.some((h) => h.by === 'engine-a' && ['executing', 'verifying', 'prepared'].includes(h.to)), 'A never got further');
+    assert.ok(pb.history.some((h) => ['engine-b', 'engine-c'].includes(h.by) && h.to === 'prepared'));
   }
   // The graph A created before freezing was adopted, not duplicated.
   const adopted = all.find((pb) => pb.task_ids.includes(firstTask));
   assert.ok(adopted, 'the frozen engine\'s task belongs to its problem');
   assert.ok(adopted.history.some((h) => h.by === 'engine-a' && h.to === 'planned'));
   const s = await owner.call('outcomes.summary', { since: Date.now() - DAY });
-  assert.equal(s.current.problems_resolved, 3, 'each resolution counted once');
+  assert.equal(s.current.stages.prepared, 3, 'each preparation counted once');
+  assert.equal(s.current.problems_resolved, 0, 'checklists solve nothing by themselves');
 });
 
 test('a solved problem that comes back is caught by monitoring, solved again and counted against its solution', { timeout: 90000 }, async (t) => {
@@ -296,9 +325,15 @@ test('the owner\'s authority: asked when no rule allows it, refusals respected, 
         archive: { id: 'archive', title: 'Archive the old downloads', category: 'files.organize', confidence: 0.9, risk: 0.1, value_minutes: 15 },
         wipe: { id: 'wipe', title: 'Delete the old downloads', category: 'files.delete', confidence: 0.9, risk: 0.2, value_minutes: 15 },
       };
-      return [all[pb.evidence?.only || 'organize']].map((o) => ({ ...o, steps: [], local: { action: 'tidy' }, verify: [{ type: 'local' }], skill: { id: `life.${o.id}`, name: o.title } }));
+      return [all[pb.evidence?.only || 'organize']].map((o) => ({ ...o, steps: [], local: { action: 'tidy' }, verify: [{ type: 'local' }, { type: 'gone' }], skill: { id: `life.${o.id}`, name: o.title } }));
     },
-    local: { async tidy(c, pb, spec) { return { ok: true, detail: `tidied ${pb.title}` }; } },
+    local: {
+      async tidy(c, pb) {
+        const at = found.findIndex((f) => f.fingerprint === pb.fingerprint);
+        if (at >= 0) found.splice(at, 1);
+        return { ok: true, detail: `tidied ${pb.title}` };
+      },
+    },
   });
   const engine = await engineFor(t, ctx, { modules: [life] });
   const report = async (n, evidence = {}) => {
@@ -377,8 +412,10 @@ test('work the owner keeps accepting becomes a proposed automation that runs onc
   }
 
   await engineFor(t, ctx, { router, modules: [workflow] });
-  const pb = await waitStatus(owner, 'resolved', { timeoutMs: 30000 });
+  const pb = await waitStatus(owner, 'prepared', { timeoutMs: 30000 });
   assert.equal(pb.module, 'workflow');
+  assert.equal(pb.plan.stage, 'prepared', 'a proposal is not an automation');
+  assert.deepEqual(pb.plan.resolves, [{ type: 'automation' }]);
   assert.equal(pb.evidence.count, 3);
   assert.deepEqual(pb.evidence.trigger, { source: 'gmail', kind: 'followup' });
   const [auto] = await owner.call('automation.list', {});
@@ -403,7 +440,12 @@ test('work the owner keeps accepting becomes a proposed automation that runs onc
   s = await until(async () => { const x = await owner.call('outcomes.summary', { since: Date.now() - DAY }); return x.current.time_saved_minutes > 0 && x; },
     { timeoutMs: 10000, everyMs: 100, message: 'the run to be counted' });
   assert.equal(s.current.time_saved_minutes, 5, 'one automated run');
-  assert.deepEqual(s.current.autonomous, { attempted: 2, succeeded: 2, rate: 1 }, 'the proposal and the run');
+  const done = await waitStatus(owner, 'resolved', { timeoutMs: 20000, filter: (p) => p.id === pb.id });
+  assert.deepEqual(done.verification.results.map((r) => [r.check, r.ok]), [['automation', true]]);
+  s = await owner.call('outcomes.summary', { since: Date.now() - DAY });
+  assert.equal(s.current.problems_resolved, 1);
+  assert.equal(s.current.time_saved_minutes, 5, 'counted once, for the run; the resolution adds no estimate of its own');
+  assert.deepEqual(s.current.autonomous, { attempted: 1, succeeded: 1, rate: 1 }, 'the run; proposing it was the owner\'s call');
 });
 
 test('the owner\'s questions are answered from their own records, and a decision gets a weighted, independently scored analysis', { timeout: 90000 }, async (t) => {
@@ -438,13 +480,22 @@ test('the owner\'s questions are answered from their own records, and a decision
 
   await owner.call('event.publish', { type: 'intel.decide', data: { question: 'Which internship offer should I take?', options: ['Offer A', 'Offer B'],
     criteria: [{ name: 'learning', weight: 3 }, { name: 'pay', weight: 1 }], context: 'Both start in June.' } });
-  const pb = await waitStatus(owner, 'resolved', { filter: (p) => p.module === 'decision' });
+  const pb = await waitStatus(owner, 'prepared', { filter: (p) => p.module === 'decision' && p.plan?.confirm_approval_id });
   assert.equal(pb.evidence.requested, true);
   assert.deepEqual(pb.verification.results.map((r) => [r.check, r.ok]), [['local', true], ['report', true]]);
+  assert.deepEqual(pb.plan.resolves, [{ type: 'owner_confirmed' }]);
   assert.deepEqual(pb.plan.local_result.scorers, ['alpha/m', 'beta/m'], 'two independent scorers');
   const report = readFileSync(pb.plan.local_result.path, 'utf8');
   assert.match(report, /Recommendation: \*\*Offer B\*\* \(holds under every ±50% change to a single weight\)/);
   assert.match(report, /\| Offer B \| 4\.5 \| 3\.0 \| 4\.13 \|/);
   assert.match(report, /Offer A has no mentor/);
+  assert.equal((await owner.call('skill.get', { id: 'decision.scenario_analysis' })).successes, 0, 'an analysis is not a decision');
+
+  // The owner decides and says so: that is the resolution.
+  const ask = await owner.call('approval.get', { id: pb.plan.confirm_approval_id });
+  assert.equal(ask.category, 'question');
+  await owner.call('approval.decide', { id: ask.id, approved: true });
+  const done = await waitStatus(owner, 'resolved', { filter: (p) => p.id === pb.id });
+  assert.deepEqual(done.verification.results.map((r) => [r.check, r.ok]), [['owner_confirmed', true]]);
   assert.equal((await owner.call('skill.get', { id: 'decision.scenario_analysis' })).successes, 1);
 });

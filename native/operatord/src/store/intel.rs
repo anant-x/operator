@@ -709,22 +709,26 @@ pub fn outcome_record(tx: &mut Tx, p: P) -> R<Value> {
 }
 
 fn period(c: &Connection, from: i64, to: i64) -> R<Value> {
-    type Row6 = (String, Option<String>, Option<f64>, Option<f64>, i64, Option<String>, Option<f64>, Option<f64>);
-    let rows: Vec<Row6> = c
-        .prepare("SELECT kind, module, minutes_saved, money_saved, autonomous, data, minutes_confirmed, money_confirmed FROM outcomes WHERE at >= ?1 AND at < ?2")?
-        .query_map(params![from, to], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)))?
+    type Row = (String, Option<String>, Option<f64>, Option<f64>, i64, Option<String>, Option<f64>, Option<f64>, String);
+    let rows: Vec<Row> = c
+        .prepare(
+            "SELECT kind, module, minutes_saved, money_saved, autonomous, data, minutes_confirmed, money_confirmed, COALESCE(problem_id, 'outcome:' || id)
+             FROM outcomes WHERE at >= ?1 AND at < ?2",
+        )?
+        .query_map(params![from, to], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)))?
         .collect::<Result<_, _>>()?;
     let mut counts: BTreeMap<String, i64> = BTreeMap::new();
     let mut modules: BTreeMap<String, (i64, i64, f64, f64)> = BTreeMap::new();
     let (mut minutes, mut money, mut auto_tried, mut auto_ok, mut recurred_within) = (0.0, 0.0, 0, 0, 0);
-    let (mut minutes_confirmed, mut money_confirmed, mut avoided, mut exec_auto, mut exec_auto_ok) = (0.0, 0.0, 0, 0, 0);
-    for (kind, module, mins, cash, autonomous, data, mins_ok, cash_ok) in rows {
+    let (mut minutes_confirmed, mut money_confirmed, mut exec_auto, mut exec_auto_ok) = (0.0, 0.0, 0, 0);
+    let mut avoided = std::collections::HashSet::new();
+    for (kind, module, mins, cash, autonomous, data, mins_ok, cash_ok, subject) in rows {
         *counts.entry(kind.clone()).or_default() += 1;
         minutes_confirmed += mins_ok.unwrap_or(0.0);
         money_confirmed += cash_ok.unwrap_or(0.0);
         let d = parse_json(data.clone());
         if autonomous == 1 && ["resolved", "executed"].contains(&kind.as_str()) && d["rule"].is_string() {
-            avoided += 1; // done under a standing rule the owner wrote, without asking them
+            avoided.insert(subject); // done under a standing rule the owner wrote, without asking them: once per problem
         }
         if kind == "executed" && autonomous == 1 {
             exec_auto += 1;
@@ -800,7 +804,7 @@ fn period(c: &Connection, from: i64, to: i64) -> R<Value> {
         "money": { "estimated": round2(money), "confirmed": round2(money_confirmed) },
         "stages": { "prepared": count("prepared"), "executed": count("executed"), "resolved": count("resolved") },
         "human_interventions": count("interruption") + count("intervention"),
-        "interruptions_avoided": avoided,
+        "interruptions_avoided": avoided.len(),
         "autonomous_executions": { "attempted": exec_auto, "verified": exec_auto_ok, "rate": rate(exec_auto_ok, exec_auto) },
         "problems_resolved": count("resolved"),
         "problems_failed": count("failed"),
