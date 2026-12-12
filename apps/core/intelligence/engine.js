@@ -103,9 +103,7 @@ export class IntelligenceEngine {
     }, (e) => { this.onEvent(e).catch((err) => this.error('event ' + e.type, err)); }).catch(() => null);
     const loop = async () => {
       if (this.stopped) return;
-      this.running = this.tick().catch((e) => this.error('tick', e));
-      await this.running;
-      this.running = null;
+      await this.runTick();
       if (!this.stopped) this.timer = setTimeout(loop, this.tickMs);
     };
     loop();
@@ -119,15 +117,23 @@ export class IntelligenceEngine {
     await this.running;
   }
 
+  /**
+   * Runs a tick unless one is already running, and returns it. Every tick starts here: the daemon's lease cannot tell two
+   * passes of this engine apart, so overlapping ticks would both advance the same problem.
+   */
+  runTick() {
+    this.running ||= this.tick().catch((e) => this.error('tick', e)).finally(() => { this.running = null; });
+    return this.running;
+  }
+
   /** Runs a tick soon (debounced), for events that need a prompt answer. */
   kick(ms = 500) {
     if (this.stopped || this.kickTimer) return;
-    this.kickTimer = setTimeout(async () => {
+    this.kickTimer = setTimeout(() => {
       this.kickTimer = null;
+      if (this.stopped) return;
       if (this.running) return this.kick(1000);
-      this.running = this.tick().catch((e) => this.error('tick', e));
-      await this.running;
-      this.running = null;
+      this.runTick();
     }, ms);
   }
 

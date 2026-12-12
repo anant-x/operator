@@ -7,7 +7,7 @@ import { mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Context, DAY, fingerprint, generalize, HOUR, relevance, render, renderSteps } from '../../apps/core/intelligence/common.js';
-import { expectedValue, taskGraph } from '../../apps/core/intelligence/engine.js';
+import { expectedValue, IntelligenceEngine, taskGraph } from '../../apps/core/intelligence/engine.js';
 import { deriveEntities } from '../../apps/core/intelligence/world.js';
 import { enabledModules, MODULES } from '../../apps/core/intelligence/modules/index.js';
 import university from '../../apps/core/intelligence/modules/university.js';
@@ -328,4 +328,26 @@ test('workflow: a repeated pattern is worth acting on by default, and its saving
   const [option] = await workflow.plan({ ...c, id: 'pb' }, ctxFor({}));
   assert.equal(option.id, 'save_skill', 'no rhythm and no trigger: a skill, not an automation');
   assert.equal(option.saves, 'per_run');
+});
+
+test('an engine runs one tick at a time, however its timer and kicks interleave', async () => {
+  // The daemon's lease cannot tell two passes of the same engine apart, so two overlapping ticks would both advance the
+  // same problem (and, for example, record one solution as two successes).
+  const client = { call: async () => null, subscribe: async () => ({ close: async () => {} }) };
+  const e = new IntelligenceEngine({ client, home: mkdtempSync(join(tmpdir(), 'op-engine-')), modules: [], tickMs: 15 });
+  let active = 0, most = 0, ticks = 0;
+  e.tick = async () => { active++; most = Math.max(most, active); ticks++; await new Promise((r) => setTimeout(r, 40)); active--; };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  await e.start();
+  for (let round = 0; round < 3; round++) {
+    // Kick in the gap after a timer tick, before the timer's next one.
+    const seen = ticks;
+    while (!(ticks > seen && active === 0)) await sleep(1);
+    e.kick(1);
+    await sleep(120);
+  }
+  await e.stop();
+  assert.ok(ticks >= 4, `${ticks} ticks ran`);
+  assert.equal(most, 1, 'never two ticks at once');
+  assert.equal(active, 0, 'stop() waits for the running tick');
 });
