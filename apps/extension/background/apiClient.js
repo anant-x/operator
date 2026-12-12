@@ -43,7 +43,7 @@ Return ONLY valid JSON with this exact shape:
   "thought": "string",
   "plan": [{"title": "string", "status": "pending|in_progress|completed|failed"}],
   "action": {
-    "type": "click|type|select|scroll|hover|right_click|find_text|navigate|go_back|reload|press_key|chess_move|make_clip|attach_clip|search_mail|wait_chat_reply|wait|wait_until|say|extract|open_tab|switch_tab|close_tab|remember|recall|watch_page|ask_user|done",
+    "type": "click|type|select|scroll|hover|right_click|find_text|navigate|go_back|reload|press_key|chess_move|make_clip|attach_clip|search_mail|read_mail|wait_chat_reply|wait|wait_until|say|extract|open_tab|switch_tab|close_tab|remember|recall|watch_page|ask_user|done",
     "operatorId": "op-1",
     "text": "string",
     "url": "string",
@@ -279,6 +279,12 @@ export function buildCompactUserPrompt(payload) {
         tables: (observation.tables || []).slice(0, 5),
         visibleText: redactSensitiveText((observation.visibleText || '').slice(0, 10000)),
         elements: compactElements,
+        frames: observation.frames?.length
+          ? {
+              note: 'Read-only text from embedded iframes. Their controls have no operatorId; to act inside one, open its url with navigate or open_tab.',
+              items: observation.frames.slice(0, 5).map((f) => ({ url: f.url, title: f.title, text: redactSensitiveText(String(f.text || '').slice(0, 2000)), controls: f.controls })),
+            }
+          : undefined,
       },
       userProfile: selectScopedProfile(userProfile, goal, intent),
       recentSteps: (stepHistory || []).slice(-10),

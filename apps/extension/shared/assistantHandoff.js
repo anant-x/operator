@@ -1,4 +1,11 @@
-const states = { idle: 'Not started', running: 'In progress', done: 'Reported complete by Operator', stopped: 'Stopped' };
+const states = {
+  idle: 'Not started',
+  running: 'In progress',
+  done: 'Completed and independently verified by Operator',
+  unverified: 'Operator said it finished, but the result could not be confirmed. Please check it',
+  needs_owner: 'Operator stopped before finishing and needs me',
+  stopped: 'Stopped',
+};
 
 export function buildAssistantBrief({ goal, phase } = {}) {
   const task = typeof goal === 'string' ? goal.trim().slice(0, 2000) : '';

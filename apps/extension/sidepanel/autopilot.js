@@ -34,6 +34,7 @@ function setRunning(on) {
   $('ap-start').innerHTML = on ? '➤ Send to Autopilot' : START_LABEL;
   $('ap-goal').placeholder = on ? 'Tell Autopilot something while it works — it reads it on its next step.' : 'e.g. Open my Canvas course, download every lecture PDF into a folder called Week 5, then summarise what\'s due this week.';
   $('ap-stop').classList.toggle('hidden', !on);
+  $('ap-queue').classList.toggle('hidden', !on);
   $('ap-new').classList.toggle('hidden', on);
   $('ap-live').classList.toggle('hidden', !on && !$('ap-frame').src);
   $('ap-pulse').classList.toggle('on', on);
@@ -53,8 +54,64 @@ async function init() {
     if (!s.available) { setStatus(s.reason, 'warn'); $('ap-start').disabled = true; return; }
     setStatus(`Ready on ${s.platform === 'darwin' ? 'macOS' : s.platform}. Grant Screen Recording and Accessibility when macOS asks.`, 'ok');
     if (s.running) { handoffPhase = 'running'; setRunning(true); }
+    renderQueue(s.queue || []);
+    if (!s.running && s.interrupted) showResume(`Operator stopped unexpectedly during: “${s.interrupted.goal}”. Resume it? It will check the screen first and won't repeat steps that already happened.`);
+    else if (!s.running && s.queue?.length) showResume(`${s.queue.length} queued task${s.queue.length === 1 ? ' is' : 's are'} waiting.`, 'Run queue');
   } catch (e) { setStatus(e.message, 'warn'); }
 }
+
+function showResume(text, label = 'Resume') {
+  $('ap-resume-text').textContent = text;
+  $('ap-resume-go').textContent = label;
+  $('ap-resume').classList.remove('hidden');
+}
+
+function renderQueue(queue) {
+  const list = $('ap-queue-list');
+  list.replaceChildren(...queue.map((q, i) => {
+    const li = document.createElement('li');
+    const text = document.createElement('span');
+    text.textContent = `${i + 1}. ${q.goal}`;
+    const cancel = document.createElement('button');
+    cancel.type = 'button'; cancel.className = 'btn btn-xs btn-secondary'; cancel.textContent = 'Remove';
+    cancel.addEventListener('click', (ev) => { if (ev.isTrusted) api({ kind: 'cancel', id: q.id }).then((r) => renderQueue(r.queue)).catch((err) => setStatus(err.message, 'warn')); });
+    li.append(text, cancel);
+    return li;
+  }));
+  list.classList.toggle('hidden', !queue.length);
+}
+
+async function apiKey() {
+  const settings = await defaultStore.getSettings();
+  return settings.provider === 'anthropic' ? settings.apiKey : '';
+}
+
+$('ap-resume-go').addEventListener('click', async (event) => {
+  if (!event.isTrusted) return;
+  $('ap-resume').classList.add('hidden');
+  try { setRunning(true); await api({ kind: 'resume', apiKey: await apiKey() }); log('start', 'Resumed'); }
+  catch (e) { setRunning(false); setStatus(e.message, 'warn'); }
+});
+$('ap-resume-discard').addEventListener('click', async (event) => {
+  if (!event.isTrusted) return;
+  $('ap-resume').classList.add('hidden');
+  const r = await api({ kind: 'discard', queue: true }).catch((e) => { setStatus(e.message, 'warn'); return null; });
+  if (r) renderQueue(r.queue);
+});
+$('ap-queue').addEventListener('click', async (event) => {
+  if (!event.isTrusted || !running) return;
+  const goal = $('ap-goal').value.trim();
+  if (!goal) { setStatus('Type the next goal in the box, then press Queue next.', 'warn'); return; }
+  try {
+    const r = await api({
+      kind: 'start', goal, autonomy: $('ap-autonomy').value, model: $('ap-model').value, effort: $('ap-effort').value,
+      maxMinutes: Number($('ap-minutes').value), maxCostUsd: Number($('ap-cost').value), hide: $('ap-hide').checked, fast: $('ap-fast').checked,
+      apiKey: await apiKey(),
+    });
+    $('ap-goal').value = '';
+    log('start', `Queued #${r.position}: ${goal}`);
+  } catch (e) { setStatus(e.message, 'warn'); }
+});
 
 $('ap-start').addEventListener('click', (event) => { if (event.isTrusted) engage(); });
 async function engage() {
@@ -179,7 +236,8 @@ $('ap-ask').addEventListener('cancel', (e) => { e.preventDefault(); answer(false
 window.addEventListener('operator-autopilot', ({ detail: e }) => {
   switch (e.type) {
     case 'status':
-      $('ap-phase').textContent = e.phase === 'thinking' ? `Thinking · turn ${e.turn}` : 'Starting';
+      if (e.phase === 'starting' && !running) { handoffPhase = 'running'; handoffGoal = e.goal || handoffGoal; setRunning(true); log('start', 'Started: ' + (e.goal || '')); }
+      $('ap-phase').textContent = e.phase === 'thinking' ? `Thinking · turn ${e.turn}` : e.phase === 'verifying' ? 'Checking the result' : 'Starting';
       if (typeof e.cost === 'number') cost = e.cost;
       break;
     case 'frame': $('ap-frame').src = e.image; $('ap-frame').dataset.w = e.width; $('ap-frame').dataset.h = e.height; break;
@@ -215,14 +273,17 @@ window.addEventListener('operator-autopilot', ({ detail: e }) => {
       handoffPhase = 'done';
       cost = e.cost; stats(); setRunning(false);
       $('ap-phase').textContent = 'Complete';
-      log('done', e.summary, `${e.actions} actions · ${e.turns} turns · $${e.cost.toFixed(2)}`);
+      log('done', e.summary, `Verified${e.check ? ': ' + e.check : ''} · ${e.actions} actions · ${e.turns} turns · $${e.cost.toFixed(2)}`);
       setStatus('Done. ' + e.summary.slice(0, 160), 'ok');
       break;
+    case 'queue':
+      renderQueue(e.queue || []);
+      break;
     case 'stopped':
-      handoffPhase = 'stopped';
+      handoffPhase = e.status === 'unverified' || e.status === 'needs_owner' ? e.status : 'stopped';
       cost = e.cost ?? cost; stats(); setRunning(false);
       if ($('ap-ask').open) $('ap-ask').close();
-      $('ap-phase').textContent = e.error ? 'Stopped: error' : 'Stopped';
+      $('ap-phase').textContent = e.error ? 'Stopped: error' : e.status === 'unverified' ? 'Not confirmed' : e.status === 'needs_owner' ? 'Needs you' : 'Stopped';
       log(e.error ? 'error' : 'stop', e.reason);
       setStatus(e.reason, e.error ? 'warn' : '');
       break;

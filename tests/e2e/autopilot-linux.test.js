@@ -34,13 +34,16 @@ test('Linux driver drives a real X display through the Autopilot loop', { skip: 
       { type: 'tool_use', id: 'c4', name: 'mouse_move', input: { coordinate: [480, 270] }, toolset_name: 'computer' },
       { type: 'tool_use', id: 'c5', name: 'cursor_position', input: {}, toolset_name: 'computer' },
       { type: 'tool_use', id: 'c6', name: 'zoom', input: { region: [0, 0, 400, 300] }, toolset_name: 'computer' }], stop_reason: 'tool_use', usage: {} },
-    { content: [{ type: 'text', text: 'done' }], stop_reason: 'end_turn', usage: {} },
+    { content: [{ type: 'tool_use', id: 'c7', name: 'task_complete', input: { summary: 'Exercised the driver', evidence: 'every action returned without error' } }], stop_reason: 'tool_use', usage: {} },
+    { content: [{ type: 'text', text: JSON.stringify({ verified: true, reason: 'The display responded.' }) }], stop_reason: 'end_turn', usage: {} },
   ];
   const sent = [];
   const client = { beta: { messages: { create: async (body) => { sent.push(structuredClone(body)); return responses.shift(); } } } };
   const agent = new Autopilot({ client, driver, home, settleMs: 50, ask: async () => ({ approved: true }) });
   const result = await agent.run('exercise the driver');
   assert.equal(result.ok, true, result.error);
+  assert.equal(result.verified, true);
+  assert.equal(sent[2].messages[0].content[1].type, 'image', 'the verifier judged a real X screenshot');
   const results = sent[1].messages.at(-1).content;
   assert.ok(results.every((r) => !r.is_error), JSON.stringify(results.filter((r) => r.is_error)));
   assert.match(results[4].content, /^X=\d+,Y=\d+$/);

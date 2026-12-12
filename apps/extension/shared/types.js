@@ -55,6 +55,7 @@ export const ACTION_TYPE = Object.freeze({
   PRESS_KEY: 'press_key',
   WAIT_CHAT_REPLY: 'wait_chat_reply',
   SEARCH_MAIL: 'search_mail',
+  READ_MAIL: 'read_mail',
   MAKE_CLIP: 'make_clip',
   ATTACH_CLIP: 'attach_clip',
   CHESS_MOVE: 'chess_move',

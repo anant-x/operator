@@ -28,13 +28,16 @@ test('Autopilot tab runs a task end to end through the desktop bridge, with an a
   const script = [
     { content: [{ type: 'text', text: 'Opening the file.' }, { type: 'tool_use', id: 'u1', toolset_name: 'computer', name: 'double_click', input: { coordinate: [100, 200] } }], stop_reason: 'tool_use', usage: { input_tokens: 5000, output_tokens: 300 } },
     { content: [{ type: 'tool_use', id: 'u2', name: 'request_approval', input: { category: 'send', action: 'Send the report to Sam', details: 'report.pdf' } }], stop_reason: 'tool_use', usage: {} },
-    { content: [{ type: 'text', text: 'Report sent to Sam.' }], stop_reason: 'end_turn', usage: {} },
+    { content: [{ type: 'tool_use', id: 'u3', name: 'task_complete', input: { summary: 'Report sent to Sam.', evidence: 'Mail shows "Message sent" to Sam with report.pdf' } }], stop_reason: 'tool_use', usage: {} },
+    { content: [{ type: 'text', text: JSON.stringify({ verified: true, reason: 'The sent confirmation is on screen.' }) }], stop_reason: 'end_turn', usage: {} },
   ];
   let keyUsed = null;
   const client = { beta: { messages: { create: async (body) => { requests.push(structuredClone(body)); return script.shift(); } } } };
   await panel.exposeBinding('operatorAutopilot', autopilotBridge(panel, url, {
     makeDriver: () => driver,
     makeClient: (key) => { keyUsed = key; return client; },
+    home: temp,
+    agentOptions: { settleMs: 0 },
   }));
   await panel.goto(url);
   await panel.click('.seg-tab[data-tab="autopilot"]');
@@ -47,7 +50,8 @@ test('Autopilot tab runs a task end to end through the desktop bridge, with an a
   await panel.screenshot({ path: join(process.env.OPERATOR_SHOTS || temp, 'autopilot-approval.png') });
   await panel.click('#ap-ask-yes');
   await panel.waitForFunction(() => document.querySelector('.ap-done'));
-  assert.match(await panel.textContent('.ap-done'), /Report sent to Sam/);
+  assert.match(await panel.textContent('.ap-done'), /Report sent to Sam[\s\S]*Verified: The sent confirmation is on screen/);
+  assert.deepEqual(requests[3].output_config.format.type, 'json_schema', 'completion was checked by the verifier');
   assert.equal(keyUsed, 'sk-ant-test', 'Claude key from settings reaches the desktop agent');
   assert.deepEqual(driver.log.find((l) => l.op === 'click'), { op: 'click', pt: { x: 133, y: 267 }, button: 'left', count: 2, mods: [] });
   assert.match(JSON.stringify(requests[2].messages.at(-1)), /Approved by the owner/);
@@ -56,7 +60,7 @@ test('Autopilot tab runs a task end to end through the desktop bridge, with an a
   await panel.waitForSelector('#ap-handoff[open]');
   const brief = await panel.locator('#ap-handoff-brief').inputValue();
   assert.match(brief, /Goal: Send my report to Sam/);
-  assert.match(brief, /Reported complete by Operator/);
+  assert.match(brief, /Completed and independently verified by Operator/);
   assert.doesNotMatch(brief, /sk-ant-test|report\.pdf|Opening the file/);
   assert.equal(await panel.locator('#ap-handoff a').getAttribute('href'), 'https://chatgpt.com/');
   await panel.click('#ap-handoff button[type=submit]');

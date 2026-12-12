@@ -76,7 +76,7 @@ $('desk-mail').onclick=async()=>{
   results.textContent='Checking unread mail…';
   $('desk-mail').disabled=true;
   try{
-    const rows=inboxBrief(await searchMail('Review my Gmail inbox','in:inbox is:unread'));
+    const rows=inboxBrief(await searchMail('Review my Gmail inbox','in:inbox is:unread',{limit:10}));
     if(!box.open)return;
     results.replaceChildren();
     if(!rows.length)results.textContent='No unread messages found.';
