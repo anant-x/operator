@@ -262,6 +262,7 @@
             <button type="button" class="btn btn-lux" id="ap-start"><span class="lux-glyph" aria-hidden="true">◆</span> Engage Autopilot</button>
             <button type="button" class="btn btn-danger-lux hidden" id="ap-stop">■ Stop</button>
             <button type="button" class="btn btn-secondary" id="ap-new" title="Forget this conversation and start fresh">New conversation</button>
+            <button type="button" class="btn btn-secondary" id="ap-handoff-open">Ask ChatGPT</button>
           </div>
           <p class="ap-status" id="ap-status" role="status">Checking this computer…</p>
         </section>
@@ -283,6 +284,26 @@
           <div class="section-header"><h3 class="apple-h3">Live log</h3><button type="button" class="btn btn-xs btn-secondary" id="ap-clear">Clear</button></div>
           <ol class="ap-log" id="ap-log"><li class="ap-empty">Runs appear here: every action, file and decision.</li></ol>
         </section>
+
+        <dialog class="lux-dialog" id="ap-handoff" aria-labelledby="ap-handoff-title">
+          <h3 id="ap-handoff-title">Ask ChatGPT</h3>
+          <p class="hint">Edit the brief, then paste it in your ChatGPT conversation. Nothing is sent automatically. Remove any private details you don’t want to share.</p>
+          <label for="ap-handoff-brief">Brief to copy</label>
+          <textarea id="ap-handoff-brief" rows="7" maxlength="6000"></textarea>
+          <div class="ap-actions">
+            <button type="button" class="btn btn-lux" id="ap-handoff-copy">Copy brief</button>
+            <a class="btn btn-secondary" href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">Open ChatGPT</a>
+          </div>
+          <div id="ap-handoff-frame-wrap" class="hidden">
+            <p class="hint">Optional: review this captured screen before copying it. Copying the frame replaces the brief on your clipboard, so paste the brief first.</p>
+            <div class="ap-screen"><img id="ap-handoff-frame" alt="Captured screen selected for this handoff" /></div>
+            <div class="ap-actions">
+              <button type="button" class="btn btn-secondary" id="ap-handoff-image">Copy screen image</button>
+            </div>
+          </div>
+          <p class="hint" id="ap-handoff-status" role="status"></p>
+          <form method="dialog"><button type="submit" class="btn btn-secondary">Close</button></form>
+        </dialog>
 
         <dialog class="lux-dialog" id="ap-ask">
           <p class="lux-eyebrow" id="ap-ask-kind">Operator needs you</p>
