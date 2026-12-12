@@ -676,7 +676,7 @@ fn a_newer_schema_is_refused_and_a_failed_migration_keeps_the_last_good_version(
     db::backup(&path, &old).unwrap();
     {
         let c = Connection::open(&old).unwrap();
-        c.execute_batch("DROP TABLE remote_devices; CREATE VIEW remote_devices AS SELECT 1 AS id;").unwrap();
+        c.execute_batch(BREAK_LAST_MIGRATION).unwrap();
         c.pragma_update(None, "user_version", db::SCHEMA_VERSION - 1).unwrap();
     }
     let mut c = Connection::open(&old).unwrap();
@@ -685,5 +685,225 @@ fn a_newer_schema_is_refused_and_a_failed_migration_keeps_the_last_good_version(
     assert_eq!(db::schema_version(&c).unwrap(), db::SCHEMA_VERSION - 1);
     let kept: String = c.query_row("SELECT value FROM kv WHERE key = 'keep'", [], |r| r.get(0)).unwrap();
     assert_eq!(kept, "1");
+    #[cfg(not(feature = "update-test"))]
+    {
+        let half: i64 = c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name = 'objectives'", [], |r| r.get(0)).unwrap();
+        assert_eq!(half, 0, "the tables the failed migration created before failing were rolled back");
+    }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Makes the newest migration fail part-way: its last table's name is taken by a view.
+#[cfg(not(feature = "update-test"))]
+const BREAK_LAST_MIGRATION: &str =
+    "DROP TABLE objectives; DROP TABLE problems; DROP TABLE skills; DROP TABLE outcomes; CREATE VIEW outcomes AS SELECT 1 AS id;";
+#[cfg(feature = "update-test")]
+const BREAK_LAST_MIGRATION: &str = "DROP TABLE update_probe; CREATE VIEW update_probe AS SELECT 1 AS id;";
+
+// ------------------------------------------------------------------ v15: world model and problems
+
+#[test]
+fn world_model_merges_entities_relates_them_and_keeps_what_the_owner_said() {
+    let mut c = conn();
+    let owner = ok(&mut c, world::upsert, json!({ "type": "course", "name": "CS 101: Intro", "key": "cs101", "source": "owner",
+        "attrs": { "term": "Fall", "instructor": "Dr. Lee" }, "importance": 0.9 }));
+    let id = owner["entity"]["id"].as_str().unwrap().to_string();
+    // An agent learns more, but cannot overwrite the owner's facts or wording.
+    let agent = ok(&mut c, world::upsert, json!({ "type": "course", "key": "CS101", "name": "cs101 (from canvas)", "source": "agent:canvas",
+        "attrs": { "instructor": "Someone Else", "credits": 4 }, "importance": 0.2,
+        "relations": [{ "predicate": "taught by", "to": { "type": "person", "name": "Dr. Lee" } }] }));
+    let e = &agent["entity"];
+    assert_eq!(e["id"], id.as_str(), "same type and key is one entity");
+    assert_eq!(e["name"], "CS 101: Intro");
+    assert_eq!(e["importance"], 0.9);
+    assert_eq!(e["attrs"]["instructor"], "Dr. Lee");
+    assert_eq!(e["attrs"]["credits"], 4);
+    assert_eq!(e["mentions"], 2);
+    assert_eq!(agent["relations"][0]["predicate"], "taught_by");
+    let full = w(&mut c, |tx| world::get_full(tx.c, P(&json!({ "type": "course", "key": "cs101" })))).unwrap();
+    assert_eq!(full["relations"][0]["object"]["name"], "Dr. Lee");
+    let found = w(&mut c, |tx| world::search(tx.c, P(&json!({ "query": "intro", "types": ["course"] })))).unwrap();
+    assert_eq!(found[0]["id"], id.as_str());
+    assert!(call(&mut c, world::upsert, json!({ "type": "account", "name": "Bank", "source": "agent:x", "attrs": { "pin": "password: hunter2" } })).is_err());
+    assert!(call(&mut c, world::upsert, json!({ "type": "spaceship", "name": "x", "source": "owner" })).is_err());
+    // Forgetting removes the entity and its relations.
+    ok(&mut c, world::forget, json!({ "id": id }));
+    let n: i64 = c.query_row("SELECT COUNT(*) FROM relations", [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 0);
+    let ov = w(&mut c, |tx| world::overview(tx.c, P(&json!({})))).unwrap();
+    assert_eq!(ov["counts"]["person"], 1);
+}
+
+#[test]
+fn problems_are_deduplicated_leased_moved_through_their_lifecycle_and_recur() {
+    let mut c = conn();
+    let report = json!({ "fingerprint": "university:deadline:a1", "module": "university", "kind": "risk", "title": "Essay due soon",
+        "importance": 0.8, "due_at": crate::util::now_ms() + 3_600_000, "objective_id": "obj_deadlines" });
+    let (first, events) = we(&mut c, |tx| intel::problem_report(tx, P(&report)));
+    assert_eq!(first["created"], true);
+    assert!(events.iter().any(|e| e.kind == "problem.detected"));
+    let id = first["problem"]["id"].as_str().unwrap().to_string();
+    assert!(first["problem"]["score"].as_f64().unwrap() > 0.7, "important, urgent, and serving an objective");
+    let again = ok(&mut c, intel::problem_report, report.clone());
+    assert_eq!(again["created"], false);
+    assert_eq!(again["problem"]["id"], id.as_str());
+
+    // One engine holds it; another cannot claim or move it.
+    let a = ok(&mut c, intel::problem_claim, json!({ "owner": "engine-a" }));
+    assert_eq!(a.as_array().unwrap().len(), 1);
+    assert!(ok(&mut c, intel::problem_claim, json!({ "owner": "engine-b" })).as_array().unwrap().is_empty());
+    let err = call(&mut c, intel::problem_transition, json!({ "id": id, "owner": "engine-b", "to": "triaged" })).unwrap_err();
+    assert!(err.message.contains("being handled"), "{}", err.message);
+    // Lifecycle checks.
+    assert!(call(&mut c, intel::problem_transition, json!({ "id": id, "owner": "engine-a", "to": "resolved" })).is_err());
+    ok(&mut c, intel::problem_transition, json!({ "id": id, "owner": "engine-a", "to": "planned", "plan": { "skill_id": "skill_x", "skill_version": 1 } }));
+    ok(&mut c, intel::problem_transition, json!({ "id": id, "owner": "engine-a", "to": "executing", "task_ids": ["t1"], "attempt": true }));
+    ok(&mut c, intel::problem_transition, json!({ "id": id, "owner": "engine-a", "to": "verifying" }));
+    let (done, events) = we(&mut c, |tx| intel::problem_transition(tx, P(&json!({ "id": id, "owner": "engine-a", "to": "resolved", "verification": { "ok": true } }))));
+    assert_eq!(done["status"], "resolved");
+    assert_eq!(done["attempts"], 1);
+    assert!(done["lease_owner"].is_null());
+    assert!(done["monitor_until"].as_i64().unwrap() > crate::util::now_ms() + 13 * 86_400_000);
+    assert!(events.iter().any(|e| e.kind == "problem.resolved"));
+
+    // It comes back while being monitored: a recurrence, counted and recorded against the skill.
+    let (back, events) = we(&mut c, |tx| intel::problem_report(tx, P(&report)));
+    assert_eq!(back["recurred"], true);
+    assert_eq!(back["problem"]["status"], "detected");
+    assert_eq!(back["problem"]["occurrences"], 2);
+    assert!(events.iter().any(|e| e.kind == "problem.recurred" && e.data["within_monitoring"] == true));
+    let skill: Option<String> = c.query_row("SELECT skill_id FROM outcomes WHERE kind = 'recurred'", [], |r| r.get(0)).unwrap();
+    assert_eq!(skill.as_deref(), Some("skill_x"));
+
+    // The owner dismisses it: reports leave it dismissed until the owner reopens it.
+    ok(&mut c, intel::problem_dismiss, json!({ "id": id, "reason": "not important" }));
+    assert_eq!(ok(&mut c, intel::problem_report, report.clone())["problem"]["status"], "dismissed");
+    assert_eq!(ok(&mut c, intel::problem_reopen, json!({ "id": id }))["status"], "detected");
+
+    // A failed problem is retried only after its next check.
+    ok(&mut c, intel::problem_claim, json!({ "owner": "engine-a" }));
+    ok(&mut c, intel::problem_transition, json!({ "id": id, "owner": "engine-a", "to": "failed", "next_check": crate::util::now_ms() + 86_400_000 }));
+    assert_eq!(ok(&mut c, intel::problem_report, report.clone())["problem"]["status"], "failed");
+    w(&mut c, |tx| { tx.c.execute("UPDATE problems SET next_check = 1 WHERE id = ?1", params![id])?; Ok(()) }).unwrap();
+    assert_eq!(ok(&mut c, intel::problem_report, report)["problem"]["status"], "detected");
+    let list = w(&mut c, |tx| intel::problem_list(tx.c, P(&json!({ "modules": ["university"] })))).unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert!(call(&mut c, intel::problem_report, json!({ "fingerprint": "x", "module": "astrology", "title": "t" })).is_err());
+}
+
+#[test]
+fn an_expired_problem_lease_lets_another_engine_continue() {
+    let mut c = conn();
+    let id = ok(&mut c, intel::problem_report, json!({ "fingerprint": "f", "module": "maintenance", "title": "Disk almost full", "importance": 0.6 }))["problem"]["id"]
+        .as_str().unwrap().to_string();
+    ok(&mut c, intel::problem_claim, json!({ "owner": "crashed", "ttl_ms": 5000 }));
+    w(&mut c, |tx| { tx.c.execute("UPDATE problems SET lease_expires = 1 WHERE id = ?1", params![id])?; Ok(()) }).unwrap();
+    let got = ok(&mut c, intel::problem_claim, json!({ "owner": "survivor" }));
+    assert_eq!(got[0]["id"], id.as_str());
+    assert_eq!(got[0]["lease_owner"], "survivor");
+}
+
+#[test]
+fn objectives_run_on_their_cadence_once_and_proposals_need_the_owner_unless_a_rule_allows() {
+    let mut c = conn();
+    // The baseline objectives come with the schema and are due at once.
+    let due = ok(&mut c, intel::objective_claim_due, json!({}));
+    assert_eq!(due.as_array().unwrap().len(), 3);
+    assert!(ok(&mut c, intel::objective_claim_due, json!({})).as_array().unwrap().is_empty(), "claimed objectives move to their next run");
+    let o = ok(&mut c, intel::objective_upsert, json!({ "title": "Land a summer internship", "area": "career", "priority": 0.9, "cadence_ms": 7 * 86_400_000,
+        "generators": [{ "type": "module", "module": "career" }, { "type": "task", "task": { "kind": "research", "goal": "Find internships" } }] }));
+    assert_eq!(o["status"], "active");
+    assert!(call(&mut c, intel::objective_upsert, json!({ "title": "x", "cadence_ms": 1000 })).is_err());
+    assert!(call(&mut c, intel::objective_upsert, json!({ "title": "x", "generators": [{ "type": "magic" }] })).is_err());
+    let p = ok(&mut c, intel::objective_propose, json!({ "title": "Summarize newsletters every morning", "area": "workflow", "cadence_ms": 86_400_000,
+        "generators": [{ "type": "task", "task": { "kind": "research", "goal": "Summarize newsletters" } }] }));
+    assert_eq!(p["objective"]["status"], "proposed");
+    assert_eq!(p["objective"]["proposed_by"], "test");
+    // With a standing rule for automation of research work, proposals start on their own.
+    ok(&mut c, authz::add_rule, json!({ "effect": "allow", "match": { "categories": ["automation"], "kinds": ["research"] } }));
+    let q = ok(&mut c, intel::objective_propose, json!({ "title": "Weekly scholarship search", "area": "opportunity", "cadence_ms": 7 * 86_400_000,
+        "generators": [{ "type": "task", "task": { "kind": "research", "goal": "Find scholarships" } }] }));
+    assert_eq!(q["objective"]["status"], "active");
+    // A proposal never rewrites an existing objective.
+    let r = ok(&mut c, intel::objective_propose, json!({ "title": "land a summer INTERNSHIP", "priority": 0.1 }));
+    assert_eq!(r["objective"]["priority"], 0.9);
+    let prog = ok(&mut c, intel::objective_progress, json!({ "id": o["id"], "progress": { "applications": 3 }, "note": "3 sent" }));
+    assert_eq!(prog["progress"]["applications"], 3);
+}
+
+#[test]
+fn skills_are_versioned_their_runs_counted_and_failing_versions_degraded() {
+    let mut c = conn();
+    let v1 = ok(&mut c, intel::skill_put, json!({ "name": "Plan an assignment", "module": "university", "steps": [{ "kind": "research", "goal": "Write PLAN.md" }],
+        "verification": ["PLAN.md exists"], "trigger": { "kinds": ["deadline"] } }));
+    assert_eq!(v1["version"], 1);
+    let id = v1["id"].as_str().unwrap().to_string();
+    assert_eq!(id, "skill_plan_an_assignment");
+    let v2 = ok(&mut c, intel::skill_put, json!({ "id": id, "name": "Plan an assignment", "module": "university",
+        "steps": [{ "kind": "research", "goal": "Write PLAN.md with milestones" }], "failure_conditions": ["no rubric"] }));
+    assert_eq!(v2["version"], 2);
+    assert_eq!(v2["versions"], json!([1, 2]));
+    assert!(call(&mut c, intel::skill_put, json!({ "name": "x", "module": "university", "steps": [] })).is_err());
+    assert!(call(&mut c, intel::skill_put, json!({ "name": "x", "module": "university", "steps": ["use api key sk-ant-abcdefghijklmnopqrstuvwxyz123456"] })).is_err());
+    ok(&mut c, intel::skill_record_run, json!({ "id": id, "version": 2, "ok": true, "minutes": 3 }));
+    for _ in 0..3 {
+        ok(&mut c, intel::skill_record_run, json!({ "id": id, "version": 2, "ok": false, "failure": "no rubric found" }));
+    }
+    let s = w(&mut c, |tx| intel::skill_get(tx.c, P(&json!({ "id": id, "version": 2 })))).unwrap();
+    assert_eq!(s["status"], "degraded");
+    assert_eq!(s["runs"], 4);
+    assert_eq!(s["last_failure"], "no rubric found");
+    let list = w(&mut c, |tx| intel::skill_list(tx.c, P(&json!({ "modules": ["university"] })))).unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 1, "newest version of each skill");
+    assert_eq!(list[0]["version"], 2);
+}
+
+#[test]
+fn outcomes_summarize_real_results_against_the_previous_period() {
+    let mut c = conn();
+    let now = crate::util::now_ms();
+    let pb = ok(&mut c, intel::problem_report, json!({ "fingerprint": "f1", "module": "finance", "title": "Duplicate charge" }))["problem"]["id"].as_str().unwrap().to_string();
+    ok(&mut c, intel::outcome_record, json!({ "kind": "resolved", "problem_id": pb, "minutes_saved": 20, "money_saved": 12.5, "autonomous": true }));
+    ok(&mut c, intel::outcome_record, json!({ "kind": "failed", "module": "communication", "autonomous": true }));
+    ok(&mut c, intel::outcome_record, json!({ "kind": "interruption", "module": "communication" }));
+    ok(&mut c, intel::outcome_record, json!({ "kind": "interruption_unnecessary", "module": "communication" }));
+    assert!(call(&mut c, intel::outcome_record, json!({ "kind": "vibes" })).is_err());
+    // A deadline that passed while open is a missed deadline.
+    ok(&mut c, items::upsert, json!({ "kind": "deadline", "title": "Lab report", "source": "canvas", "external_id": "lab", "due_at": now - 3_600_000 }));
+    ok(&mut c, items::upsert, json!({ "kind": "deadline", "title": "Quiz", "source": "canvas", "external_id": "quiz", "due_at": now - 7_200_000, "status": "done" }));
+    // An older resolution belongs to the previous period.
+    w(&mut c, |tx| { tx.c.execute("INSERT INTO outcomes (at, kind, module, minutes_saved, autonomous) VALUES (?1, 'resolved', 'travel', 5, 0)", params![now - 10 * 86_400_000])?; Ok(()) }).unwrap();
+    let s = w(&mut c, |tx| intel::outcomes_summary(tx.c, P(&json!({ "since": now - 7 * 86_400_000 })))).unwrap();
+    let cur = &s["current"];
+    assert_eq!(cur["time_saved_minutes"], 20.0);
+    assert_eq!(cur["money_saved"], 12.5);
+    assert_eq!(cur["problems_resolved"], 1);
+    assert_eq!(cur["problems_failed"], 1);
+    assert_eq!(cur["missed_deadlines"], 1);
+    assert_eq!(cur["missed"][0]["title"], "Lab report");
+    assert_eq!(cur["unnecessary_interruptions"], 1);
+    assert_eq!(cur["autonomous"]["attempted"], 2);
+    assert_eq!(cur["autonomous"]["rate"], 0.5);
+    assert_eq!(cur["modules"]["finance"]["money_saved"], 12.5);
+    assert_eq!(s["previous"]["time_saved_minutes"], 5.0);
+    assert_eq!(s["problems"]["detected"], 1);
+}
+
+#[test]
+fn proposed_automations_stay_off_unless_a_standing_rule_allows_them() {
+    let mut c = conn();
+    let spec = json!({ "name": "Summarize new course announcements", "event_type": "connector.canvas.announcement", "mode": "auto",
+        "task": { "kind": "research", "goal": "Summarize {{data.title}}" }, "evidence": { "repeats": 4 } });
+    let a = ok(&mut c, automation::propose, spec.clone());
+    assert_eq!(a["automation"]["enabled"], false);
+    assert_eq!(a["automation"]["proposed_by"], "test");
+    assert_eq!(a["decision"], "ask");
+    assert_eq!(ok(&mut c, automation::propose, spec)["created"], false, "the same proposal twice is one automation");
+    ok(&mut c, authz::add_rule, json!({ "effect": "allow", "match": { "categories": ["automation"], "kinds": ["research"] } }));
+    let b = ok(&mut c, automation::propose, json!({ "name": "Summarize feeds", "event_type": "connector.feed.item", "mode": "auto",
+        "task": { "kind": "research", "goal": "Summarize {{data.title}}" } }));
+    assert_eq!(b["automation"]["enabled"], true);
+    ok(&mut c, authz::add_rule, json!({ "effect": "deny", "match": { "categories": ["automation"], "goal_contains": ["delete"] } }));
+    let d = ok(&mut c, automation::propose, json!({ "name": "Clean up", "event_type": "x", "task": { "kind": "research", "goal": "Delete old files" } }));
+    assert_eq!(d["automation"]["enabled"], false);
 }

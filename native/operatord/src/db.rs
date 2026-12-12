@@ -226,6 +226,10 @@ const MIGRATIONS: &[&str] = &[
     "#,
     // 4: remote devices (agents on other machines)
     crate::store::remote::SCHEMA,
+    // 5: the personal world model (entities and relations)
+    crate::store::world::SCHEMA,
+    // 6: objectives, problems, the skill library and outcomes
+    crate::store::intel::SCHEMA,
 ];
 
 /// Test builds (feature update-test) add one migration, so update tests can move the schema.

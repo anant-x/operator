@@ -315,7 +315,7 @@ pub fn used(tx: &mut Tx, p: P) -> R<Value> {
     Ok(json!({ "ok": true, "count": ids.len() }))
 }
 
-fn fts_query(q: &str) -> Option<String> {
+pub(crate) fn fts_query(q: &str) -> Option<String> {
     let words: Vec<String> = q
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| w.chars().count() >= 2)

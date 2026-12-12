@@ -9,7 +9,7 @@ use crate::db::{Db, Event, Tx};
 use crate::error::{RpcError, R};
 use crate::params::P;
 use crate::store::remote::{self, Device};
-use crate::store::{authz, automation, events, items, journal, locks, memory, misc, tasks, workers};
+use crate::store::{authz, automation, events, intel, items, journal, locks, memory, misc, tasks, workers, world};
 use crate::util::{ct_eq, now_ms, PROTOCOL, VERSION};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -551,7 +551,7 @@ impl Role {
 
 /// Methods that change who may do what, or that speak for the owner. Agents (and so the models
 /// driving them) cannot approve their own requests, widen policy or install automations.
-pub const OWNER_ONLY: [&str; 13] = [
+pub const OWNER_ONLY: &[&str] = &[
     "approval.decide",
     "authz.rules.add",
     "authz.rules.remove",
@@ -565,6 +565,12 @@ pub const OWNER_ONLY: [&str; 13] = [
     "remote.pair",
     "remote.list",
     "remote.revoke",
+    "world.forget",
+    "objective.upsert",
+    "objective.remove",
+    "problem.dismiss",
+    "problem.reopen",
+    "skill.set_status",
 ];
 
 pub async fn dispatch_as(state: &Arc<State>, role: Role, source: &str, method: &str, mut params: Value) -> R<Value> {
@@ -582,6 +588,17 @@ pub async fn dispatch_as(state: &Arc<State>, role: Role, source: &str, method: &
                 params["source"] = json!(format!("agent:{source}"));
             }
         }
+    }
+    if method == "world.upsert" || method == "world.link" {
+        // What the owner states outranks what agents infer, so only the owner speaks as the owner.
+        let given = params.get("source").and_then(Value::as_str).map(str::to_string);
+        let src = match (role, given) {
+            (Role::Owner, Some(s)) => s,
+            (Role::Owner, None) => "owner".to_string(),
+            (_, Some(s)) if !s.starts_with("owner") => s,
+            _ => format!("agent:{source}"),
+        };
+        params["source"] = json!(src);
     }
     if role != Role::Owner && method == "memory.merge" {
         return Err(RpcError::forbidden("memory.merge needs the owner's credentials"));
@@ -708,6 +725,40 @@ pub async fn dispatch(state: &Arc<State>, source: &str, method: &str, params: Va
         "item.accept" => write!(state, source, params, items::accept),
         "item.list" => read!(state, params, items::list),
         "briefing" => read!(state, params, items::briefing),
+        "automation.propose" => write!(state, source, params, automation::propose),
+        // the personal world model
+        "world.upsert" => write!(state, source, params, world::upsert),
+        "world.link" => write!(state, source, params, world::link),
+        "world.unlink" => write!(state, source, params, world::unlink),
+        "world.forget" => write!(state, source, params, world::forget),
+        "world.get" => read!(state, params, world::get_full),
+        "world.search" => read!(state, params, world::search),
+        "world.overview" => read!(state, params, world::overview),
+        // objectives, problems, skills, outcomes
+        "objective.upsert" => write!(state, source, params, intel::objective_upsert),
+        "objective.propose" => write!(state, source, params, intel::objective_propose),
+        "objective.list" => read!(state, params, intel::objective_list),
+        "objective.claim_due" => write!(state, source, params, intel::objective_claim_due),
+        "objective.progress" => write!(state, source, params, intel::objective_progress),
+        "objective.remove" => write!(state, source, params, intel::objective_remove),
+        "problem.report" => write!(state, source, params, intel::problem_report),
+        "problem.claim" => write!(state, source, params, intel::problem_claim),
+        "problem.transition" => write!(state, source, params, intel::problem_transition),
+        "problem.release" => write!(state, source, params, intel::problem_release),
+        "problem.dismiss" => write!(state, source, params, intel::problem_dismiss),
+        "problem.reopen" => write!(state, source, params, intel::problem_reopen),
+        "problem.list" => read!(state, params, intel::problem_list),
+        "problem.get" => {
+            let id = P(&params).str("id")?.to_string();
+            state.read(move |c| intel::problem_get(c, &id)).await
+        }
+        "skill.put" => write!(state, source, params, intel::skill_put),
+        "skill.get" => read!(state, params, intel::skill_get),
+        "skill.list" => read!(state, params, intel::skill_list),
+        "skill.record_run" => write!(state, source, params, intel::skill_record_run),
+        "skill.set_status" => write!(state, source, params, intel::skill_set_status),
+        "outcome.record" => write!(state, source, params, intel::outcome_record),
+        "outcomes.summary" => read!(state, params, intel::outcomes_summary),
         // metrics, conversations, kv
         "metrics.record" => write!(state, source, params, misc::metric),
         "metrics.summary" => read!(state, params, misc::summary),

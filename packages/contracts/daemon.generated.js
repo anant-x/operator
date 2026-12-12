@@ -209,6 +209,39 @@ export const DAEMON_CONTRACT = {
    "owner": false,
    "params": {}
   },
+  "automation.propose": {
+   "owner": false,
+   "params": {
+    "cooldown_ms": {
+     "type": "number",
+     "required": false
+    },
+    "event_type": {
+     "type": "string",
+     "required": true
+    },
+    "evidence": {
+     "type": "any",
+     "required": false
+    },
+    "match": {
+     "type": "any",
+     "required": false
+    },
+    "mode": {
+     "type": "string",
+     "required": false
+    },
+    "name": {
+     "type": "string",
+     "required": true
+    },
+    "task": {
+     "type": "any",
+     "required": false
+    }
+   }
+  },
   "automation.remove": {
    "owner": true,
    "params": {
@@ -913,9 +946,373 @@ export const DAEMON_CONTRACT = {
     }
    }
   },
+  "objective.claim_due": {
+   "owner": false,
+   "params": {
+    "limit": {
+     "type": "number",
+     "required": false
+    }
+   }
+  },
+  "objective.list": {
+   "owner": false,
+   "params": {
+    "status": {
+     "type": "strings",
+     "required": false
+    }
+   }
+  },
+  "objective.progress": {
+   "owner": false,
+   "params": {
+    "id": {
+     "type": "string",
+     "required": true
+    },
+    "note": {
+     "type": "string",
+     "required": false
+    },
+    "progress": {
+     "type": "any",
+     "required": false
+    }
+   }
+  },
+  "objective.propose": {
+   "owner": false,
+   "params": {
+    "area": {
+     "type": "string",
+     "required": false
+    },
+    "cadence_ms": {
+     "type": "number",
+     "required": false
+    },
+    "detail": {
+     "type": "string",
+     "required": false
+    },
+    "entity_id": {
+     "type": "string",
+     "required": false
+    },
+    "generators": {
+     "type": "any",
+     "required": false
+    },
+    "id": {
+     "type": "string",
+     "required": false
+    },
+    "priority": {
+     "type": "number",
+     "required": false
+    },
+    "success": {
+     "type": "any",
+     "required": false
+    },
+    "title": {
+     "type": "string",
+     "required": true
+    }
+   }
+  },
+  "objective.remove": {
+   "owner": true,
+   "params": {
+    "id": {
+     "type": "string",
+     "required": true
+    }
+   }
+  },
+  "objective.upsert": {
+   "owner": true,
+   "params": {
+    "area": {
+     "type": "string",
+     "required": false
+    },
+    "cadence_ms": {
+     "type": "number",
+     "required": false
+    },
+    "detail": {
+     "type": "string",
+     "required": false
+    },
+    "entity_id": {
+     "type": "string",
+     "required": false
+    },
+    "generators": {
+     "type": "any",
+     "required": false
+    },
+    "id": {
+     "type": "string",
+     "required": false
+    },
+    "priority": {
+     "type": "number",
+     "required": false
+    },
+    "status": {
+     "type": "string",
+     "required": false
+    },
+    "success": {
+     "type": "any",
+     "required": false
+    },
+    "title": {
+     "type": "string",
+     "required": true
+    }
+   }
+  },
+  "outcome.record": {
+   "owner": false,
+   "params": {
+    "kind": {
+     "type": "string",
+     "required": true
+    },
+    "module": {
+     "type": "string",
+     "required": false
+    },
+    "objective_id": {
+     "type": "string",
+     "required": false
+    },
+    "problem_id": {
+     "type": "string",
+     "required": false
+    }
+   }
+  },
+  "outcomes.summary": {
+   "owner": false,
+   "params": {
+    "since": {
+     "type": "number",
+     "required": false
+    },
+    "until": {
+     "type": "number",
+     "required": false
+    }
+   }
+  },
   "ping": {
    "owner": false,
    "params": {}
+  },
+  "problem.claim": {
+   "owner": false,
+   "params": {
+    "id": {
+     "type": "string",
+     "required": false
+    },
+    "limit": {
+     "type": "number",
+     "required": false
+    },
+    "owner": {
+     "type": "string",
+     "required": true
+    },
+    "statuses": {
+     "type": "strings",
+     "required": false
+    },
+    "ttl_ms": {
+     "type": "number",
+     "required": false
+    }
+   }
+  },
+  "problem.dismiss": {
+   "owner": true,
+   "params": {
+    "id": {
+     "type": "string",
+     "required": true
+    },
+    "reason": {
+     "type": "string",
+     "required": false
+    }
+   }
+  },
+  "problem.get": {
+   "owner": false,
+   "params": {
+    "id": {
+     "type": "string",
+     "required": true
+    }
+   }
+  },
+  "problem.list": {
+   "owner": false,
+   "params": {
+    "limit": {
+     "type": "number",
+     "required": false
+    },
+    "modules": {
+     "type": "strings",
+     "required": false
+    },
+    "open": {
+     "type": "boolean",
+     "required": false
+    },
+    "since": {
+     "type": "number",
+     "required": false
+    },
+    "status": {
+     "type": "strings",
+     "required": false
+    }
+   }
+  },
+  "problem.release": {
+   "owner": false,
+   "params": {
+    "id": {
+     "type": "string",
+     "required": true
+    },
+    "next_check": {
+     "type": "number",
+     "required": false
+    },
+    "owner": {
+     "type": "string",
+     "required": true
+    }
+   }
+  },
+  "problem.reopen": {
+   "owner": true,
+   "params": {
+    "id": {
+     "type": "string",
+     "required": true
+    }
+   }
+  },
+  "problem.report": {
+   "owner": false,
+   "params": {
+    "detail": {
+     "type": "string",
+     "required": false
+    },
+    "due_at": {
+     "type": "number",
+     "required": false
+    },
+    "entity_ids": {
+     "type": "any",
+     "required": false
+    },
+    "evidence": {
+     "type": "any",
+     "required": false
+    },
+    "fingerprint": {
+     "type": "string",
+     "required": true
+    },
+    "importance": {
+     "type": "number",
+     "required": false
+    },
+    "item_id": {
+     "type": "string",
+     "required": false
+    },
+    "kind": {
+     "type": "string",
+     "required": false
+    },
+    "module": {
+     "type": "string",
+     "required": true
+    },
+    "objective_id": {
+     "type": "string",
+     "required": false
+    },
+    "title": {
+     "type": "string",
+     "required": true
+    },
+    "urgency": {
+     "type": "number",
+     "required": false
+    }
+   }
+  },
+  "problem.transition": {
+   "owner": false,
+   "params": {
+    "attempt": {
+     "type": "boolean",
+     "required": false
+    },
+    "id": {
+     "type": "string",
+     "required": true
+    },
+    "monitor_ms": {
+     "type": "number",
+     "required": false
+    },
+    "next_check": {
+     "type": "number",
+     "required": false
+    },
+    "note": {
+     "type": "string",
+     "required": false
+    },
+    "owner": {
+     "type": "string",
+     "required": true
+    },
+    "plan": {
+     "type": "any",
+     "required": false
+    },
+    "release": {
+     "type": "boolean",
+     "required": false
+    },
+    "task_ids": {
+     "type": "any",
+     "required": false
+    },
+    "to": {
+     "type": "string",
+     "required": true
+    },
+    "verification": {
+     "type": "any",
+     "required": false
+    }
+   }
   },
   "process.list": {
    "owner": false,
@@ -952,6 +1349,131 @@ export const DAEMON_CONTRACT = {
     "id": {
      "type": "string",
      "required": true
+    }
+   }
+  },
+  "skill.get": {
+   "owner": false,
+   "params": {
+    "id": {
+     "type": "string",
+     "required": true
+    },
+    "version": {
+     "type": "number",
+     "required": false
+    }
+   }
+  },
+  "skill.list": {
+   "owner": false,
+   "params": {
+    "all_versions": {
+     "type": "boolean",
+     "required": false
+    },
+    "modules": {
+     "type": "strings",
+     "required": false
+    },
+    "status": {
+     "type": "strings",
+     "required": false
+    }
+   }
+  },
+  "skill.put": {
+   "owner": false,
+   "params": {
+    "authorization": {
+     "type": "any",
+     "required": false
+    },
+    "failure_conditions": {
+     "type": "any",
+     "required": false
+    },
+    "id": {
+     "type": "string",
+     "required": false
+    },
+    "module": {
+     "type": "string",
+     "required": true
+    },
+    "name": {
+     "type": "string",
+     "required": true
+    },
+    "notes": {
+     "type": "string",
+     "required": false
+    },
+    "prerequisites": {
+     "type": "any",
+     "required": false
+    },
+    "recovery": {
+     "type": "any",
+     "required": false
+    },
+    "status": {
+     "type": "string",
+     "required": false
+    },
+    "steps": {
+     "type": "any",
+     "required": false
+    },
+    "trigger": {
+     "type": "any",
+     "required": false
+    },
+    "verification": {
+     "type": "any",
+     "required": false
+    }
+   }
+  },
+  "skill.record_run": {
+   "owner": false,
+   "params": {
+    "failure": {
+     "type": "string",
+     "required": false
+    },
+    "id": {
+     "type": "string",
+     "required": true
+    },
+    "minutes": {
+     "type": "number",
+     "required": false
+    },
+    "ok": {
+     "type": "boolean",
+     "required": false
+    },
+    "version": {
+     "type": "number",
+     "required": false
+    }
+   }
+  },
+  "skill.set_status": {
+   "owner": true,
+   "params": {
+    "id": {
+     "type": "string",
+     "required": true
+    },
+    "status": {
+     "type": "string",
+     "required": true
+    },
+    "version": {
+     "type": "number",
+     "required": false
     }
    }
   },
@@ -1347,6 +1869,157 @@ export const DAEMON_CONTRACT = {
     "pid": {
      "type": "number",
      "required": false
+    }
+   }
+  },
+  "world.forget": {
+   "owner": true,
+   "params": {
+    "id": {
+     "type": "string",
+     "required": true
+    }
+   }
+  },
+  "world.get": {
+   "owner": false,
+   "params": {
+    "id": {
+     "type": "string",
+     "required": false
+    },
+    "key": {
+     "type": "string",
+     "required": false
+    },
+    "name": {
+     "type": "string",
+     "required": false
+    },
+    "type": {
+     "type": "string",
+     "required": true
+    }
+   }
+  },
+  "world.link": {
+   "owner": false,
+   "params": {
+    "attrs": {
+     "type": "any",
+     "required": false
+    },
+    "confidence": {
+     "type": "number",
+     "required": false
+    },
+    "create": {
+     "type": "boolean",
+     "required": false
+    },
+    "object": {
+     "type": "any",
+     "required": false
+    },
+    "predicate": {
+     "type": "string",
+     "required": true
+    },
+    "source": {
+     "type": "string",
+     "required": true
+    },
+    "subject": {
+     "type": "any",
+     "required": false
+    }
+   }
+  },
+  "world.overview": {
+   "owner": false,
+   "params": {
+    "per_type": {
+     "type": "number",
+     "required": false
+    }
+   }
+  },
+  "world.search": {
+   "owner": false,
+   "params": {
+    "limit": {
+     "type": "number",
+     "required": false
+    },
+    "query": {
+     "type": "string",
+     "required": false
+    },
+    "status": {
+     "type": "strings",
+     "required": false
+    },
+    "types": {
+     "type": "strings",
+     "required": false
+    },
+    "with_relations": {
+     "type": "boolean",
+     "required": false
+    }
+   }
+  },
+  "world.unlink": {
+   "owner": false,
+   "params": {
+    "id": {
+     "type": "string",
+     "required": true
+    }
+   }
+  },
+  "world.upsert": {
+   "owner": false,
+   "params": {
+    "attrs": {
+     "type": "any",
+     "required": false
+    },
+    "confidence": {
+     "type": "number",
+     "required": false
+    },
+    "importance": {
+     "type": "number",
+     "required": false
+    },
+    "key": {
+     "type": "string",
+     "required": false
+    },
+    "name": {
+     "type": "string",
+     "required": true
+    },
+    "relations": {
+     "type": "any",
+     "required": false
+    },
+    "source": {
+     "type": "string",
+     "required": true
+    },
+    "status": {
+     "type": "string",
+     "required": false
+    },
+    "summary": {
+     "type": "string",
+     "required": false
+    },
+    "type": {
+     "type": "string",
+     "required": true
     }
    }
   }

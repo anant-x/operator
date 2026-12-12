@@ -42,6 +42,8 @@ function variants(t) {
 }
 
 const VERSIONS = { 100: '14.0.0', 101: '14.1.0', 102: '14.2.0' };
+// The schema the released builds write (the schema-bump variant adds one migration on top).
+const baseSchema = (bin) => JSON.parse(execFileSync(bin, ['build'], { encoding: 'utf8' })).schema;
 const schemaOf = (bin, db) => {
   try { return JSON.parse(execFileSync(bin, ['schema', '--db', db], { encoding: 'utf8' })); }
   catch (e) { return { exit: e.status, ...JSON.parse(e.stdout || '{}') }; }
@@ -201,7 +203,7 @@ test('a new version that fails its health checks is rolled back and the database
   if (!s) return;
   await s.updater.init();
   const { id } = await s.core.owner.call('task.create', { kind: 'note', goal: 'must survive the rollback' });
-  assert.equal(schemaOf(s.v[100], s.db).user_version, 4);
+  assert.equal(schemaOf(s.v[100], s.db).user_version, baseSchema(s.v[100]));
 
   // Nothing is running: it installs on its own once it is ready.
   const restarted = new Promise((r) => s.updater.once('restart', r));
@@ -218,7 +220,7 @@ test('a new version that fails its health checks is rolled back and the database
   assert.equal(old.verify, false);
   assert.match(old.status.notice, /went back to 14\.0\.0/);
   assert.equal((await s.installed()).build, 100);
-  assert.equal(schemaOf(s.v[100], s.db).user_version, 4);
+  assert.equal(schemaOf(s.v[100], s.db).user_version, baseSchema(s.v[100]));
   const rolled = (await s.history()).find((e) => e.event === 'rolled_back');
   assert.equal(rolled.database_restored, true);
   assert.equal(rolled.to.build, 102);
@@ -267,7 +269,7 @@ test('an update whose migration fails on a copy of the data is never installed',
   assert.match(st.error, /migration fails on a copy of your data: .*migration 5 failed/);
   assert.equal((await s.installed()).build, 100);
   assert.deepEqual(readFileSync(s.db), before, 'the live database was not touched');
-  assert.equal(schemaOf(s.v[100], s.db).user_version, 4);
+  assert.equal(schemaOf(s.v[100], s.db).user_version, baseSchema(s.v[100]));
   assert.ok(readFileSync(s.paths.bad, 'utf8').split('\n').includes('102'));
   assert.equal((await s.history()).at(-1).event, 'rejected');
   assert.equal(existsSync(s.paths.txn), false);
