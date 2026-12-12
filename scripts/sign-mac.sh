@@ -26,7 +26,22 @@ printf '%s' "$MAC_SIGNING_P12" | base64 --decode > "$work/cert.p12"
 security create-keychain -p "$kcpass" "$kc"
 security set-keychain-settings -lut 3600 "$kc"
 security unlock-keychain -p "$kcpass" "$kc"
-security import "$work/cert.p12" -k "$kc" -P "${MAC_SIGNING_PASSWORD:-}" -T /usr/bin/codesign >/dev/null
+if ! security import "$work/cert.p12" -k "$kc" -P "${MAC_SIGNING_PASSWORD:-}" -T /usr/bin/codesign >/dev/null 2>"$work/import.err"; then
+  # A PKCS#12 written by OpenSSL 3+ with its defaults (AES, PBKDF2) is refused by the keychain as a
+  # wrong password. Re-wrap the same key and certificate in the format it reads, then import that.
+  echo "sign-mac: the keychain refused the PKCS#12 ($(tr -d '\n' < "$work/import.err")); re-wrapping it as 3DES/SHA-1" >&2
+  (umask 077
+   openssl pkcs12 -in "$work/cert.p12" -nodes -passin "pass:${MAC_SIGNING_PASSWORD:-}" -out "$work/all.pem" 2>/dev/null \
+     || openssl pkcs12 -legacy -in "$work/cert.p12" -nodes -passin "pass:${MAC_SIGNING_PASSWORD:-}" -out "$work/all.pem")
+  if [ -x /usr/bin/openssl ] && /usr/bin/openssl version | grep -q '^LibreSSL'; then
+    /usr/bin/openssl pkcs12 -export -in "$work/all.pem" -out "$work/rewrapped.p12" -passout "pass:$kcpass"
+  else
+    rewrap() { openssl pkcs12 -export "$@" -in "$work/all.pem" -out "$work/rewrapped.p12" -passout "pass:$kcpass" -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1; }
+    rewrap 2>/dev/null || rewrap -legacy
+  fi
+  rm -f "$work/all.pem"
+  security import "$work/rewrapped.p12" -k "$kc" -P "$kcpass" -T /usr/bin/codesign >/dev/null
+fi
 security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kcpass" "$kc" >/dev/null
 security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
 # The certificate is identified by its SHA-1, which also pins the designated requirement.

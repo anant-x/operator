@@ -55,9 +55,11 @@ extendedKeyUsage = critical,codeSigning
 CNF
 openssl req -x509 -newkey rsa:3072 -sha256 -days 3650 -nodes -keyout "$work/key.pem" -out "$work/cert.pem" -config "$work/req.cnf" 2>/dev/null
 pass=$(openssl rand -base64 24)
-# A PKCS#12 that macOS `security import` reads: LibreSSL's default, or 3DES/SHA-1 from OpenSSL 3.
-pbe=(); openssl version | grep -q '^OpenSSL 3' && pbe=(-keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1)
-openssl pkcs12 -export -inkey "$work/key.pem" -in "$work/cert.pem" -name "$name" -out "$work/cert.p12" -passout "pass:$pass" ${pbe[@]+"${pbe[@]}"}
+# A PKCS#12 that macOS `security import` reads: LibreSSL's default, or 3DES with a SHA-1 MAC from
+# OpenSSL (whose own default since 3.0, AES with PBKDF2, the keychain rejects as a wrong password).
+pbe=(); openssl version | grep -q '^LibreSSL' || pbe=(-keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1)
+p12() { openssl pkcs12 -export "$@" -inkey "$work/key.pem" -in "$work/cert.pem" -name "$name" -out "$work/cert.p12" -passout "pass:$pass" ${pbe[@]+"${pbe[@]}"}; }
+p12 2>/dev/null || p12 -legacy
 base64 < "$work/cert.p12" | tr -d '\n' | gh secret set MAC_SIGNING_P12 --repo "$repo"
 printf '%s' "$pass" | gh secret set MAC_SIGNING_PASSWORD --repo "$repo"
 gh variable set MAC_SIGNING_IDENTITY --repo "$repo" --body "$name"

@@ -71,9 +71,11 @@ export function makeSigningIdentity(dir, name = 'Operator Test Signing') {
   writeFileSync(join(dir, 'req.cnf'), `[req]\ndistinguished_name = dn\nx509_extensions = v3\nprompt = no\n[dn]\nCN = ${name}\n[v3]\nbasicConstraints = critical,CA:false\nkeyUsage = critical,digitalSignature\nextendedKeyUsage = critical,codeSigning\n`);
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-sha256', '-days', '30', '-nodes', '-keyout', join(dir, 'key.pem'), '-out', join(dir, 'cert.pem'), '-config', join(dir, 'req.cnf')], { stdio: ['ignore', 'pipe', 'pipe'] });
   const password = 'test-' + Math.random().toString(36).slice(2);
-  const v3 = /^OpenSSL 3/.test(execFileSync('openssl', ['version'], { encoding: 'utf8' }));
-  execFileSync('openssl', ['pkcs12', '-export', '-inkey', join(dir, 'key.pem'), '-in', join(dir, 'cert.pem'), '-name', name, '-out', join(dir, 'cert.p12'), '-passout', `pass:${password}`,
-    ...(v3 ? ['-keypbe', 'PBE-SHA1-3DES', '-certpbe', 'PBE-SHA1-3DES', '-macalg', 'sha1'] : [])], { stdio: ['ignore', 'pipe', 'pipe'] });
+  // As setup-signing.sh: the keychain reads LibreSSL's default or 3DES with a SHA-1 MAC, not OpenSSL's AES default.
+  const libre = /^LibreSSL/.test(execFileSync('openssl', ['version'], { encoding: 'utf8' }));
+  const p12 = (extra) => execFileSync('openssl', ['pkcs12', '-export', ...extra, '-inkey', join(dir, 'key.pem'), '-in', join(dir, 'cert.pem'), '-name', name, '-out', join(dir, 'cert.p12'),
+    '-passout', `pass:${password}`, ...(libre ? [] : ['-keypbe', 'PBE-SHA1-3DES', '-certpbe', 'PBE-SHA1-3DES', '-macalg', 'sha1'])], { stdio: ['ignore', 'pipe', 'pipe'] });
+  try { p12([]); } catch { p12(['-legacy']); }
   const sha1 = execFileSync('openssl', ['x509', '-in', join(dir, 'cert.pem'), '-noout', '-fingerprint', '-sha1'], { encoding: 'utf8' }).split('=')[1].replace(/:/g, '').trim();
   return { p12: readFileSync(join(dir, 'cert.p12')).toString('base64'), password, sha1 };
 }
