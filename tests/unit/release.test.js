@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { planVersion, changedSince } from '../../scripts/release/version.js';
 import { renderNotes, readCommits } from '../../scripts/release/notes.js';
-import { publish, verifyFeed, PRODUCT } from '../../scripts/release/manifest.js';
+import { checkSigning, publish, verifyFeed, PRODUCT } from '../../scripts/release/manifest.js';
 import { generateKeys } from '../../apps/desktop/update/crypto.js';
 import { fetchManifest, selectUpdate } from '../../apps/desktop/update/manifest.js';
 import { downloadUpdate } from '../../apps/desktop/update/download.js';
@@ -94,8 +94,19 @@ test('the release workflow publishes only after the full test suite passes', () 
   assert.match(job('publish'), /needs: \[plan, package, mac\]/);
   assert.match(job('feed'), /needs: \[plan, publish\]/);
   assert.doesNotMatch(wf, /OPERATOR_UPDATE_PRIVATE_KEY:\s*\$\{\{ vars\./, 'the private key is a secret, never a variable');
+  assert.match(job('plan'), /name: Check release signing[\s\S]*manifest\.js check/, 'signing is checked before anything is built');
   const verify = readFileSync(new URL('../../.github/workflows/verify.yml', import.meta.url), 'utf8');
   assert.match(verify, /workflow_call:/);
   assert.match(verify, /npm test/);
   assert.match(verify, /update-install\.test\.js/);
+});
+
+test('release signing is checked before a build: missing, foreign and malformed keys are refused', () => {
+  const a = generateKeys(), b = generateKeys();
+  assert.match(checkSigning({ privateKey: a.private, publicKey: a.public }).key_id, /\S/);
+  assert.equal(checkSigning({ privateKey: `${a.private}\n`, publicKey: ` ${a.public}\n` }).key_id, checkSigning({ privateKey: a.private, publicKey: a.public }).key_id, 'stray whitespace in a secret is harmless');
+  assert.throws(() => checkSigning({ privateKey: '', publicKey: a.public }), /OPERATOR_UPDATE_PRIVATE_KEY is not set/);
+  assert.throws(() => checkSigning({ privateKey: a.private, publicKey: undefined }), /OPERATOR_UPDATE_PUBLIC_KEY is not set/);
+  assert.throws(() => checkSigning({ privateKey: a.private, publicKey: b.public }), /does not belong/);
+  assert.throws(() => checkSigning({ privateKey: 'not-a-key', publicKey: a.public }), /not an Ed25519 key|does not belong/);
 });
