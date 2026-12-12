@@ -43,7 +43,7 @@ test('three incoming WhatsApp turns require three approved outgoing replies', { 
     };</script>` }));
   const worker = browser.serviceWorkers()[0] || await browser.waitForEvent('serviceworker');
   await worker.evaluate(async port => chrome.storage.local.set({operator_settings:{
-    provider:'backend',backendUrl:'http://127.0.0.1:'+port,stepDelayMs:0,onboardingCompleted:true,
+    provider:'backend',backendUrl:'http://127.0.0.1:'+port,stepDelayMs:0,onboardingCompleted:true,permissionMode:'ask',autonomyMigrated:true,
   }}),server.address().port);
   const panel = await browser.newPage();
   await panel.goto(new URL('/sidepanel/sidepanel.html',worker.url()).href);

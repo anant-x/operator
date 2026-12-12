@@ -526,6 +526,13 @@ export class StateStore {
   async getSettings() {
     const settings = await this.backend.get(STORAGE_KEYS.SETTINGS);
     const merged = { ...DEFAULT_SETTINGS, ...(settings || {}) };
+    // v13: the owner asked Operator to stop asking. Move the old default (ask) and the old 600 ms step delay once.
+    if (settings && !settings.autonomyMigrated) {
+      if (!settings.permissionMode || settings.permissionMode === 'ask') merged.permissionMode = DEFAULT_SETTINGS.permissionMode;
+      if (settings.stepDelayMs === 600) merged.stepDelayMs = DEFAULT_SETTINGS.stepDelayMs;
+      merged.autonomyMigrated = true;
+      await this.backend.set(STORAGE_KEYS.SETTINGS, merged);
+    }
 
     if (merged.provider === 'gemini') {
       let changed = false;
@@ -547,7 +554,7 @@ export class StateStore {
   }
 
   async saveSettings(settings) {
-    const merged = { ...DEFAULT_SETTINGS, ...(settings || {}) };
+    const merged = { ...DEFAULT_SETTINGS, ...(settings || {}), autonomyMigrated: true };
     await this.backend.set(STORAGE_KEYS.SETTINGS, merged);
     return merged;
   }

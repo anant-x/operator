@@ -9,6 +9,7 @@ const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 
 export function autopilotBridge(panel, url, { makeDriver, makeClient = (apiKey) => new Anthropic(apiKey ? { apiKey } : {}), window: win } = {}) {
   let agent = null;
+  let transcript = []; // the Autopilot conversation: follow-up goals continue it until the owner starts a new one
   const pending = new Map();
   const send = (type, data = {}) => panel.evaluate(([t, d]) => window.dispatchEvent(new CustomEvent('operator-autopilot', { detail: { type: t, ...d } })), [type, data]).catch(() => {});
   const show = () => win?.restore().catch(() => {});
@@ -27,6 +28,12 @@ export function autopilotBridge(panel, url, { makeDriver, makeClient = (apiKey) 
         catch (e) { return { available: false, reason: e.message, running: false }; }
       }
       case 'stop': stop('Stopped by you.'); return { ok: true };
+      case 'message': {
+        if (!agent) throw Error('Autopilot is not running. Send it as a new goal.');
+        if (!agent.addMessage(request.text)) throw Error('Type a message first.');
+        return { ok: true };
+      }
+      case 'reset': if (!agent) transcript = []; return { ok: true };
       case 'answer': {
         const p = pending.get(request.id);
         if (!p) throw Error('That question has expired.');
@@ -39,7 +46,8 @@ export function autopilotBridge(panel, url, { makeDriver, makeClient = (apiKey) 
         if (agent) throw Error('Autopilot is already running. Stop it first.');
         const goal = String(request.goal || '').trim();
         if (!goal || goal.length > 8000) throw Error('Describe the task (up to 8000 characters).');
-        const autonomy = AUTONOMY.includes(request.autonomy) ? request.autonomy : 'balanced';
+        const autonomy = AUTONOMY.includes(request.autonomy) ? request.autonomy : 'full';
+        if (request.fresh) transcript = [];
         const model = MODELS.has(request.model) ? request.model : DEFAULT_MODEL;
         const effort = EFFORTS.has(request.effort) ? request.effort : 'medium';
         const maxMinutes = clamp(request.maxMinutes, 1, 240, 45);
@@ -49,6 +57,7 @@ export function autopilotBridge(panel, url, { makeDriver, makeClient = (apiKey) 
         const client = makeClient(typeof request.apiKey === 'string' && request.apiKey.startsWith('sk-ant-') ? request.apiKey.trim() : '');
         const current = agent = new Autopilot({
           client, driver, model, effort, autonomy, maxMinutes, maxCostUsd, fast: request.fast === true && model === 'claude-opus-5-5',
+          history: transcript,
           ask: (q) => new Promise((resolve) => {
             pending.set(q.id, { resolve, hideAfter: hideWindow });
             show();
@@ -58,11 +67,12 @@ export function autopilotBridge(panel, url, { makeDriver, makeClient = (apiKey) 
         for (const type of ['status', 'frame', 'thought', 'say', 'action', 'file', 'done', 'stopped']) current.on(type, (d) => send(type, d));
         await hide(hideWindow);
         current.run(goal).finally(async () => {
+          transcript = current.transcript;
           if (agent === current) agent = null;
           cancelPending();
           await show();
         });
-        return { ok: true, platform: driver.platform };
+        return { ok: true, platform: driver.platform, continued: transcript.length > 0 };
       }
       default: throw Error('Unknown Autopilot request.');
     }

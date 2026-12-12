@@ -129,6 +129,9 @@ export class ScopedBrowser {
     // Observing a task must never change the tab or window the user selected.
     return this.base.observeTab(id);
   }
+  focusTab(id) { return this.agent.tabIds.has(id) ? this.base.focusTab?.(id) : false; }
+  notify(title, message) { return this.base.notify?.(title, message); }
+  reloadTab(id) { return this.base.reloadTab ? this.base.reloadTab(id) : this.base.navigateTab(id, null); }
   mailConnected() { return this.base.mailConnected?.(); }
   searchMail(goal, query) { return this.base.searchMail(goal, query); }
   sharedFrame(taskId) { return this.base.sharedFrame?.(taskId); }
@@ -362,8 +365,10 @@ export class AgentPool {
       const t = await this.browser.getActiveTab();
       if (t && !this.tabClaimed(t.id) && /^https?:/i.test(t.url || '')) tabId = t.id;
     }
-    if (tabId) agent.tabIds.add(tabId); // user-supplied tab: never regroup or move it
+    if (options.reuseTabId && (await this.browser.getTab?.(options.reuseTabId))) tabId = options.reuseTabId;
+    if (tabId) { agent.tabIds.add(tabId); agent.focusTabId = tabId; } // user-supplied tab: never regroup or move it
     this.focusId = id;
+    this.blank = false;
     await this._persistIndex();
     try {
       const task = await agent.runner.startTask(goal, { ...options, tabId: undefined });
@@ -434,6 +439,41 @@ export class AgentPool {
     }
   }
 
+  /**
+   * One chat box, one conversation. A message goes to the conversation on screen:
+   * live task → added to it; finished task → continued with its full history in the same tab; nothing → new task.
+   */
+  async chat(text, options = {}) {
+    await this.recover();
+    const msg = String(text || '').trim();
+    if (!msg) throw new Error('Message cannot be empty.');
+    const current = this.blank || options.fresh ? null : this.get(this.focusId);
+    const task = current?.store.task;
+    if (task && (OCCUPYING.has(task.status) || task.status === TASK_STATUS.MONITORING) && !task.autoReply) {
+      const updated = await current.runner.addUserMessage(msg);
+      this.onChange();
+      return { queued: false, agentId: current.id, task: updated, continued: true };
+    }
+    if (task && TERMINAL.has(task.status) && !task.autoReply) {
+      const result = await this.start(`Follow-up to our earlier chat ("${String(task.goal).split('\n')[0].slice(0, 200)}"): ${msg}`, {
+        ...options,
+        priorTask: task,
+        displayText: msg,
+        reuseTabId: task.activeTabId || undefined,
+        backgroundOnly: task.backgroundOnly ?? options.backgroundOnly,
+        noSplit: true,
+      });
+      if (!result.queued) await this.dismiss(current.id);
+      return { ...result, continued: true };
+    }
+    return this.start(msg, options);
+  }
+
+  newChat() {
+    this.blank = true;
+    this.onChange();
+  }
+
   // ---------- per-agent controls (id optional → focused agent) ----------
   get(id) {
     return this.agents.get(id || this.focusId) || null;
@@ -442,6 +482,7 @@ export class AgentPool {
   focus(id) {
     if (this.agents.has(id)) {
       this.focusId = id;
+      this.blank = false;
       this.onChange();
     }
   }
@@ -518,6 +559,7 @@ export class AgentPool {
   // ---------- views ----------
   /** Task of the focused agent (what the Chat tab shows) — falls back to the most recently active. */
   focusedTask() {
+    if (this.blank) return null;
     const f = this.get(this.focusId);
     if (f?.store.task) return f.store.task;
     const all = [...this.agents.values()].map((a) => a.store.task).filter(Boolean);

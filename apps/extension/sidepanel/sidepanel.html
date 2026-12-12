@@ -13,7 +13,7 @@
         <div class="brand">
           <div class="logo-orb" aria-hidden="true"></div>
           <div>
-            <div class="brand-title">Operator 12</div>
+            <div class="brand-title">Operator 13</div>
             <div class="brand-sub" id="backend-status">Checking AI connection…</div>
           </div>
         </div>
@@ -119,6 +119,7 @@
 
         <div class="composer-dock">
           <div class="composer-meta-row">
+            <button type="button" class="icon-mini" id="btn-new-chat" title="New chat (follow-ups otherwise continue this conversation)">✎</button>
             <select id="prompt-select" class="compact-select" title="Saved prompts">
               <option value="">Prompts…</option>
             </select>
@@ -136,6 +137,7 @@
               <option value="30">30m</option>
             </select>
             <select id="permission-mode-select" class="compact-select" title="Permission Mode">
+              <option value="autonomous">Full autonomy</option>
               <option value="ask">Ask Every Time</option>
               <option value="always_allow_trusted">Always Allow (Trusted)</option>
               <option value="restricted">Restricted (Read-Only)</option>
@@ -229,8 +231,8 @@
           <div class="ap-grid">
             <label>Autonomy
               <select id="ap-autonomy">
-                <option value="balanced" selected>Balanced: asks before sending, submitting, deleting</option>
-                <option value="full">Full: acts alone (purchases &amp; logins still ask)</option>
+                <option value="full" selected>Full: acts alone (purchases &amp; passwords still ask)</option>
+                <option value="balanced">Balanced: asks before sending, submitting, deleting</option>
                 <option value="supervised">Supervised: approve every click</option>
               </select>
             </label>
@@ -259,6 +261,7 @@
           <div class="ap-actions">
             <button type="button" class="btn btn-lux" id="ap-start"><span class="lux-glyph" aria-hidden="true">◆</span> Engage Autopilot</button>
             <button type="button" class="btn btn-danger-lux hidden" id="ap-stop">■ Stop</button>
+            <button type="button" class="btn btn-secondary" id="ap-new" title="Forget this conversation and start fresh">New conversation</button>
           </div>
           <p class="ap-status" id="ap-status" role="status">Checking this computer…</p>
         </section>
@@ -528,6 +531,7 @@
           <label>Blocked Domains (comma-separated) <input type="text" name="blockedDomains" placeholder="chase.com, paypal.com" /></label>
           <label>Permission Mode
             <select name="permissionMode">
+              <option value="autonomous">Full autonomy – never ask (money, passwords and account deletion still ask)</option>
               <option value="ask">Ask Every Time</option>
               <option value="always_allow_trusted">Always Allow – Trusted Websites</option>
               <option value="restricted">Restricted / Read-Only Mode</option>

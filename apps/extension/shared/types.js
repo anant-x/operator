@@ -29,6 +29,7 @@ export const EXECUTION_PHASE = Object.freeze({
 });
 
 export const PERMISSION_MODE = Object.freeze({
+  AUTONOMOUS: 'autonomous',
   ASK: 'ask',
   ALWAYS_ALLOW_TRUSTED: 'always_allow_trusted',
   RESTRICTED: 'restricted',
@@ -65,6 +66,9 @@ export const ACTION_TYPE = Object.freeze({
   REMEMBER: 'remember',
   RECALL: 'recall',
   WATCH_PAGE: 'watch_page',
+  WAIT_UNTIL: 'wait_until',
+  RELOAD: 'reload',
+  SAY: 'say',
   ASK_USER: 'ask_user',
   DONE: 'done',
 });
@@ -306,8 +310,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   maxRepeatedActions: 6,
   maxParallelAgents: 6,
   agentTabGroups: true,
-  stepDelayMs: 600,
-  permissionMode: PERMISSION_MODE.ASK,
+  stepDelayMs: 0,
+  permissionMode: PERMISSION_MODE.AUTONOMOUS,
   requireApprovalForForms: true,
   requireApprovalCrossDomain: true,
   freeMode: false,

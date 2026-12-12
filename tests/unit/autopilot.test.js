@@ -187,3 +187,49 @@ test('remember, open and screenshots stay local and refuse secrets', async () =>
   assert.equal(safeName('../../etc/passwd'), '_.._etc_passwd'.replace(/^_\.\./, '_..'));
   assert.equal(safeName('a/b', '.jpg'), 'a_b.jpg');
 });
+
+test('a follow-up run continues the earlier conversation instead of starting blank', async () => {
+  const h = await harness([reply([{ type: 'text', text: 'Opened WhatsApp and sent Ada "hello".' }])]);
+  await h.agent.run('Send Ada hello on WhatsApp');
+  const history = h.agent.transcript;
+  assert.deepEqual(history.map((m) => m.role), ['user', 'assistant']);
+  const next = await harness([reply([{ type: 'text', text: 'Told her you are on your way.' }])], { agent: { history } });
+  await next.agent.run("now tell her I'm on my way");
+  const first = next.client.requests[0].messages[0].content[0].text;
+  assert.match(first, /EARLIER IN THIS CONVERSATION/);
+  assert.match(first, /Owner: Send Ada hello on WhatsApp/);
+  assert.match(first, /You: Opened WhatsApp and sent Ada "hello"/);
+  assert.equal(next.agent.transcript.length, 4);
+  await h.cleanup(); await next.cleanup();
+});
+
+test('messages typed while Autopilot works reach the model on its next step', async () => {
+  let h;
+  h = await harness([
+    () => { h.agent.addMessage('use the blue folder instead'); return reply([use('left_click', { coordinate: [10, 10] })]); },
+    reply([{ type: 'text', text: 'Done with the blue folder.' }]),
+  ]);
+  await h.agent.run('Move the files');
+  const second = h.client.requests[1].messages.at(-1).content;
+  assert.ok(second.some((b) => b.type === 'text' && /NEW MESSAGE FROM THE OWNER.*blue folder/.test(b.text)));
+  assert.ok(second.some((b) => b.type === 'tool_result'), 'tool results stay first');
+  await h.cleanup();
+});
+
+test('watch_screen polls every 0.5 s and returns as soon as the screen changes', async () => {
+  const h = await harness([
+    reply([tool('watch_screen', { timeout_seconds: 30 }, 'w1')]),
+    reply([{ type: 'text', text: 'Logged in.' }]),
+  ], { agent: { pollMs: 20 } });
+  let n = 0;
+  const base = h.driver.screenshot.bind(h.driver);
+  h.driver.screenshot = async () => ({ ...(await base()), data: ++n >= 4 ? 'CHANGED' : 'AAAA' });
+  const started = Date.now();
+  await h.agent.run('Wait for me to scan the QR code');
+  assert.ok(Date.now() - started < 3000);
+  const result = h.client.requests[1].messages.at(-1).content.find((b) => b.tool_use_id === 'w1');
+  assert.match(result.content[0].text, /changed after \d+ checks/);
+  assert.equal(result.content[1].source.data, 'CHANGED');
+  await h.cleanup();
+});
+

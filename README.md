@@ -1,18 +1,26 @@
-# Operator · 12.0.0
+# Operator · 13.0.0
 
 Your personal AI operator. **Autopilot** takes over your whole screen and works like you would, with the mouse and keyboard, across any app. Operator also runs browser tasks in dedicated tabs, plans and verifies file operations, inspects Mac apps by name, and checks Mail and Calendar.
 
-[Chrome extension](https://github.com/anant-x/operator/releases/download/v12.0.0/Operator-v12-extension.zip) · [Mac app (Apple silicon)](https://github.com/anant-x/operator/releases/download/v12.0.0/Operator-v12-mac-arm64.zip) · [Full project](https://github.com/anant-x/operator/releases/download/v12.0.0/Operator-v12.zip) · [All releases](https://github.com/anant-x/operator/releases) · [Run the tests](#verify-the-build)
+[Chrome extension](https://github.com/anant-x/operator/releases/download/v13.0.0/Operator-v13-extension.zip) · [Mac app (Apple silicon)](https://github.com/anant-x/operator/releases/download/v13.0.0/Operator-v13-mac-arm64.zip) · [Full project](https://github.com/anant-x/operator/releases/download/v13.0.0/Operator-v13.zip) · [All releases](https://github.com/anant-x/operator/releases) · [Run the tests](#verify-the-build)
 
-**Install the extension:** unzip it, open `chrome://extensions`, turn on Developer mode, choose **Load unpacked** and select the unzipped `Operator-v12-extension` folder (the one containing `manifest.json`). Autopilot needs the Mac app or the full project, because the extension alone cannot control your screen.
+**Install the extension:** unzip it, open `chrome://extensions`, turn on Developer mode, choose **Load unpacked** and select the unzipped `Operator-v13-extension` folder (the one containing `manifest.json`). Autopilot needs the Mac app or the full project, because the extension alone cannot control your screen.
+
+## Talk to it like a person (v13)
+
+- **One conversation.** Every message goes to the chat on screen. *"Log in to WhatsApp and text Ada hello"* then *"now tell her I'm on my way"* is one job: the second message sees the first, works in the same tab, and never starts over. Messages sent while it is working redirect it on the next step. Press ✎ (New chat) to start fresh.
+- **No check-ins.** The default permission mode is **Full autonomy**: it sends messages, submits forms and moves between sites by itself. Only spending money, typing passwords or card numbers, and deleting accounts stop for you. *Ask Every Time*, *Trusted sites* and *Read-only* are still in Settings.
+- **Logins and QR codes.** When a site needs you (WhatsApp Web QR code, CAPTCHA, 2FA), Operator brings the tab to the front, tells you what to do, re-checks every 0.5 s and carries on by itself the moment you're in. No "reply done".
+- **Waiting without wasting steps.** `wait_until` re-checks the page every 0.5 s until text appears, disappears or the page changes; `reload` refreshes stale pages. Autopilot's `watch_screen` does the same for the whole screen.
+- **Pause / Resume work.** Looking at Operator's tab no longer pauses it, and Resume continues the conversation you're viewing.
 
 ## Autopilot
 
 Autopilot is a full-screen computer agent built on Claude's computer-use tools (`computer_toolset_20260801`, Claude Opus 5.5 by default). It looks at your display, then clicks, types, scrolls, drags and presses shortcuts on its own until the goal is done. You can ask it to download files, tidy folders, work through Canvas, play browser games, research and compare, fill forms or move data between apps.
 
 - **Autonomy:**
-  - *Balanced* (default) asks before it sends, submits, deletes or changes accounts.
-  - *Full* acts alone.
+  - *Full* (default) acts alone.
+  - *Balanced* asks before it sends, submits, deletes or changes accounts.
   - *Supervised* asks you to approve every input.
 
   In every mode, purchases and credentials always come back to you, so a web page cannot trick it into spending money or leaking logins. It also never types into password fields.
@@ -20,6 +28,7 @@ Autopilot is a full-screen computer agent built on Claude's computer-use tools (
 - **Speed:** each turn can batch several actions, and a fresh screenshot comes back automatically after the last one. The `open` tool launches apps and URLs directly. Pick a depth (Quick → Meticulous), a model (Opus, Sonnet or Haiku) and optional Turbo (Opus fast mode).
 - **Tools beyond the mouse:** `download_file` saves straight to `~/Downloads/Operator`, `save_screenshot` saves the screen or a region, and `remember` keeps preferences in `~/.operator/autopilot-memory.json` (secrets are refused). It asks you when it needs information, a CAPTCHA or 2FA.
 - **Live view:** a mirror of what it sees, a click indicator, its reasoning summary, and a full action log.
+- **Conversation:** type in the box while it works to redirect it; your next goal continues the same conversation until you press **New conversation**.
 - **Coursework:** it will organise, download, research, explain and draft. It asks before submitting anything graded. Follow your school's academic integrity rules.
 
 ### Run Autopilot
@@ -35,7 +44,7 @@ Screenshots of your display go to the Anthropic API while a run is active. Close
 
 | Mode | Where it works | What to expect |
 | --- | --- | --- |
-| Background, the Chat default | New inactive browser tab | Include the site in the goal. Operator pauses on discovering you selected its working tab. Switch away and resume. Browser profiles still share site logins across their tabs. |
+| Background, the Chat default | New inactive browser tab, reused for follow-ups | Include the site in the goal. You can watch its tab at any time; it keeps working. Browser profiles still share site logins across their tabs. |
 | Current tab | Selected page | Use this for an open form, WhatsApp Web conversation or page-specific watch. The task may change this page. |
 | Screen tools | Mac launcher only | Run a local capture test, preview one selected window or watch for text without bringing it forward. A watch samples OCR roughly every ten seconds for up to ten minutes while the dialog stays open. Closing the dialog stops the watch. |
 | Vision fallback | Foreground app on the selected display | Sends screen images and recognized text to your configured vision provider. Each input and approved app switch needs a native review. Use this when you can give Operator the desktop. |
@@ -44,7 +53,7 @@ Screenshots of your display go to the Anthropic API while a run is active. Close
 
 ## Install the Mac launcher
 
-[Download Operator.app for Apple silicon](https://github.com/anant-x/operator/releases/download/v12.0.0/Operator-v12-mac-arm64.zip). This is a locally signed development build for macOS 14 or newer. It has no Apple notarization. Install Node.js 24.2+ in a standard Homebrew location and Brave in Applications, or install the matching Playwright Chromium. The menu item opens the workspace, pauses work and quits the dedicated browser. The source launcher and packaged app share the default profile, so use one at a time. If Gatekeeper blocks the download, build locally from reviewed source with `npm ci` and `npm run build:mac`.
+[Download Operator.app for Apple silicon](https://github.com/anant-x/operator/releases/download/v13.0.0/Operator-v13-mac-arm64.zip). This is a locally signed development build for macOS 14 or newer. It has no Apple notarization. Install Node.js 24.2+ in a standard Homebrew location and Brave in Applications, or install the matching Playwright Chromium. The menu item opens the workspace, pauses work and quits the dedicated browser. The source launcher and packaged app share the default profile, so use one at a time. If Gatekeeper blocks the download, build locally from reviewed source with `npm ci` and `npm run build:mac`.
 
 **Check access** reports permissions for the running helper. macOS treats different builds or launchers separately. Use **Screen tools → Test capture** to capture only a generated test window and verify OCR without an AI account. Use **List windows & displays** to choose a monitor or review allowed app destinations for the next task. Screen Recording and Accessibility are controlled by macOS. Only grant them to a build you trust.
 

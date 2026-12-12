@@ -318,6 +318,22 @@
       feedback: lines.filter(s => /already used|already guessed|try again|not accepted|not on the list|your turn|eliminated|winner/i.test(s)).slice(-4) };
   }
 
+  /** A page that only the human can get past: QR-code sign-in (WhatsApp Web, Discord, Telegram...) or a sign-in wall. */
+  function detectLoginRequired(doc, win, visibleText) {
+    const host = win?.location?.hostname?.toLowerCase() || '';
+    const lower = String(visibleText || '').slice(0, 3000).toLowerCase();
+    const qrEl = doc.querySelector?.('canvas[aria-label*="scan" i], canvas[aria-label*="qr" i], [data-ref] canvas, img[alt*="qr code" i], [aria-label*="qr code" i], [data-testid*="qr" i]');
+    const qrVisible = Boolean(qrEl && isElementVisible(qrEl, win));
+    const qrText = /\b(scan (the |this )?qr code|scan to log ?in|log in with qr code|link with phone number|use whatsapp on your computer|steps to log in|log into whatsapp web)\b/i.test(lower);
+    if (host === 'web.whatsapp.com') {
+      const chatsLoaded = doc.querySelector?.('#pane-side, [aria-label="Chat list"], #side');
+      if (!chatsLoaded && (qrVisible || qrText)) return { detected: true, type: 'qr', service: 'WhatsApp Web', hint: 'Open WhatsApp on your phone → Linked devices → Link a device, then scan the QR code.' };
+      return { detected: false };
+    }
+    if (qrVisible && qrText) return { detected: true, type: 'qr', service: host, hint: 'Scan the QR code with your phone.' };
+    return { detected: false };
+  }
+
   function extractWhatsAppState(doc, win) {
     const host = win?.location?.hostname?.toLowerCase() || '';
     if (host !== 'web.whatsapp.com') return undefined;
@@ -505,6 +521,7 @@
       iframeCount: doc.querySelectorAll ? doc.querySelectorAll('iframe').length : 0,
       hasModal: modals.length > 0,
       securityChallenge,
+      loginRequired: detectLoginRequired(doc, win, visibleText),
       headings: extractHeadings(doc, win),
       visibleText,
       tables: extractTables(doc, win),

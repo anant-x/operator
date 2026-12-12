@@ -33,7 +33,7 @@ test('ordinary chat runs a survey and a chess match together and verifies the fi
     <form><label>Name<input name="name" required></label><button type="submit">Submit survey</button></form>
     <script>document.querySelector('form').onsubmit=e=>{e.preventDefault();document.body.textContent='Survey response recorded';window.submissions=(window.submissions||0)+1;};</script>`}));
   const worker=browser.serviceWorkers()[0]||await browser.waitForEvent('serviceworker');
-  await worker.evaluate(async port=>chrome.storage.local.set({operator_settings:{provider:'backend',backendUrl:'http://127.0.0.1:'+port,onboardingCompleted:true,stepDelayMs:0}}),server.address().port);
+  await worker.evaluate(async port=>chrome.storage.local.set({operator_settings:{provider:'backend',backendUrl:'http://127.0.0.1:'+port,onboardingCompleted:true,permissionMode:'ask',autonomyMigrated:true,stepDelayMs:0}}),server.address().port);
   const panel=await browser.newPage();await panel.goto(new URL('/sidepanel/sidepanel.html',worker.url()).href);
   const survey=await browser.newPage();await survey.goto('https://survey.example/');
   const result=await panel.evaluate(()=>chrome.runtime.sendMessage({type:'OPERATOR_START_TASK',goal:'Fill my survey and play chess'}));

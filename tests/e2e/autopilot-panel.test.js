@@ -39,6 +39,7 @@ test('Autopilot tab runs a task end to end through the desktop bridge, with an a
   await panel.goto(url);
   await panel.click('.seg-tab[data-tab="autopilot"]');
   await panel.waitForFunction(() => /Ready on fake/.test(document.getElementById('ap-status').textContent));
+  await panel.selectOption('#ap-autonomy', 'balanced'); // the approval path; Full (default) would not ask
   await panel.fill('#ap-goal', 'Send my report to Sam');
   await panel.click('#ap-start');
   await panel.waitForSelector('#ap-ask[open]');
