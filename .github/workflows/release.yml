@@ -183,7 +183,7 @@ jobs:
           cat >> notes.md <<'MD'
 
           ### Downloads
-          - **Operator-v*-mac-arm64.zip**: the Apple silicon menu app with Autopilot and the bundled operatord core (macOS 14+, not notarized: right-click → Open the first time). It updates itself from then on.
+          - **Operator-v*-mac-arm64.zip**: the Apple silicon menu app with Autopilot and the bundled operatord core (macOS 14+). It is signed with Operator's release certificate but not notarized by Apple, so macOS blocks the first launch: open it once, then choose System Settings → Privacy & Security → Open Anyway (on macOS 14, right-click → Open also works). It updates itself from then on.
           - **Operator-v*-extension.zip**: unzip, then Chrome Extensions → Developer mode → Load unpacked → select the folder containing manifest.json.
           - **Operator-v*.zip**: full source project. Run `npm ci`, build the core with `cargo build --release --manifest-path native/operatord/Cargo.toml`, then `npm run desktop`.
           MD
