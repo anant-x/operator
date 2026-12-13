@@ -44,25 +44,30 @@ export async function createAppUpdater({ env = process.env, core, autopilot = nu
     }
   }
 
+  /** One request from the owner's interface (the panel's Updates settings or the native workspace). */
+  async function request(req = {}) {
+    switch (req.kind) {
+      case 'status': return { ...updater.status(), rollback: await updater.rollbackTarget().catch(() => null), history: await updater.history(10) };
+      case 'check': return updater.check({ manual: true });
+      case 'install': return updater.install({ force: true, reason: 'manual' });
+      case 'settings': {
+        const patch = {};
+        if (req.channel !== undefined) patch.channel = String(req.channel);
+        if (req.auto !== undefined) patch.auto = req.auto === true;
+        return updater.setSettings(patch);
+      }
+      case 'rollback': return updater.rollback();
+      default: throw Error('Unknown update request.');
+    }
+  }
+
   /** The side panel's window.operatorUpdate(request), for this panel's main frame only. */
   function bridge(panel, url) {
-    return async ({ page, frame }, request = {}) => {
+    return async ({ page, frame }, req = {}) => {
       if (page !== panel || frame !== panel.mainFrame() || frame.url() !== url) throw Error('Dedicated Operator panel only.');
-      switch (request.kind) {
-        case 'status': return { ...updater.status(), rollback: await updater.rollbackTarget().catch(() => null), history: await updater.history(10) };
-        case 'check': return updater.check({ manual: true });
-        case 'install': return updater.install({ force: true, reason: 'manual' });
-        case 'settings': {
-          const patch = {};
-          if (request.channel !== undefined) patch.channel = String(request.channel);
-          if (request.auto !== undefined) patch.auto = request.auto === true;
-          return updater.setSettings(patch);
-        }
-        case 'rollback': return updater.rollback();
-        default: throw Error('Unknown update request.');
-      }
+      return request(req);
     };
   }
 
-  return { updater, settle, command, bridge };
+  return { updater, settle, command, bridge, request };
 }

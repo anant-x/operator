@@ -782,6 +782,7 @@ pub async fn dispatch(state: &Arc<State>, source: &str, method: &str, params: Va
         // metrics, conversations, kv
         "metrics.record" => write!(state, source, params, misc::metric),
         "metrics.summary" => read!(state, params, misc::summary),
+        "metrics.for_task" => read!(state, params, misc::for_task),
         "conversation.append" => write!(state, source, params, misc::conversation_append),
         "conversation.get" => read!(state, params, misc::conversation_get),
         "conversation.list" => read!(state, params, misc::conversation_list),

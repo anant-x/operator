@@ -22,6 +22,8 @@ import { buildConnectors, loadProactiveConfig, ProactiveEngine } from './proacti
 import { KnowledgeSync } from './sync.js';
 import { IntelligenceEngine } from './intelligence/engine.js';
 import { ActionRunner, Credentials } from './actions/index.js';
+import { appNotifier } from './notify.js';
+import { Scheduler } from './scheduler.js';
 
 const int = (v, d) => (Number.isFinite(Number(v)) && v !== undefined && v !== '' ? Number(v) : d);
 
@@ -40,9 +42,10 @@ export async function startHost({ env = process.env, home = env.HOME || homedir(
   virtualDisplays = int(env.OPERATOR_VIRTUAL_DISPLAYS, 0), browserCapacity = int(env.OPERATOR_BROWSER_AGENTS, 3),
   toolCapacity = int(env.OPERATOR_TOOL_AGENTS, 4), invoke, anthropic, router, physical, launch, settings = {},
   monitorSeconds = int(env.OPERATOR_MONITOR_SECONDS, 5), observer, proactive = env.OPERATOR_PROACTIVE !== '0', proactiveConfig, notify, fetch: fetchImpl,
-  intelligence = env.OPERATOR_INTELLIGENCE !== '0', actions,
+  intelligence = env.OPERATOR_INTELLIGENCE !== '0', actions, schedules = env.OPERATOR_SCHEDULES !== '0',
   log = (m) => console.error(m) } = {}) {
   const client = await connect({ role: 'agent', client: { name: 'agent-host', pid: process.pid }, env });
+  if (notify === undefined && env.OPERATOR_NOTIFY_VIA === 'app') notify = appNotifier(client);
 
   // The desktop memory file becomes part of the daemon's knowledge base, once.
   try {
@@ -131,9 +134,12 @@ export async function startHost({ env = process.env, home = env.HOME || homedir(
       intel = await new IntelligenceEngine({ client, router, config: config?.intelligence || {}, home, log, actions }).start();
     } catch (e) { notes.push('Intelligence: ' + e.message); }
   }
+  // Scheduled automations (one-time, recurring, cron): due schedules fire automation rules.
+  const scheduler = schedules ? await new Scheduler({ client, log }).start() : null;
+
   // The owner's global stop (enforced by operatord): background engines pause with it, so no
   // model calls are spent and nothing new is proposed until the owner resumes.
-  const setPaused = (v) => { for (const x of [monitor, engine, intel]) if (x) x.paused = v; };
+  const setPaused = (v) => { for (const x of [monitor, engine, intel, scheduler]) if (x) x.paused = v; };
   setPaused(Boolean((await client.call('control.status').catch(() => null))?.halted));
   const controlSub = await client.subscribe({ types: ['control.'] }, (e) => setPaused(e.type === 'control.halted')).catch(() => null);
 
@@ -142,11 +148,12 @@ export async function startHost({ env = process.env, home = env.HOME || homedir(
 
   let stopped = false;
   return {
-    client, router, workers, pool, notes, anthropic, monitor, engine, intelligence: intel, actions,
+    client, router, workers, pool, notes, anthropic, monitor, engine, intelligence: intel, actions, scheduler,
     async stop({ graceMs = 10000 } = {}) {
       if (stopped) return;
       stopped = true;
       controlSub?.close().catch(() => {});
+      scheduler?.stop();
       monitor?.stop();
       await intel?.stop();
       await engine?.stop();

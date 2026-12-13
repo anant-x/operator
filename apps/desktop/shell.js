@@ -1,0 +1,386 @@
+// Operator's desktop host (v17). The native app (Contents/MacOS/Operator, a Tauri shell) starts
+// this process with the bundled Node and talks to it over stdio:
+//
+//   app -> host   one JSON request per line: {"id":1,"method":"core.call","params":{…}}
+//                 or a plain command (quit, show, pause, update.check…) as v16's menu sent them
+//   host -> app   "@operator {json}" lines: {"type":"rpc","id":1,"ok":true,"result":…},
+//                 {"type":"event","channel":"core","data":…}, {"type":"update",…} (v16 format),
+//                 {"type":"shell","action":"notify"|"tray"|"show"|"quit",…}
+//
+// Everything else this process prints goes to stderr (the app's log). The host owns the updater,
+// the persistent core (operatord and the agent host, which outlive the app), Autopilot on the
+// owner's screen, and the dedicated browser profile, which runs in the background.
+import { createInterface } from 'node:readline';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { mkdir } from 'node:fs/promises';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { startCore, hostSpec, workspaceCall, ensureWorkersFile } from '../core/launch.js';
+import { importBrowserMemory } from '../core/knowledge.js';
+import { createAppUpdater, EXIT_FOR_UPDATE } from './update/app.js';
+import { autopilotBridge } from './autopilot/bridge.js';
+import { linuxDriver, macDriver } from './autopilot/drivers.js';
+import { macInvoker } from './bridge.js';
+import { DedicatedBrowser } from './shell/browser.js';
+import { ResourceSampler, onBattery } from './shell/resources.js';
+import { buildReceipt } from './shell/receipts.js';
+import { classify, submit, ROUTES } from './shell/command.js';
+import { AppSettings, modeEnv } from './shell/settings.js';
+import { resolveKey, writeSecret, deleteSecret, keySource, ENV_KEYS, PROVIDER_LABELS, COMPATIBLE } from '../../packages/providers/index.js';
+import { daemonPaths } from '../../packages/daemon-client/index.js';
+
+const run = promisify(execFile);
+export const line = (type, data = {}) => '@operator ' + JSON.stringify({ type, ...data });
+const KEY_PROVIDERS = ['anthropic', 'openai', 'gemini', ...Object.keys(COMPATIBLE), 'github'];
+// Shapes of keys, to catch a pasted wrong value before it is stored (not a validity check).
+const KEY_SHAPE = { anthropic: /^sk-ant-[\w-]{20,}$/, openai: /^sk-[\w-]{20,}$/, github: /^(gh[pousr]_[\w]{20,}|github_pat_[\w]{20,})$/ };
+
+export async function runShell({
+  env = process.env, stdin = process.stdin, write = (l) => process.stdout.write(l + '\n'), log = (m) => process.stderr.write(m + '\n'),
+  chromium = null, platform = process.platform, home = env.HOME || homedir(),
+} = {}) {
+  const out = (type, data) => write(line(type, data));
+  const event = (channel, data) => out('event', { channel, data });
+  const shell = (action, data = {}) => out('shell', { action, ...data });
+  const operatorHome = env.OPERATOR_HOME || join(home, '.operator');
+  const profile = resolve(env.OPERATOR_PROFILE || join(operatorHome, 'browser'));
+  const settings = new AppSettings(join(operatorHome, 'app.json'));
+  await settings.load();
+  let exitCode = 0, quitting = false;
+  let resolveDone;
+  const done = new Promise((r) => { resolveDone = r; });
+
+  // 1. Updates. This launch may be the new version, which must pass its health checks.
+  const coreRef = { current: null };
+  let autopilot = null, browser = null;
+  const updates = await createAppUpdater({
+    env, core: coreRef, profile, log, out: write,
+    autopilot: { busy: () => Boolean(autopilot?.busy()), suspend: (r) => autopilot?.suspend(r) },
+    onRestart: () => { exitCode = EXIT_FOR_UPDATE; log('Restarting to install the update.'); quit(); },
+  });
+  if (updates.settle.rollingBack) return EXIT_FOR_UPDATE; // the installer restores the previous version
+  const verify = updates.settle.verify || null;
+
+  // 2. The persistent core, with the performance mode's agent settings.
+  const effectiveMode = async () => {
+    const m = settings.value.mode;
+    if (m !== 'auto') return m;
+    return (await onBattery({ platform })) ? 'battery' : 'balanced';
+  };
+  let mode = await effectiveMode();
+  const coreEnv = () => ({ ...env, ...modeEnv(mode), OPERATOR_NOTIFY_VIA: 'app' });
+  let core;
+  try {
+    core = coreRef.current = await startCore({ env: coreEnv(), spec: hostSpec({ env: coreEnv() }), log }).catch((e) => ({ available: false, reason: e.message }));
+    if (!core.available) log('Operator core not started: ' + core.reason);
+  } catch (e) {
+    if (verify) await updates.updater.failLaunch(verify, e);
+    throw e;
+  }
+
+  // 3. Autopilot on the owner's screen (one physical keyboard and mouse).
+  const macInvoke = platform === 'darwin' ? macInvoker(profile) : null;
+  autopilot = autopilotBridge(null, null, {
+    emit: (type, data) => event('autopilot', { type, ...data }),
+    resolveKey: () => resolveKey('anthropic', { env }),
+    makeDriver: () => {
+      if (platform === 'darwin') return macDriver(macInvoke);
+      if (platform === 'linux') return linuxDriver();
+      throw Error('Autopilot currently supports macOS and Linux.');
+    },
+    // The app's own window hides while Autopilot works, so it sees the owner's desktop.
+    window: { minimize: async () => shell('hide-all'), restore: async () => shell('show') },
+  });
+
+  // 4. The dedicated browser (extension watchers, sync and the owner's signed-in sessions).
+  if (chromium === null && settings.value.browserBackground) {
+    try { ({ chromium } = await import('playwright-core')); } catch (e) { log('Browser automation unavailable: ' + e.message); }
+  }
+  const extension = fileURLToPath(new URL('../extension/', import.meta.url));
+  if (chromium) {
+    browser = new DedicatedBrowser({ profile, extension, chromium, env, log });
+    browser.on('status', (s) => event('browser', s));
+  }
+  const startBrowser = async () => {
+    if (!browser || !settings.value.browserBackground) return;
+    try {
+      await browser.start({ visible: false });
+      updates.updater.extensionId = browser.extensionId;
+      await importExtensionKey();
+    } catch (e) { log(e.message); }
+  };
+
+  /** v16 kept the model key in the extension's settings; v17 keeps keys in the OS credential store. */
+  async function importExtensionKey() {
+    try {
+      const s = await browser.readModelSettings();
+      if (!s?.apiKey || !['anthropic', 'openai', 'gemini'].includes(s.provider)) return;
+      if (await keySource(s.provider, { env })) return;
+      await writeSecret(s.provider, s.apiKey.trim(), { platform });
+      log(`Moved the ${s.provider} key from the browser extension's settings into the OS credential store.`);
+      event('notice', { kind: 'key-imported', provider: s.provider });
+    } catch (e) { log('Key import skipped: ' + e.message); }
+  }
+
+  // 5. Resources of Operator's own processes.
+  const pids = { shell: Number(env.OPERATOR_APP_PID) || null, host: process.pid, daemon: null, agents: null };
+  const sampler = new ResourceSampler({ groups: () => ({ agents: pids.agents, daemon: pids.daemon, desktop: pids.host, app: pids.shell }) });
+  let visible = true, sampleTimer = null;
+  const sampleLoop = async () => {
+    try {
+      if (core?.available) {
+        const h = await core.owner.call('health');
+        pids.daemon = h.pid;
+        pids.agents = (h.processes || []).find((p) => p.name === 'agent-host')?.pid || null;
+      }
+      const s = await sampler.sample();
+      event('resources', s);
+    } catch (e) { /* ps unavailable: the dashboard says so */ }
+    // Event-driven: every 3 s while the window is open, every 60 s in the background.
+    sampleTimer = setTimeout(sampleLoop, visible ? 3000 : 60000);
+    sampleTimer.unref?.();
+  };
+
+  // 6. Daemon events to the window, notifications and the menu-bar state.
+  let halted = false, running = 0;
+  const trayState = () => shell('tray', { state: halted ? 'halted' : running > 0 || autopilot?.busy() ? 'active' : 'idle', running, halted });
+  const refreshCounts = async () => {
+    if (!core?.available) return;
+    const h = await core.owner.call('health').catch(() => null);
+    if (!h) return;
+    running = h.tasks?.running ?? 0;
+    halted = Boolean(h.halted);
+    trayState();
+  };
+  let subscription = null;
+  if (core?.available) {
+    subscription = await core.owner.subscribe({ types: ['task.', 'approval.', 'control.', 'problem.', 'item.', 'host.', 'automation.', 'intel.answer', 'notification.requested', 'worker.', 'outcome.'] }, (e) => {
+      event('core', e);
+      if (e.type === 'notification.requested') shell('notify', { title: e.data?.title || 'Operator', body: e.data?.body || '' });
+      else if (e.type === 'approval.requested' && settings.value.notifyApprovals) shell('notify', { title: 'Operator needs your approval', body: String(e.data?.summary || '').slice(0, 200), focus: 'approvals' });
+      else if (e.type === 'task.failed' && settings.value.notifyFailures && e.data?.final !== false) shell('notify', { title: 'A task failed', body: String(e.data?.error || e.data?.goal || '').slice(0, 200) });
+      if (e.type.startsWith('control.')) { halted = e.type === 'control.halted'; trayState(); }
+      if (/^task\.(leased|completed|failed|cancelled|released|created)$/.test(e.type)) refreshCounts().catch(() => {});
+    }).catch((err) => { log('Event stream unavailable: ' + err.message); return null; });
+    await refreshCounts();
+  }
+
+  // 7. The global stop: daemon first (it enforces), then this process's own agents.
+  async function haltAll(reason = 'Stopped by you.') {
+    const results = {};
+    if (core?.available) results.core = await core.owner.call('control.halt', { reason }).catch((e) => ({ error: e.message }));
+    else if (env.OPERATOR_BUNDLED_DAEMON) results.core = await run(env.OPERATOR_BUNDLED_DAEMON, ['halt', reason], { timeout: 5000 }).then(() => ({ ok: true })).catch((e) => ({ error: e.message }));
+    if (autopilot?.busy()) await autopilot({}, { kind: 'stop' }).catch(() => {});
+    if (browser?.worker) await browser.emergencyStop();
+    halted = true;
+    trayState();
+    return { ok: true, ...results };
+  }
+  async function resumeAll() {
+    if (core?.available) await core.owner.call('control.resume');
+    if (browser?.worker) await browser.clearEmergency();
+    halted = false;
+    trayState();
+    return { ok: true };
+  }
+
+  // 8. Requests from the window.
+  const methods = {
+    'app.info': async () => ({
+      version: updates.updater.bundle?.version || env.npm_package_version || null,
+      build: updates.updater.bundle?.build ?? null,
+      channel: updates.updater.status().settings?.channel || 'stable',
+      platform, node: process.versions.node, core: core?.available ? 'running' : core?.reason || 'unavailable',
+      mode, halted, paths: { home: operatorHome, profile },
+    }),
+    'core.call': ({ method, params }) => workspaceCall(core, String(method || ''), params, { importMemory: importBrowserMemory }),
+    'control.halt': ({ reason } = {}) => haltAll(String(reason || 'Stopped by you.').slice(0, 300)),
+    'control.resume': () => resumeAll(),
+    'autopilot': (request = {}) => autopilot({}, request),
+    'update': (request = {}) => updates.request(request),
+    'browser.status': () => browser ? browser.status() : { state: 'unavailable', error: 'Browser automation is not installed in this build.' },
+    'browser.show': async () => { if (!browser) throw Error('Browser automation is unavailable.'); const s = await browser.show(); updates.updater.extensionId = browser.extensionId; return s; },
+    'browser.hide': async () => { if (!browser) throw Error('Browser automation is unavailable.'); return browser.hide(); },
+    'browser.stop': async () => { if (browser) await browser.stop(); return browser?.status() || null; },
+    'resources.latest': () => sampler.latest(),
+    'resources.history': ({ n } = {}) => sampler.history(Math.min(360, Number(n) || 120)),
+    'receipt.get': ({ id } = {}) => { if (!core?.available) throw Error('Operator core is not running.'); return buildReceipt(core.owner, id); },
+    'command.classify': ({ text } = {}) => ({ ...classify(text), routes: ROUTES }),
+    'command.submit': (req = {}) => {
+      if (!core?.available) throw Error('Operator core is not running.');
+      if (halted) throw Error('Operator is stopped. Resume it first.');
+      return submit(req, { owner: core.owner, autopilot, attachmentsDir: join(operatorHome, 'attachments') });
+    },
+    'workflow.create': async ({ nodes } = {}) => {
+      if (!core?.available) throw Error('Operator core is not running.');
+      if (!Array.isArray(nodes) || !nodes.length || nodes.length > 50) throw Error('A workflow has 1 to 50 steps.');
+      const tasks = nodes.map((n, i) => ({
+        ref: String(n.ref || `s${i + 1}`).slice(0, 40), kind: ROUTES[n.kind] && n.kind !== 'ask' && n.kind !== 'desktop' ? n.kind : n.kind === 'desktop' ? 'desktop' : 'api',
+        goal: String(n.goal || '').trim().slice(0, 4000), deps: Array.isArray(n.deps) ? n.deps.map(String).slice(0, 20) : [],
+        priority: Math.max(-100, Math.min(100, Number(n.priority) || 0)), max_attempts: Math.max(1, Math.min(10, Number(n.retries ?? 2) + 1)),
+        ...(Number(n.deadline) > Date.now() ? { deadline: Number(n.deadline) } : {}),
+        ...(Number(n.not_before) > Date.now() ? { not_before: Number(n.not_before) } : {}),
+        source: 'workflow', tags: ['workflow'],
+      }));
+      if (tasks.some((t) => !t.goal)) throw Error('Every step needs a goal.');
+      return core.owner.call('task.create_graph', { tasks });
+    },
+    'schedule.list': async () => (await core.owner.call('kv.get', { key: 'schedules' }))?.value || {},
+    'schedule.set': async ({ automation, schedule } = {}) => {
+      if (!core?.available) throw Error('Operator core is not running.');
+      const { normalizeSchedule } = await import('../core/scheduler.js');
+      const spec = normalizeSchedule(schedule);
+      const id = String(automation?.id || '').match(/^auto_[\w-]{6,40}$/)?.[0] || `auto_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+      const added = await core.owner.call('automation.add', {
+        id, name: String(automation?.name || 'Scheduled task').slice(0, 200), event_type: 'schedule.fired', match: { automation_id: { eq: id } },
+        task: { kind: ROUTES[automation?.task?.kind] && !['ask', 'desktop'].includes(automation.task.kind) ? automation.task.kind : 'api', goal: String(automation?.task?.goal || '').slice(0, 4000) },
+        mode: automation?.mode === 'auto' ? 'auto' : 'suggest', cooldown_ms: 30000,
+      });
+      const all = (await core.owner.call('kv.get', { key: 'schedules' }))?.value || {};
+      all[id] = spec;
+      await core.owner.call('kv.set', { key: 'schedules', value: all });
+      return { automation: added, schedule: spec };
+    },
+    'schedule.remove': async ({ id } = {}) => {
+      const all = (await core.owner.call('kv.get', { key: 'schedules' }))?.value || {};
+      delete all[id];
+      await core.owner.call('kv.set', { key: 'schedules', value: all });
+      await core.owner.call('automation.remove', { id }).catch(() => {});
+      return { ok: true };
+    },
+    'providers.list': async () => {
+      const list = [];
+      for (const p of KEY_PROVIDERS) list.push({ id: p, label: PROVIDER_LABELS[p] || (p === 'github' ? 'GitHub' : p), source: await keySource(p, { env }), env: ENV_KEYS[p] || [] });
+      const stats = core?.available ? await core.owner.call('metrics.summary', {}).catch(() => null) : null;
+      return { providers: list, stats: stats?.providers || {}, cost_usd: stats?.cost_usd ?? null };
+    },
+    'providers.setKey': async ({ provider, key } = {}) => {
+      if (!KEY_PROVIDERS.includes(provider)) throw Error('Unknown provider.');
+      const k = String(key || '').trim();
+      if (k.length < 16 || k.length > 400 || /\s/.test(k)) throw Error('That does not look like an API key.');
+      if (KEY_SHAPE[provider] && !KEY_SHAPE[provider].test(k)) throw Error(`That does not look like a ${PROVIDER_LABELS[provider] || provider} key.`);
+      await writeSecret(provider, k, { platform });
+      await restartAgents();
+      return { ok: true, source: 'keychain' };
+    },
+    'providers.removeKey': async ({ provider } = {}) => {
+      if (!KEY_PROVIDERS.includes(provider)) throw Error('Unknown provider.');
+      await deleteSecret(provider, { platform });
+      await restartAgents();
+      return { ok: true, source: await keySource(provider, { env }) };
+    },
+    'settings.get': () => ({ ...settings.value, effectiveMode: mode }),
+    'settings.set': async (patch = {}) => {
+      const before = settings.value;
+      const next = await settings.update(patch);
+      if (next.mode !== before.mode) { mode = await effectiveMode(); await restartAgents(); }
+      if (next.browserBackground !== before.browserBackground) { if (next.browserBackground) startBrowser(); else browser?.stop(); }
+      shell('settings', { settings: next });
+      return { ...next, effectiveMode: mode };
+    },
+    'permissions.status': () => permissions(),
+    'capture.screen': async ({ display } = {}) => {
+      if (platform === 'darwin') return macInvoke({ action: 'capture', display: Number.isInteger(display) ? display : undefined });
+      throw Error('Screen capture from the command window needs macOS.');
+    },
+    'ui.visible': ({ visible: v } = {}) => { visible = Boolean(v); if (visible) { clearTimeout(sampleTimer); sampleLoop(); } return { ok: true }; },
+    'app.quit': () => { quit(); return { ok: true }; },
+  };
+
+  async function restartAgents() {
+    if (!core?.available) return;
+    const spec = hostSpec({ env: coreEnv() });
+    await ensureWorkersFile(daemonPaths(env), spec);
+    await core.owner.call('process.reload').catch(() => {});
+  }
+
+  async function permissions() {
+    const list = [];
+    if (platform === 'darwin') {
+      const status = await macInvoke({ action: 'status' }).catch((e) => ({ error: e.message }));
+      list.push(
+        { id: 'accessibility', label: 'Accessibility', purpose: 'Control apps with the keyboard, mouse and accessibility actions', granted: status.input ?? null, settings: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility' },
+        { id: 'screen', label: 'Screen Recording', purpose: 'See the screen for Autopilot, awareness and OCR', granted: status.screen ?? null, settings: 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture' },
+        { id: 'microphone', label: 'Microphone', purpose: 'Voice commands (push to talk)', granted: null, settings: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone' },
+        { id: 'automation', label: 'Automation', purpose: 'Ask apps such as Calendar, Reminders and Finder to act', granted: null, settings: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Automation' },
+        { id: 'notifications', label: 'Notifications', purpose: 'Approvals, failures and briefings', granted: null, settings: 'x-apple.systempreferences:com.apple.Notifications-Settings.extension' },
+      );
+      if (status.error) list.push({ id: 'helper', label: 'macOS helper', granted: false, purpose: status.error });
+    } else if (platform === 'linux') {
+      const has = async (cmd) => run('sh', ['-c', `command -v ${cmd}`]).then(() => true).catch(() => false);
+      list.push(
+        { id: 'display', label: 'Display', purpose: 'A graphical session for desktop control', granted: Boolean(env.DISPLAY || env.WAYLAND_DISPLAY) },
+        { id: 'xdotool', label: 'xdotool', purpose: 'Keyboard and mouse control', granted: await has('xdotool') },
+        { id: 'secret-tool', label: 'Secret Service', purpose: 'Store API keys in the OS keyring', granted: await has('secret-tool') },
+      );
+    }
+    list.push({ id: 'keychain', label: platform === 'darwin' ? 'Keychain' : 'Credential store', purpose: 'API keys stay in OS storage, never in Operator files', granted: true });
+    return list;
+  }
+
+  // 9. The stdio channel.
+  function quit() {
+    if (quitting) return;
+    quitting = true;
+    resolveDone();
+  }
+  async function handle(raw) {
+    const text = String(raw).trim();
+    if (!text) return;
+    if (!text.startsWith('{')) {
+      // v16's menu commands, kept for compatibility.
+      if (text.startsWith('update.')) return updates.command(text);
+      if (text === 'quit') return quit();
+      if (text === 'pause' || text === 'halt') return haltAll().catch((e) => log(e.message));
+      if (text === 'resume') return resumeAll().catch((e) => log(e.message));
+      if (text === 'show') return shell('show');
+      return;
+    }
+    let msg;
+    try { msg = JSON.parse(text); } catch { return; }
+    const { id, method, params } = msg || {};
+    const fn = Object.hasOwn(methods, method) ? methods[method] : null;
+    try {
+      if (!fn) throw Error(`Unknown request ${String(method).slice(0, 60)}.`);
+      const result = await fn(params && typeof params === 'object' ? params : {});
+      out('rpc', { id, ok: true, result: result ?? null });
+    } catch (e) {
+      out('rpc', { id, ok: false, error: String(e?.message || e).slice(0, 1000), code: e?.code || null });
+    }
+  }
+  const input = createInterface({ input: stdin });
+  input.on('line', (l) => { handle(l).catch((e) => log('request failed: ' + e.message)); });
+  // The app went away (crashed or quit): this process follows it. The core keeps running.
+  input.on('close', quit);
+
+  // 10. Settle the update, then start the background parts.
+  await mkdir(operatorHome, { recursive: true, mode: 0o700 });
+  await startBrowser();
+  if (verify) {
+    const result = await updates.updater.verifyLaunch(verify, { extensionId: browser?.extensionId || null });
+    if (!result.ok) { log('This version failed its update checks; going back to the previous one.'); out('ready', { failedUpdate: true }); await new Promise(() => {}); }
+  }
+  updates.updater.start();
+  sampleLoop();
+  out('ready', { version: updates.updater.bundle?.version || null, core: Boolean(core?.available), halted, browser: browser?.status() || null });
+  trayState();
+  const stop = () => quit();
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+
+  await done;
+  clearTimeout(sampleTimer);
+  input.close();
+  updates.updater.stop();
+  if (autopilot?.busy()) await autopilot.suspend('Operator is quitting.').catch(() => {});
+  await subscription?.close().catch(() => {});
+  await browser?.stop().catch(() => {});
+  core?.close?.();
+  return exitCode;
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+  runShell().then((code) => process.exit(code || 0)).catch((e) => { process.stderr.write('Operator host failed: ' + (e.stack || e.message) + '\n'); process.exit(1); });
+}

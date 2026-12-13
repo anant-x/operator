@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test tests/unit/*.test.js tests/security/*.test.js tests/extension/*.test.js tests/integration/*.test.js",
+    "test": "node --test tests/unit/*.test.js tests/security/*.test.js tests/extension/*.test.js tests/integration/*.test.js tests/desktop/*.test.js",
     "api": "node services/api/server.js",
     "sync-packages": "node scripts/sync-packages.js",
     "test:e2e": "node --test tests/e2e/*.test.js",

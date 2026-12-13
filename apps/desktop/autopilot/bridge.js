@@ -67,7 +67,12 @@ export function stateStore(dir) {
   };
 }
 
-export function autopilotBridge(panel, url, { makeDriver, makeClient = (apiKey) => new Anthropic(apiKey ? { apiKey } : {}), window: win, home = homedir(), agentOptions = {}, store = stateStore(join(home, '.operator')) } = {}) {
+/**
+ * `panel` is the dedicated browser page (v16), or null for the native workspace (v17), which
+ * passes `emit(type, data)` for events and calls the handler from its own trusted channel.
+ * `resolveKey()` supplies the Anthropic key from the OS credential store when a request has none.
+ */
+export function autopilotBridge(panel, url, { makeDriver, makeClient = (apiKey) => new Anthropic(apiKey ? { apiKey } : {}), window: win, home = homedir(), agentOptions = {}, store = stateStore(join(home, '.operator')), emit = null, resolveKey = null } = {}) {
   let agent = null;
   let current = null;            // {id, goal, settings, startedAt}
   let transcript = [];           // the Autopilot conversation: follow-up goals continue it until the owner starts a new one
@@ -82,7 +87,9 @@ export function autopilotBridge(panel, url, { makeDriver, makeClient = (apiKey) 
     if (Array.isArray(s.transcript)) transcript = s.transcript.slice(-30);
   });
 
-  const send = (type, data = {}) => panel.evaluate(([t, d]) => window.dispatchEvent(new CustomEvent('operator-autopilot', { detail: { type: t, ...d } })), [type, data]).catch(() => {});
+  const send = emit
+    ? async (type, data = {}) => { try { emit(type, data); } catch { /* the window is gone */ } }
+    : (type, data = {}) => panel.evaluate(([t, d]) => window.dispatchEvent(new CustomEvent('operator-autopilot', { detail: { type: t, ...d } })), [type, data]).catch(() => {});
   const show = () => win?.restore().catch(() => {});
   const hide = (enabled) => enabled ? win?.minimize().catch(() => {}) : Promise.resolve();
   const publicQueue = () => queue.map(({ id, goal }) => ({ id, goal: goal.slice(0, 200) }));
@@ -98,12 +105,15 @@ export function autopilotBridge(panel, url, { makeDriver, makeClient = (apiKey) 
     if (clearQueue) queue = [];
     agent?.stop(reason); cancelPending();
   };
-  panel.on('close', () => stop('Operator panel closed.', { clearQueue: true }));
-  panel.on('framenavigated', (frame) => { if (frame === panel.mainFrame()) stop('Operator panel reloaded.', { clearQueue: true }); });
+  if (panel) {
+    panel.on('close', () => stop('Operator panel closed.', { clearQueue: true }));
+    panel.on('framenavigated', (frame) => { if (frame === panel.mainFrame()) stop('Operator panel reloaded.', { clearQueue: true }); });
+  }
 
   async function launch({ id = randomUUID(), goal, settings, apiKey = '', fresh = false, history }) {
     if (fresh) transcript = [];
     const driver = makeDriver();
+    if (!apiKey && resolveKey) apiKey = (await resolveKey().catch(() => '')) || '';
     const client = makeClient(apiKey);
     current = { id, goal, settings, startedAt: Date.now() };
     const run = agent = new Autopilot({
@@ -145,8 +155,8 @@ export function autopilotBridge(panel, url, { makeDriver, makeClient = (apiKey) 
     return { platform: driver.platform };
   }
 
-  const handler = async ({ page, frame }, request = {}) => {
-    if (page !== panel || frame !== panel.mainFrame() || frame.url() !== url) throw Error('Dedicated Operator panel only.');
+  const handler = async ({ page, frame } = {}, request = {}) => {
+    if (panel && (page !== panel || frame !== panel.mainFrame() || frame.url() !== url)) throw Error('Dedicated Operator panel only.');
     await loaded;
     switch (request.kind) {
       case 'status': {

@@ -36,6 +36,20 @@ fn latency_stats(mut v: Vec<f64>) -> Value {
     json!({ "count": v.len(), "p50_ms": percentile(&v, 0.5), "p95_ms": percentile(&v, 0.95), "max_ms": v.last() })
 }
 
+/// The measurements recorded for one task (model calls, latency, cost), for its execution receipt.
+pub fn for_task(c: &Connection, p: P) -> R<Value> {
+    let id = p.str("task_id")?;
+    let rows: Vec<Value> = c
+        .prepare("SELECT at, kind, provider, model, latency_ms, cost_usd, input_tokens, output_tokens, ok FROM metrics WHERE task_id = ?1 ORDER BY at LIMIT 500")?
+        .query_map(params![id], |r| {
+            Ok(json!({ "at": r.get::<_, i64>(0)?, "kind": r.get::<_, String>(1)?, "provider": r.get::<_, Option<String>>(2)?, "model": r.get::<_, Option<String>>(3)?,
+              "latency_ms": r.get::<_, Option<f64>>(4)?, "cost_usd": r.get::<_, Option<f64>>(5)?, "input_tokens": r.get::<_, Option<i64>>(6)?,
+              "output_tokens": r.get::<_, Option<i64>>(7)?, "ok": r.get::<_, i64>(8)? != 0 }))
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(json!(rows))
+}
+
 /// Aggregates for dashboards and benchmarks: per-provider cost and latency, task success,
 /// verification rejections (caught false completions), prevented duplicates and recovery time.
 pub fn summary(c: &Connection, p: P) -> R<Value> {

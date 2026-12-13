@@ -16,13 +16,15 @@ import { openaiAdapter } from './openai.js';
 import { geminiAdapter } from './gemini.js';
 import { resolveKey } from './keychain.js';
 import { Router } from './router.js';
+import { COMPATIBLE, OLLAMA } from './catalog.js';
 
 export { Router, isRetryable, agreement } from './router.js';
 export { anthropicAdapter, ANTHROPIC_MODELS } from './anthropic.js';
 export { openaiAdapter, HttpError } from './openai.js';
 export { geminiAdapter } from './gemini.js';
 export { applyBoundary, redactText } from './boundary.js';
-export { resolveKey, readSecret, writeSecret } from './keychain.js';
+export { resolveKey, readSecret, writeSecret, deleteSecret, keySource, ENV_KEYS } from './keychain.js';
+export { COMPATIBLE, OLLAMA, PROVIDER_LABELS } from './catalog.js';
 export * from './messages.js';
 
 export async function loadProviderConfig(file = join(process.env.OPERATOR_HOME || join(homedir(), '.operator'), 'providers.json')) {
@@ -51,6 +53,20 @@ export async function createRouter({ daemon = null, config, env = process.env, k
   if (geminiKey) {
     providers.gemini = { adapter: geminiAdapter({ apiKey: geminiKey, baseURL: cfg.gemini?.baseURL }), trust: cfg.gemini?.trust || 'personal', images: true, prices: cfg.gemini?.prices || {} };
   }
+  // OpenAI-compatible cloud providers (v17).
+  const compatible = [];
+  for (const [name, c] of Object.entries(COMPATIBLE)) {
+    if (cfg[name]?.enabled === false) continue;
+    const k = await key(name);
+    if (!k) continue;
+    providers[name] = { adapter: openaiAdapter({ name, apiKey: k, baseURL: cfg[name]?.baseURL || c.baseURL, maxTokensField: c.maxTokensField }),
+      trust: cfg[name]?.trust || c.trust, images: c.images, tools: c.tools !== false, prices: cfg[name]?.prices || {} };
+    compatible.push([name, cfg[name]?.model || c.model]);
+  }
+  // Ollama is a local provider at its default address once enabled.
+  if (!cfg.local?.baseURL && !env.OPERATOR_LOCAL_MODEL_URL && (cfg.ollama?.enabled || env.OLLAMA_HOST)) {
+    cfg.local = { ...(cfg.local || {}), baseURL: env.OLLAMA_HOST ? `${env.OLLAMA_HOST.replace(/\/$/, '')}/v1` : OLLAMA.baseURL, model: cfg.ollama?.model || cfg.local?.model };
+  }
   const localURL = cfg.local?.baseURL || env.OPERATOR_LOCAL_MODEL_URL;
   const localModel = cfg.local?.model || env.OPERATOR_LOCAL_MODEL || 'llama3.1';
   if (localURL) {
@@ -59,16 +75,20 @@ export async function createRouter({ daemon = null, config, env = process.env, k
   const has = (p) => Boolean(providers[p]);
   const pick = (...pairs) => pairs.filter(([p]) => has(p));
   const routes = {
-    reasoning: pick(['anthropic', 'claude-opus-5-5'], ['openai', openaiModel], ['gemini', geminiModel], ['local', localModel]),
-    fast: pick(['anthropic', 'claude-haiku-5-5'], ['local', localModel], ['gemini', geminiModel], ['openai', openaiModel]),
-    vision: pick(['anthropic', 'claude-opus-5-5'], ['openai', openaiModel], ['gemini', geminiModel]),
-    code: pick(['anthropic', 'claude-opus-5-5'], ['openai', openaiModel], ['gemini', geminiModel], ['local', localModel]),
-    consult: pick(['openai', openaiModel], ['gemini', geminiModel], ['anthropic', 'claude-sonnet-5-5'], ['local', localModel]),
-    verify: pick(['anthropic', 'claude-opus-5-5'], ['openai', openaiModel], ['gemini', geminiModel]),
+    reasoning: [...pick(['anthropic', 'claude-opus-5-5'], ['openai', openaiModel], ['gemini', geminiModel]), ...compatible.filter(([p]) => p !== 'perplexity'), ...pick(['local', localModel])],
+    fast: [...pick(['anthropic', 'claude-haiku-5-5'], ['local', localModel], ['gemini', geminiModel], ['openai', openaiModel]), ...compatible.filter(([p]) => ['deepseek', 'mistral'].includes(p))],
+    vision: [...pick(['anthropic', 'claude-opus-5-5'], ['openai', openaiModel], ['gemini', geminiModel]), ...compatible.filter(([p]) => COMPATIBLE[p].images)],
+    code: [...pick(['anthropic', 'claude-opus-5-5'], ['openai', openaiModel], ['gemini', geminiModel]), ...compatible.filter(([p]) => ['deepseek', 'mistral', 'xai', 'openrouter'].includes(p)), ...pick(['local', localModel])],
+    // Consultation favours other vendors than the one doing the work, for independent views.
+    consult: [...pick(['openai', openaiModel], ['gemini', geminiModel]), ...compatible, ...pick(['anthropic', 'claude-sonnet-5-5'], ['local', localModel])],
+    verify: [...pick(['anthropic', 'claude-opus-5-5'], ['openai', openaiModel], ['gemini', geminiModel]), ...compatible.filter(([p]) => ['xai', 'mistral', 'deepseek'].includes(p))],
+    research: [...compatible.filter(([p]) => p === 'perplexity'), ...pick(['anthropic', 'claude-opus-5-5'], ['openai', openaiModel], ['gemini', geminiModel])],
     private: pick(['local', localModel]),
     ...(cfg.routes || {}),
   };
-  return new Router({ providers, routes, daemon });
+  const router = new Router({ providers, routes, daemon, policy: cfg.policy || 'quality' });
+  if (daemon && router.policy !== 'quality') router.refreshStats().catch(() => {});
+  return router;
 }
 
 export { ANTHROPIC_MODELS as PRICES };

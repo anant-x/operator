@@ -992,6 +992,15 @@ export const DAEMON_CONTRACT = {
     }
    }
   },
+  "metrics.for_task": {
+   "owner": false,
+   "params": {
+    "task_id": {
+     "type": "string",
+     "required": true
+    }
+   }
+  },
   "metrics.record": {
    "owner": false,
    "params": {
