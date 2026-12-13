@@ -1,10 +1,25 @@
-# Operator · 16.0.0
+# Operator · 17.0.0
 
-Your personal AI operator. **Autopilot** takes over your whole screen and works like you would, with the mouse and keyboard, across any app. Operator also runs browser tasks in dedicated tabs, plans and verifies file operations, inspects Mac apps by name, and checks Mail and Calendar.
+Your personal AI operator, as a Mac app of its own. **Autopilot** takes over your whole screen and works like you would, with the mouse and keyboard, across any app. Background agents run browser, research, communication, development and tool tasks in parallel. Operator also plans and verifies file operations, inspects Mac apps by name, and checks Mail and Calendar.
 
-[Chrome extension](https://github.com/anant-x/operator/releases/download/v16.0.0/Operator-v16-extension.zip) · [Mac app (Apple silicon)](https://github.com/anant-x/operator/releases/download/v16.0.0/Operator-v16-mac-arm64.zip) · [Full project](https://github.com/anant-x/operator/releases/download/v16.0.0/Operator-v16.zip) · [All releases](https://github.com/anant-x/operator/releases) · [Run the tests](#verify-the-build)
+[Chrome extension](https://github.com/anant-x/operator/releases/download/v17.0.0/Operator-v17-extension.zip) · [Mac app (Apple silicon)](https://github.com/anant-x/operator/releases/download/v17.0.0/Operator-v17-mac-arm64.zip) · [Full project](https://github.com/anant-x/operator/releases/download/v17.0.0/Operator-v17.zip) · [All releases](https://github.com/anant-x/operator/releases) · [Run the tests](#verify-the-build)
 
-**Install the extension:** unzip it, open `chrome://extensions`, turn on Developer mode, choose **Load unpacked** and select the unzipped `Operator-v16-extension` folder (the one containing `manifest.json`). Autopilot needs the Mac app or the full project, because the extension alone cannot control your screen.
+**Install the extension:** unzip it, open `chrome://extensions`, turn on Developer mode, choose **Load unpacked** and select the unzipped `Operator-v17-extension` folder (the one containing `manifest.json`). Autopilot needs the Mac app or the full project, because the extension alone cannot control your screen.
+
+## The native app (v17)
+
+Operator now has its own window, Dock icon and app menu instead of a browser side panel. When you close its windows it stays in the menu bar and keeps working. Start it from Applications, Spotlight or Launchpad, or turn on **Open at Login** in the menu-bar menu. Only one copy runs: opening it again brings the running one forward. The app is built with Tauri on the same Rust core (operatord) and Node agent host as before. It ships with its own Node runtime, so the Mac needs no Node installation.
+
+- **Eleven sections:** Overview, Command, Autopilot, Agents, Automations, Life, Knowledge, Skills, Connections, Activity and Settings. Each one reads live from the core and none shows sample data. Command+K searches the sections, Command+1 to Command+0 jump between them and Command+N opens another window. Windows resize and go full screen, and everything works from the keyboard. Settings offers obsidian, dark, light and system themes and lets you change or turn off the global shortcuts.
+- **Command window:** Option+Space opens a floating command window from any app. Type a command, hold Option+Shift+Space to speak it, or paste a screenshot or attach files. Before anything runs, the window shows where the command will go. That can be an answer from what Operator knows, Autopilot on this Mac, a background agent (browser, research, communication, development or tools) or a schedule, such as "every weekday at 9 summarize my unread email". The routing follows fixed rules and spends no model call. Every task it creates passes the same authorization checks as any other.
+- **Stop everything:** Option+Shift+Command+9, **Stop Everything** in the menu bar, or an `operator://stop` link halts Operator. The core enforces the stop, whatever a model or an agent asks: no task is handed to an agent, every action the authorization check sees is denied, no lock is granted, and running tasks are asked to hand their work back. This lasts until you choose Resume.
+- **Browser agents in the background:** each agent runs its own browser, separate from your windows, and can run headless. Named profiles keep sign-ins between tasks. To sign in, open a profile from **Connections → Browser profiles**. The core holds a lock on each profile, so an agent never opens one you are using, and you never open one an agent is using. The dedicated browser with the Operator extension also runs headless in the background now, with the same profile, sign-ins and extension identity as in v16.
+- **Many AIs:** Operator can use Claude, OpenAI, Gemini, DeepSeek, Grok, OpenRouter, Perplexity, Mistral and local models through Ollama. Keys are stored in the macOS keychain. If Claude Code or Codex is installed and signed in, turn it on under **Connections → Command-line assistants** and Operator can consult it. It only receives questions and returns text: it gets no tools, runs in an empty temporary folder and uses its own sign-in. A check counts as independent only when a model from a different vendor makes it.
+- **Use Operator from other AI tools:** `apps/core/mcpServer.js` is an MCP server, and **Connections** shows the exact configuration to paste into another tool, such as the separate AI Council project. Through it, a tool can create tasks and read their status. It cannot approve anything, change rules or automations, or stop and resume Operator. It is limited to 30 new tasks an hour unless you change that, and reads memory only if you allow it.
+- **Live operations:** Overview and Activity show agents, tasks, waiting decisions, problems, spending, and the CPU and memory of Operator's own processes, measured with `ps` (100% is one full core). Each task has a receipt built from the core's own records: its side effects, approvals, events and measured model calls. A figure the core did not record is shown as unknown, as is the cost of a model with no configured price. A task that reported success without independent verification is marked *reported*, not *verified*.
+- **Performance modes:** balanced, battery, performance, or automatic, which uses battery mode when the Mac is unplugged. The modes set how many agents run at once and how often Operator checks the screen.
+
+An installed v16 updates itself to v17 like any other update, with nothing to download by hand. The bundle id, the code-signing identity and the update key are unchanged, so macOS keeps Operator's permissions. Your data stays where it was: settings, browser profiles and sign-ins, memories, databases, keychain entries and pending tasks. v17 makes no database changes, so **Go Back to Previous Version** returns to v16 without losing anything.
 
 ## Autonomous resolution (v16)
 
@@ -174,11 +189,11 @@ To use a model that is not in the picker, set `OPERATOR_AUTOPILOT_MODELS` to a c
 
 **Pause all** blocks new jobs and pauses running browser work in this profile. The extension shortcut is Command+Shift+9 on Mac or Ctrl+Shift+9 on other platforms, subject to browser shortcut availability. The menu app also registers Option+Shift+Command+9 when available. Unlocking lets scheduled and queued work continue. Manually resume paused tasks. Input already sent cannot be recalled. A website can still open pop-ups, timers may slow in hidden tabs and a browser approval may need attention.
 
-## Install the Mac launcher
+## Install the Mac app
 
-[Download Operator.app for Apple silicon](https://github.com/anant-x/operator/releases/download/v16.0.0/Operator-v16-mac-arm64.zip). It runs on macOS 14 or newer and is signed with Operator's own release certificate, not notarized by Apple: the first time, open it, then choose System Settings → Privacy & Security → Open Anyway (on macOS 14, right-click → Open also works). From then on it installs signed updates by itself. Install Node.js 24.2+ in a standard Homebrew location and Brave in Applications, or install the matching Playwright Chromium. The menu item opens the workspace, pauses work and quits the dedicated browser. The source launcher and packaged app share the default profile, so use one at a time. To build it yourself instead, run `npm ci` and `npm run build:mac` from reviewed source.
+[Download Operator.app for Apple silicon](https://github.com/anant-x/operator/releases/download/v17.0.0/Operator-v17-mac-arm64.zip). It runs on macOS 14 or newer. It is signed with Operator's own release certificate, not notarized by Apple. The first time, open it, then choose System Settings → Privacy & Security → Open Anyway (on macOS 14, right-click → Open also works). From then on it installs signed updates by itself. Node.js is included. Browser agents and the dedicated browser use Brave from Applications when it is installed, or another Chromium you name with `OPERATOR_CHROMIUM`. The app and a copy run from source share the default profile, so use one at a time. To build it yourself instead, run `npm ci` and `npm run build:mac` from reviewed source (this needs Rust and Xcode's command-line tools).
 
-**Check access** reports permissions for the running helper. macOS treats different builds or launchers separately. Use **Screen tools → Test capture** to capture only a generated test window and verify OCR without an AI account. Use **List windows & displays** to choose a monitor or review allowed app destinations for the next task. Screen Recording and Accessibility are controlled by macOS. Only grant them to a build you trust.
+**Settings → Permissions** reports what macOS has granted the running helper. macOS treats builds signed by different identities separately. Use **Screen tools → Test capture** to capture only a generated test window and verify OCR without an AI account. Use **List windows & displays** to choose a monitor or review allowed app destinations for the next task. Screen Recording and Accessibility are controlled by macOS. Only grant them to a build you trust.
 
 ### Automatic updates
 
@@ -190,7 +205,7 @@ The Mac app keeps itself current. It checks the signed update feed shortly after
 - **Rolled back if it fails:** an installer outside the app swaps in the new version, then waits for it to prove itself. That means the right build is running, its core is up with its migrations applied, the agent host came back, every pending task is still there and the browser extension kept its identity. If any check fails, or the new version never reports back within three minutes, the installer puts the previous version back. It also restores the database backup when the new version had already moved it to a newer format. That build is then never offered again. **Go Back to Previous Version** in the menu does the same on request.
 - **Update History** in the menu, and the list in **Settings → Updates**, show what was downloaded, installed, refused or rolled back. The feed's own history is on the [`updates` branch](https://github.com/anant-x/operator/tree/updates).
 
-Updating needs Operator in a folder it can write to, such as Applications, and not running from the disk image. Copies from before automatic updates (v14.0.0 and earlier) need one manual install of a newer download.
+Updating needs Operator in a folder it can write to, such as Applications, and not running from the disk image. Copies from before automatic updates (v14.0.0 and earlier) need one manual install of a newer download. Copies of v14.1 to v16 update to v17 by themselves.
 
 For maintainers: run `bash scripts/release/setup-signing.sh` once on your own Mac. It creates the update key and the code-signing certificate, stores them as GitHub Actions secrets, and keeps a backup in a folder you choose. Until then, releases still publish but cannot update installed copies. The private key never leaves the Actions secrets and that backup. Replacing it later would mean everyone reinstalls once.
 
@@ -338,13 +353,26 @@ npm run contract:check
 npx playwright-core install chromium
 npm run test:e2e
 npm run bench:agents
+npm run test:visual
 ```
+
+The native app has its own checks. On Linux they need WebKitGTK (`libwebkit2gtk-4.1-dev` and the other packages in `.github/workflows/verify.yml`) and Xvfb:
+
+```sh
+cargo build --release --features custom-protocol --manifest-path native/app/Cargo.toml
+xvfb-run -a python3 tests/native/app-smoke.py native/app/target/release/operator-app
+xvfb-run -a node --test tests/integration/update-v17.test.js
+```
+
+`app-smoke.py` starts the app with a disposable home folder and checks that its host starts Operator's core. `update-v17.test.js` runs the whole v16-to-v17 update. An installed v16 downloads a v17 bundle from a signed feed and installs it. The installer starts the real app, and v17's own host passes the update's health checks. Then the owner goes back to v16. On a Mac, pass the built app's `Contents/MacOS/Operator` to `app-smoke.py` instead. `npm run test:visual` opens every section and the command window in Chromium at three window sizes and in the light theme, and fails on any page error.
 
 The browser tests require ffmpeg and ffprobe on PATH. They create temporary signed-out profiles, use a scripted planner, and exercise the real extension UI, content scripts and media renderer. The Studio, WhatsApp and survey pages in the suite are controlled fixtures. No account credentials are needed. To use Brave on macOS, set OPERATOR_CHROMIUM to its executable in the application bundle.
 
 `npm run bench:agents` runs the daemon, agents, journal and verifier on workloads with known answers. It reports false completions, duplicate side effects, recovery time after a worker crash, latency and cost, and fails if any completion was false or any send was repeated. The models in it are scripted, so it measures Operator's machinery, not model quality. `--real` adds a small real-model run when a provider key is set. Run `npm run benchmark` for the scripted suites. On a Mac with Swift, run `npm run eval:desktop` for file renaming, PDF extraction, recovery and a system check against temporary files. These exercises use fixed plans and scripted approvals. They measure execution, not autonomous planning accuracy.
 
 ## Deployment limits
+
+**v17 limits.** Voice is push-to-talk. A recording is transcribed after you let go, using your OpenAI key, and replies are read with the system voice. There is no wake word and no streaming transcription. Operator does not add items to Spotlight's index, a Share extension or Shortcuts actions, and it reads Calendar through the existing Mail and Calendar tools rather than EventKit. Chromium is not bundled: agents use Brave or the browser named in `OPERATOR_CHROMIUM`. Claude Code and Codex are tested against stand-ins of their command-line tools, not against live accounts.
 
 The extension controls browser tabs. The optional Mac launcher supports reviewed input in one foreground app at a time. Publishing, mail access, external AI sites and public multiplayer depend on the user’s actual sessions and service behavior. The API uses the SQLite driver. The supplied PostgreSQL schema, broad connector roadmap, production load and disaster-recovery targets need further implementation or validation. The extension requests broad website access. Chrome’s site access controls determine which pages it can use. Model settings and device credentials are held by the local browser profile.
 

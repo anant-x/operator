@@ -1,6 +1,6 @@
 [package]
 name = "operatord"
-version = "16.0.0"
+version = "17.0.0"
 edition = "2021"
 description = "Operator core daemon: task registry, scheduler, event bus, locks, action journal and knowledge store."
 license = "MIT"
