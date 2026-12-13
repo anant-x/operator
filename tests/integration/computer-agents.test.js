@@ -103,6 +103,69 @@ test('browser agents work in parallel, each in its own browser context', { skip:
   }
 });
 
+test('a named browser profile keeps sign-ins between tasks and is held by one task at a time', { skip: !browserReady && 'needs Chromium for Playwright', timeout: 90000 }, async (t) => {
+  if (skipWithoutDaemon(t)) return;
+  const seen = [];
+  const server = createServer((req, res) => {
+    const u = new URL(req.url, 'http://x');
+    if (u.pathname === '/clicked') { res.end('ok'); return; }
+    if (u.pathname !== '/') { res.statusCode = 404; res.end(); return; }
+    // What each task arrives with: a signed-in profile brings the session cookie on its first request.
+    seen.push({ task: u.searchParams.get('task'), cookie: req.headers.cookie || '' });
+    res.setHeader('content-type', 'text/html');
+    // A visit without the cookie "signs in".
+    if (!req.headers.cookie) res.setHeader('set-cookie', 'session=signed-in; Path=/; Max-Age=3600');
+    res.end(`<!doctype html><body style="margin:0"><button style="position:absolute;left:40px;top:40px;width:480px;height:260px"
+      onclick="fetch('/clicked?task=${u.searchParams.get('task')}')">Confirm</button></body>`);
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const url = (task) => `http://127.0.0.1:${server.address().port}/?task=${task}`;
+  const d = await startDaemon();
+  const home = await mkdtemp(join(tmpdir(), 'op-profile-'));
+  const agent = await d.client('agent', 'agent-host');
+  const owner = await d.client('owner', 'owner');
+  const plan = (tag) => [
+    { name: 'open', input: { target: url(tag) } },
+    { name: 'left_click', input: { coordinate: [200, 140] }, computer: true },
+    { name: 'task_complete', input: { summary: `Confirmed ${tag}`, evidence: 'The Confirm button was clicked on the page.' } },
+  ];
+  const model = computerModel({ P1: plan('P1'), P2: plan('P2'), P3: plan('P3'), P4: plan('P4') });
+  const { router } = checkerRouter(agent);
+  const profiles = join(home, 'profiles');
+  const worker = await browserWorker(agent, { anthropic: model.client, router, home, profiles, capacity: 2 }).start();
+  t.after(async () => { await worker.stop({ graceMs: 1000 }); await d.stop(); server.closeAllConnections(); server.close(); await rm(home, { recursive: true, force: true }); });
+  const run = async (tag, input) => {
+    const task = await owner.call('task.create', { kind: 'browser', goal: `[${tag}] Press Confirm on page ${tag}`, input });
+    return (await owner.call('task.wait', { ids: [task.id], wait_ms: 60000 })).tasks[0];
+  };
+
+  // P1 signs in within the profile; P2, a later task in the same profile, arrives signed in.
+  assert.equal((await run('P1', { profile: 'work' })).status, 'completed');
+  assert.equal((await run('P2', { profile: 'work' })).status, 'completed');
+  // A task without a profile gets a fresh context and arrives signed out.
+  assert.equal((await run('P3', {})).status, 'completed');
+  const cookie = (tag) => seen.find((c) => c.task === tag)?.cookie;
+  assert.equal(cookie('P1'), '', 'the profile starts signed out');
+  assert.equal(cookie('P2'), 'session=signed-in', 'the sign-in survived into the next task');
+  assert.equal(cookie('P3'), '', 'a task without a profile is isolated from it');
+
+  // While someone else holds the profile (the owner signing in), its tasks wait for it.
+  const held = await owner.call('lock.acquire', { resource: 'browser-profile:work', holder: 'owner:profile:work', ttl_ms: 60000, wait_ms: 1000 });
+  assert.ok(held.acquired);
+  const p4 = await owner.call('task.create', { kind: 'browser', goal: '[P4] Press Confirm on page P4', input: { profile: 'work' } });
+  await sleep(2500);
+  assert.equal(cookie('P4'), undefined, 'did not open the profile while it was held');
+  await owner.call('lock.release', { resource: 'browser-profile:work', holder: 'owner:profile:work', token: held.token });
+  const done = (await owner.call('task.wait', { ids: [p4.id], wait_ms: 60000 })).tasks[0];
+  assert.equal(done.status, 'completed', done.error);
+  assert.equal(cookie('P4'), 'session=signed-in');
+
+  // An unsafe profile name fails the task without retrying.
+  const bad = await run('P1', { profile: '../escape' });
+  assert.equal(bad.status, 'failed');
+  assert.match(bad.error, /profile name/);
+});
+
 const xReady = canRunVirtualDisplays() && has('import');
 test('desktop agents: virtual displays run in parallel, the physical display is serialized', { skip: !xReady && 'needs Xvfb, xdotool and ImageMagick', timeout: 90000 }, async (t) => {
   if (skipWithoutDaemon(t)) return;

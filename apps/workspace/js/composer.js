@@ -28,6 +28,15 @@ export function composer({ rpc, compact = false, onSubmitted = () => {}, placeho
   const shot = btn('Screenshot', () => screenshot(), 'ghost small', { title: 'Attach a screenshot of the screen' });
   const attach = btn('Attach', () => picker.click(), 'ghost small', { title: 'Attach files' });
   const mic = btn('Hold to talk', null, 'ghost small', { 'aria-pressed': 'false', title: 'Hold to talk' });
+  // Browser agents can work in a named profile, where the owner's sign-ins are kept.
+  const profile = el('select', { class: 'field', 'aria-label': 'Browser profile', hidden: true, style: { width: 'auto', height: '24px', padding: '0 6px', fontSize: 'var(--t-sm)' } });
+  let profilesLoaded = false;
+  async function loadProfiles() {
+    if (profilesLoaded) return;
+    profilesLoaded = true;
+    const list = await rpc('browser.profiles').catch(() => []);
+    fill(profile, el('option', { value: '' }, 'Signed out'), list.map((p) => el('option', { value: p.name }, `Profile: ${p.name}`)));
+  }
   const priority = el('select', { class: 'field', 'aria-label': 'Priority', style: { width: 'auto', height: '24px', padding: '0 6px', fontSize: 'var(--t-sm)' } },
     el('option', { value: '0' }, 'Normal'), el('option', { value: '20' }, 'High'), el('option', { value: '-20' }, 'Low'));
 
@@ -41,6 +50,8 @@ export function composer({ rpc, compact = false, onSubmitted = () => {}, placeho
       style: { cursor: 'pointer', background: 'none' }, onclick: () => { chosen = chosen === r ? null : r; renderRoutes(); },
     }, labels[r])));
     reason.textContent = active ? (chosen ? about[active] : `Suggested: ${about[active]}`) : '';
+    profile.hidden = active !== 'browser';
+    if (active === 'browser') loadProfiles();
   }
   async function classify() {
     const seq = ++classifySeq;
@@ -125,7 +136,7 @@ export function composer({ rpc, compact = false, onSubmitted = () => {}, placeho
       if (route === 'schedule' && (attachments.length || context)) throw Error('A schedule cannot carry attachments or screen context. Run it now, or remove them.');
       const r = route === 'schedule'
         ? await rpc('command.submit', { text: value, schedule: true })
-        : await rpc('command.submit', { text: value, route: chosen || undefined, attachments, context, priority: Number(priority.value) || 0 });
+        : await rpc('command.submit', { text: value, route: chosen || undefined, attachments, context, priority: Number(priority.value) || 0, ...(route === 'browser' && profile.value ? { route: 'browser', profile: profile.value } : {}) });
       onSubmitted(r, value);
       text.value = ''; attachments = []; context = null; chosen = null; suggested = null; sched = null;
       renderFiles(); renderRoutes();
@@ -134,7 +145,7 @@ export function composer({ rpc, compact = false, onSubmitted = () => {}, placeho
   }
 
   const node = el('div', { class: 'composer' }, text, files,
-    el('div', { class: 'bar' }, routeRow, el('div', { class: 'right' }, compact ? null : priority, send)),
+    el('div', { class: 'bar' }, routeRow, el('div', { class: 'right' }, profile, compact ? null : priority, send)),
     el('div', { class: 'bar' }, attach, shot, mic, reason), picker);
   node.addEventListener('dragover', (e) => { e.preventDefault(); node.style.borderColor = 'var(--gilt)'; });
   node.addEventListener('dragleave', () => { node.style.borderColor = ''; });

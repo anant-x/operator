@@ -84,6 +84,14 @@ test('the desktop host serves the workspace over stdio', { timeout: 120000 }, as
   assert.equal(readFileSync(file.path, 'utf8'), 'hello');
   assert.match(sent.task.goal, /Bell Labs 1947/);
 
+  // Browser commands can name a profile; nothing else can, and the name is checked.
+  const inProfile = await h.call('command.submit', { text: 'open https://example.com and check my orders', route: 'browser', profile: 'shopping' });
+  assert.equal(inProfile.task.input.profile, 'shopping');
+  await assert.rejects(h.call('command.submit', { text: 'research solar panels', route: 'research', profile: 'shopping' }), /Only browser agents/);
+  await assert.rejects(h.call('command.submit', { text: 'open https://example.com', route: 'browser', profile: '../../etc' }), /profile name/);
+  await h.call('core.call', { method: 'task.cancel', params: { id: inProfile.task.id } }).catch(() => {});
+  assert.deepEqual(await h.call('browser.profiles'), []);
+
   // Receipts report what the daemon recorded, and say when something is unknown.
   const receipt = await h.call('receipt.get', { id: sent.task.id });
   assert.equal(receipt.outcome, 'queued');

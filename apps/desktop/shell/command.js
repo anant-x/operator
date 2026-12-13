@@ -85,9 +85,15 @@ export async function submit(req, { owner, autopilot, attachmentsDir }) {
   }
   const priority = Math.max(-100, Math.min(100, Number(req.priority) || 0));
   const deadline = Number.isFinite(Number(req.deadline)) && Number(req.deadline) > Date.now() ? Number(req.deadline) : undefined;
+  let profile;
+  if (req.profile != null && req.profile !== '') {
+    if (route !== 'browser') throw Error('Only browser agents use a browser profile.');
+    if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(String(req.profile))) throw Error('A profile name uses lowercase letters, digits and dashes.');
+    profile = String(req.profile);
+  }
   const task = await owner.call('task.create', {
     kind: route, goal: text + ctxNote + fileNote, priority, deadline, source: 'command',
-    input: { attachments: files, context: context || null }, tags: ['command'],
+    input: { attachments: files, context: context || null, ...(profile ? { profile } : {}) }, tags: ['command'],
     ...(req.idempotency_key ? { idempotency_key: String(req.idempotency_key).slice(0, 100) } : {}),
   });
   return { route, task };

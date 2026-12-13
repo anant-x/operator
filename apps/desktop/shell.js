@@ -23,7 +23,7 @@ import { createAppUpdater, EXIT_FOR_UPDATE } from './update/app.js';
 import { autopilotBridge } from './autopilot/bridge.js';
 import { linuxDriver, macDriver } from './autopilot/drivers.js';
 import { macInvoker } from './bridge.js';
-import { DedicatedBrowser } from './shell/browser.js';
+import { DedicatedBrowser, chooseBrowser } from './shell/browser.js';
 import { ResourceSampler, onBattery } from './shell/resources.js';
 import { buildReceipt } from './shell/receipts.js';
 import { classify, submit, ROUTES } from './shell/command.js';
@@ -31,6 +31,7 @@ import { AppSettings, modeEnv } from './shell/settings.js';
 import { readProviderConfig, configureProviders } from './shell/providers.js';
 import { servers as mcpServers, mcp } from './core/mcp.js';
 import { transcribe, speak } from './shell/voice.js';
+import { BrowserProfiles } from './shell/profiles.js';
 import { resolveKey, writeSecret, deleteSecret, keySource, ENV_KEYS, PROVIDER_LABELS, COMPATIBLE } from '../../packages/providers/index.js';
 import { daemonPaths } from '../../packages/daemon-client/index.js';
 
@@ -73,7 +74,19 @@ export async function runShell({
     return (await onBattery({ platform })) ? 'battery' : 'balanced';
   };
   let mode = await effectiveMode();
-  const coreEnv = () => ({ ...env, ...modeEnv(mode), OPERATOR_NOTIFY_VIA: 'app' });
+  // Browser agents use the same browser as the dedicated profile (Brave on a Mac that has it),
+  // not a Chromium build that only exists where Playwright downloaded one.
+  const agentBrowser = env.OPERATOR_CHROMIUM ? null : await chooseBrowser({ env }).catch(() => null);
+  const coreEnv = () => ({ ...env, ...modeEnv(mode), OPERATOR_NOTIFY_VIA: 'app', ...(agentBrowser?.executablePath ? { OPERATOR_CHROMIUM: agentBrowser.executablePath } : {}) });
+  const profiles = new BrowserProfiles({
+    root: join(operatorHome, 'browser-profiles'),
+    owner: () => (core?.available ? core.owner : null),
+    chromium: async () => chromium || (await import('playwright-core')).chromium,
+    launchOptions: async () => {
+      const b = env.OPERATOR_CHROMIUM ? { executablePath: env.OPERATOR_CHROMIUM } : agentBrowser || await chooseBrowser({ env });
+      return b.executablePath ? { executablePath: b.executablePath } : { channel: b.channel };
+    },
+  });
   let core;
   try {
     core = coreRef.current = await startCore({ env: coreEnv(), spec: hostSpec({ env: coreEnv() }), log }).catch((e) => ({ available: false, reason: e.message }));
@@ -207,6 +220,10 @@ export async function runShell({
     'browser.show': async () => { if (!browser) throw Error('Browser automation is unavailable.'); const s = await browser.show(); updates.updater.extensionId = browser.extensionId; return s; },
     'browser.hide': async () => { if (!browser) throw Error('Browser automation is unavailable.'); return browser.hide(); },
     'browser.stop': async () => { if (browser) await browser.stop(); return browser?.status() || null; },
+    'browser.profiles': () => profiles.list(),
+    'browser.profiles.open': ({ name, url } = {}) => { if (halted) throw Error('Operator is stopped. Resume it first.'); return profiles.show(name, { url }); },
+    'browser.profiles.close': ({ name } = {}) => profiles.hide(name),
+    'browser.profiles.remove': ({ name } = {}) => profiles.remove(name),
     'resources.latest': () => sampler.latest(),
     'resources.history': ({ n } = {}) => sampler.history(Math.min(360, Number(n) || 120)),
     'receipt.get': ({ id } = {}) => { if (!core?.available) throw Error('Operator core is not running.'); return buildReceipt(core.owner, id); },
@@ -417,6 +434,7 @@ export async function runShell({
   updates.updater.stop();
   if (autopilot?.busy()) await autopilot.suspend('Operator is quitting.').catch(() => {});
   await subscription?.close().catch(() => {});
+  await profiles.closeAll().catch(() => {});
   await browser?.stop().catch(() => {});
   core?.close?.();
   return exitCode;

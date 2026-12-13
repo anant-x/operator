@@ -10,7 +10,7 @@ const CONNECTOR_STATE = { ok: 'up to date', partial: 'partly updated', error: 'f
 
 export async function mount(view, ctx) {
   const { openDrawer, closeDrawer } = await import('../ui.js');
-  const routing = el('div'), keys = el('div'), stats = el('div'), local = el('div'), mcpBox = el('div'), browserBox = el('div'), accounts = el('div');
+  const routing = el('div'), keys = el('div'), stats = el('div'), local = el('div'), mcpBox = el('div'), browserBox = el('div'), profilesBox = el('div'), accounts = el('div');
   let alive = true;
 
   function keySheet(p) {
@@ -93,6 +93,26 @@ export async function mount(view, ctx) {
     }), el('p', { class: 'muted', style: { fontSize: 'var(--t-sm)' } }, 'Sign in to sites here once; browser agents reuse the session in isolated tabs. It runs without a window unless a task needs you to see it.'));
   }
 
+  async function renderProfiles() {
+    const list = await ctx.rpc('browser.profiles').catch(() => null);
+    if (!alive) return;
+    const name = el('input', { class: 'field', type: 'text', placeholder: 'New profile name, for example work', 'aria-label': 'New profile name', maxlength: 40, style: { maxWidth: '280px' } });
+    const create = () => {
+      const n = name.value.trim().toLowerCase().replace(/\s+/g, '-');
+      if (!n) { name.focus(); return; }
+      act(() => ctx.rpc('browser.profiles.open', { name: n }), `The ${n} profile is open. Sign in to the sites agents should use, then close it.`).then(renderProfiles);
+    };
+    name.addEventListener('keydown', (e) => { if (e.key === 'Enter') create(); });
+    fill(profilesBox, list === null ? empty('Profiles are not available.', 'The desktop host could not read them.') : list.length ? el('div', { class: 'rows' }, list.map((p) => row({
+      lead: dot(p.open ? 'gilt' : p.in_use ? 'wait' : ''), title: p.name,
+      sub: [p.open ? 'Open for you to sign in' : p.in_use ? 'In use by an agent' : 'Closed', `${p.size_mb} MB`, p.modified ? `changed ${when(p.modified)}` : ''].filter(Boolean).join(', '),
+      meta: [p.open ? btn('Close', () => act(() => ctx.rpc('browser.profiles.close', { name: p.name }), 'Profile closed').then(renderProfiles), 'small')
+        : btn('Open to sign in', () => act(() => ctx.rpc('browser.profiles.open', { name: p.name }), 'Profile opened').then(renderProfiles), 'small', { disabled: p.in_use || undefined }),
+        btn('Forget', async () => { if (await confirmSheet(`Forget the ${p.name} profile?`, 'Its cookies, sign-ins and site data are deleted from this computer. Tasks that name it start signed out.', 'Forget', true)) act(() => ctx.rpc('browser.profiles.remove', { name: p.name }), 'Profile forgotten').then(renderProfiles); }, 'ghost small', { disabled: p.open || p.in_use || undefined })],
+    }))) : empty('No profiles yet.', 'Browser agents start signed out unless a task names a profile. Create one and sign in to the sites they should use.'),
+    el('div', { class: 'inline', style: { marginTop: '12px' } }, name, btn('Create and open', create, 'small')));
+  }
+
   async function renderAccounts() {
     const st = await ctx.core('kv.get', { key: 'proactive:status' }).then((r) => r?.value).catch(() => null);
     if (!alive) return;
@@ -106,7 +126,8 @@ export async function mount(view, ctx) {
     head('Connections', 'The models, tools and accounts Operator works through. Keys stay in your system\'s credential store.'),
     section('Routing', routing), section('AI providers', keys), section('Measured performance', stats, { sub: 'last 7 days' }),
     el('div', { class: 'cols' }, section('Local models', local), section('Agent browser', browserBox)),
+    section('Browser profiles', profilesBox, { sub: 'sign-ins that browser agents can use' }),
     section('MCP servers', mcpBox), section('Accounts', accounts)));
-  await Promise.all([renderProviders(), renderMcp(), renderBrowser(), renderAccounts()]);
+  await Promise.all([renderProviders(), renderMcp(), renderBrowser(), renderProfiles(), renderAccounts()]);
   return { unmount() { alive = false; } };
 }
