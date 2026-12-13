@@ -41,6 +41,14 @@ jobs:
           name: agent-benchmark
           path: artifacts/agent-benchmark.json
           if-no-files-found: ignore
+      - name: A week of resolution, accelerated (fails on a false resolution, a wrong outcome or a failed recovery)
+        run: npm run eval:week -- --out artifacts/week
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: week-evaluation
+          path: artifacts/week
+          if-no-files-found: ignore
   native:
     runs-on: macos-latest
     timeout-minutes: 45

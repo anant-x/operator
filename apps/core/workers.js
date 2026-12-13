@@ -111,12 +111,12 @@ export function physicalDisplay({ platform = process.platform, env = process.env
 }
 
 /** Tool agents for API, research, communication and development tasks. */
-export function toolWorker(client, { router, home = homedir(), capacity = 4, maxCostUsd, fetchImpl, kinds = TOOL_KINDS, memory = true } = {}) {
+export function toolWorker(client, { router, home = homedir(), capacity = 4, maxCostUsd, fetchImpl, kinds = TOOL_KINDS, memory = true, actions = null } = {}) {
   if (!router || !Object.keys(router.providers).length) throw Error('Tool agents need at least one model provider.');
   if (!kinds.length) throw Error('Tool agents need at least one task kind.');
   return new Worker(client, {
-    name: 'tool-agents', kinds, capabilities: ['http', 'files', 'commands', ...Object.keys(router.providers).map((p) => 'model:' + p)], capacity,
-    meta: { providers: Object.keys(router.providers), memory },
-    handler: (ctx) => runToolTask(ctx, { router, home, memory, ...(maxCostUsd ? { maxCostUsd } : {}), ...(fetchImpl ? { fetchImpl } : {}) }),
+    name: 'tool-agents', kinds, capabilities: ['http', 'files', 'commands', ...(actions ? ['app-actions'] : []), ...Object.keys(router.providers).map((p) => 'model:' + p)], capacity,
+    meta: { providers: Object.keys(router.providers), memory, actions: actions ? actions.describe().map((a) => a.name) : [] },
+    handler: (ctx) => runToolTask(ctx, { router, home, memory, actions, ...(maxCostUsd ? { maxCostUsd } : {}), ...(fetchImpl ? { fetchImpl } : {}) }),
   });
 }

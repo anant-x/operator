@@ -100,6 +100,22 @@ pub fn looks_secret(text: &str) -> bool {
     has_card_shape(text)
 }
 
+/// Whether structured data holds a secret: every string is checked, with its key ("pin: 4821"),
+/// at any depth. Numbers are counts, amounts and times, never card numbers: a millisecond
+/// timestamp has a card number's length and passes the Luhn check one time in ten.
+pub fn holds_secret(v: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match v {
+        Value::String(s) => looks_secret(s),
+        Value::Array(a) => a.iter().any(holds_secret),
+        Value::Object(o) => o.iter().any(|(k, v)| match v {
+            Value::String(s) => looks_secret(&format!("{k}: {s}")),
+            _ => looks_secret(k) || holds_secret(v),
+        }),
+        _ => false,
+    }
+}
+
 fn has_card_shape(text: &str) -> bool {
     // 13-19 digits possibly separated by single spaces or dashes, with no other characters between.
     let chars: Vec<char> = text.chars().collect();

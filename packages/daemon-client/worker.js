@@ -189,6 +189,17 @@ export class TaskContext {
     return this.client.call('journal.reconcile', { id: actionId, outcome, evidence }, { retry: true });
   }
 
+  /** The journal's record of an earlier action with exactly this idempotency key, or null. */
+  async prior(key) {
+    const list = await this.client.call('journal.list', { key_prefix: `${key}`, limit: 20 }, { retry: true });
+    return list.find((a) => a.idempotency_key === `${key}`) || null;
+  }
+
+  /** Records that an action settled as happened was then confirmed in the system it changed. */
+  confirm(actionId, evidence) {
+    return this.client.call('journal.verify', { id: actionId, verified: true, evidence: evidence ?? null, by: this.worker.name }, { retry: true });
+  }
+
   /** Creates subtasks (a dependency graph) owned by this task. */
   async delegate(tasks) {
     const nodes = tasks.map((t, i) => ({ ref: t.ref || `t${i}`, ...t }));

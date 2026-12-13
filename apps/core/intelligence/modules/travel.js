@@ -1,12 +1,45 @@
 // Travel management: trips from the calendar and travel emails, what each needs before it
 // starts (a prepared checklist, somewhere to stay for multi-day trips), and documents in the
 // world model that expire too close to a trip.
+//
+// Missing accommodation is resolved by a booking confirmation, never by a shortlist. Where the
+// owner allows bookings and sets a nightly limit (intelligence.travel.allowBooking, maxNightly,
+// currency), Operator researches and then books in the owner's signed-in browser, within the
+// limit for the trip's nights; it is a purchase, so the owner approves each booking, and no
+// standing rule can cover one whose merchant is not yet known. The confirmation must then arrive
+// (in the owner's mail or in imported items) before the trip starts.
 import { clip, DAY, fingerprint, fmtWhen, HOUR } from '../common.js';
 
 const STAY = /\b(hotel|hostel|airbnb|booking\.com|accommodation|reservation at|check-in at|lodging|inn|resort)\b/i;
+const BOOKED = /\b(booking|booked|reservation|reserved|confirmation|confirmed|itinerary)\b/i;
 const GENERIC = new Set(['trip', 'travel', 'flight', 'train', 'conference', 'weekend', 'visit', 'vacation', 'holiday', 'meeting', 'business', 'return', 'from', 'with']);
 /** Where a trip goes, as words a booking for it would mention ("Conference in Lisbon" → lisbon). */
 const placeWords = (t) => [...new Set(`${t.title} ${t.data?.location || ''}`.toLowerCase().split(/[^a-zà-ÿ]+/).filter((w) => w.length >= 4 && !GENERIC.has(w)))];
+
+/**
+ * Evidence that somewhere to stay is booked for the trip: a booking confirmation that mentions
+ * where the trip goes, imported since Operator started on it or found in the owner's mail.
+ * Pending until the trip starts; a trip that starts without one was not resolved.
+ */
+export async function stayConfirmation(ctx, { problem, plan = {} }) {
+  const ev = problem.evidence || {};
+  const since = (plan.started_at || ctx.now) - HOUR;
+  const items = await ctx.items({ status: ['open', 'accepted', 'snoozed', 'done'] });
+  const trip = items.find((i) => i.id === ev.item);
+  const places = trip ? placeWords(trip) : String(ev.location || '').toLowerCase().split(/[^a-zà-ÿ]+/).filter((w) => w.length >= 4 && !GENERIC.has(w));
+  const about = (text) => STAY.test(text) && BOOKED.test(text) && (!places.length || places.some((w) => text.toLowerCase().includes(w)));
+  const item = items.find((i) => i.id !== ev.item && i.kind !== 'travel' && (i.created_at || 0) >= since && about(`${i.title} ${i.detail || ''} ${i.data?.location || ''}`));
+  if (item) return { ok: true, detail: `booked: ${clip(item.title, 160)}` };
+  if (ctx.actions?.usable('gmail.search')) {
+    const days = Math.max(1, Math.ceil((ctx.now - since) / DAY));
+    const q = `newer_than:${days}d (booking OR reservation OR confirmation)${places.length ? ` (${places.map((w) => `"${w}"`).join(' OR ')})` : ''}`;
+    const hits = (await ctx.actions.run('gmail.search', { q, max: 10 }, {}).catch(() => ({ result: [] }))).result || [];
+    const m = hits.find((h) => (h.date || 0) >= since && about(`${h.subject || ''} ${h.snippet || ''} ${h.from || ''}`));
+    if (m) return { ok: true, detail: `booking confirmed by ${clip(m.from, 80)}: ${clip(m.subject, 120)}` };
+  }
+  if (ctx.now >= (ev.start || Infinity)) return { ok: false, detail: 'the trip started without a booking confirmation' };
+  return { ok: false, detail: 'no booking confirmation yet', pending: true };
+}
 
 export default {
   name: 'travel', area: 'travel', intervalMs: 60 * 60000, monitorMs: 14 * DAY,
@@ -53,12 +86,30 @@ export default {
     return out;
   },
 
-  async plan(pb) {
+  checks: { confirmation: stayConfirmation },
+
+  async plan(pb, ctx) {
     const what = pb.fingerprint.split(':')[1];
+    const cfg = ctx?.moduleConfig('travel') || {};
     if (what === 'stay') {
-      return [{ id: 'find_stay', title: 'Shortlist places to stay (no booking)', category: 'prepare', confidence: 0.7, risk: 0.05, value_minutes: 40,
+      const ev = pb.evidence || {};
+      const nights = Math.max(1, Math.round(((ev.end || 0) - (ev.start || 0)) / DAY));
+      const currency = String(cfg.currency || 'USD').toUpperCase();
+      const cap = Number(cfg.maxNightly) > 0 ? Math.round(cfg.maxNightly * nights * 100) / 100 : 0;
+      const until = Math.max(6, ((ev.start || ctx?.now || 0) - (ctx?.now || 0)) / HOUR);
+      const book = cfg.allowBooking && cap ? [{
+        id: 'book_stay', title: `Book somewhere to stay, ${nights} night${nights > 1 ? 's' : ''} for at most ${currency} ${cap}`, category: 'purchase',
+        confidence: 0.6, risk: 0.35, value_minutes: 60, spend: { amount: cap, currency }, sequential: true,
+        steps: [{ ref: 'stay', kind: 'research', goal: `Find three good places to stay for "{{title}}" ({{detail}}), near where the owner will be, for ${nights} night(s), each at most ${currency} ${cap} in total including taxes and fees, preferring free cancellation. Write STAY.md ending with exactly one recommendation and the page to book it on.` },
+          { ref: 'book', kind: 'browser', goal: `In the owner's signed-in browser, book the place STAY.md recommends for the trip's dates. The total must not exceed ${currency} ${cap}; choose free cancellation where offered. Stop without booking if the price at checkout is higher, if it asks for card details that are not already saved, or for a password. Finish with the confirmation number the site shows.` }],
+        verify: [{ type: 'tasks' }],
+        resolves: [{ type: 'confirmation' }], settle_hours: until,
+        skill: { id: 'travel.book_stay', name: 'Book accommodation for a trip', prerequisites: ['the owner\'s approval and nightly limit', 'a signed-in browser with a saved payment method'] } }] : [];
+      return [...book, { id: 'find_stay', title: 'Shortlist places to stay (no booking)', category: 'prepare', confidence: 0.7, risk: 0.05, value_minutes: 40,
         steps: [{ ref: 'stay', kind: 'research', goal: 'Find three good places to stay for "{{title}}" ({{detail}}), near where the owner will be, with prices and cancellation terms. Write STAY.md with a recommendation and add a commitment to book by a sensible date. Do not book or pay for anything.' }],
         verify: [{ type: 'tasks' }, { type: 'file', ref: 'stay', pattern: '^STAY\\.md$' }],
+        // A shortlist prepares the decision; the booking confirmation resolves the problem.
+        resolves: [{ type: 'confirmation' }], prepared_days: Math.max(1, Math.ceil(until / 24)),
         skill: { id: 'travel.find_stay', name: 'Shortlist accommodation for a trip' } }];
     }
     if (what === 'document') {

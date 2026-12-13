@@ -40,26 +40,38 @@ function delta(cur, prev, { better = 'up', fmt = (x) => x } = {}) {
   return el('span', {}, fmt(cur), el('small', { class: good ? 'life-good' : 'life-bad' }, ` ${up ? '▲' : '▼'} from ${fmt(prev)}`));
 }
 
-function renderOutcomes(s) {
+/**
+ * What changed, measured: estimates next to what was confirmed in the world (a refund on the
+ * statement, a reply that arrived), work done versus only prepared, and how often Operator's own
+ * forecasts held. Nothing here counts a file Operator wrote as a solved problem.
+ */
+function renderOutcomes(s, cal = {}) {
   const c = s.current, p = s.previous;
   const pct = (x) => (x == null ? '—' : `${Math.round(x * 100)}%`);
+  const mins = (m) => (m >= 90 ? `${(m / 60).toFixed(1)} h` : `${Math.round(m)} min`);
+  const pair = (est, conf, fmt) => el('span', {}, fmt(est ?? 0), el('small', { class: 'hint' }, ` (${fmt(conf ?? 0)} confirmed)`));
+  const ex = c.autonomous_executions || {};
   const tiles = [
-    ['Time saved', delta(c.time_saved_minutes, p.time_saved_minutes, { fmt: (m) => (m >= 90 ? `${(m / 60).toFixed(1)} h` : `${Math.round(m)} min`) })],
-    ['Money saved', delta(c.money_saved, p.money_saved, { fmt: (x) => `$${x.toFixed(0)}` })],
+    ['Time saved (estimated)', pair(c.time_saved?.estimated ?? c.time_saved_minutes, c.time_saved?.confirmed, mins)],
+    ['Money saved (estimated)', pair(c.money?.estimated ?? c.money_saved, c.money?.confirmed, (x) => `$${x.toFixed(0)}`)],
     ['Problems solved', delta(c.problems_resolved, p.problems_resolved)],
+    ['Done, not just prepared', el('span', {}, String(c.stages?.executed ?? 0), el('small', { class: 'hint' }, ` done · ${c.stages?.prepared ?? 0} prepared`))],
+    ['Actions confirmed in the app', el('span', {}, ex.attempted ? `${ex.verified}/${ex.attempted}` : '—', el('small', { class: 'hint' }, ex.attempted ? ` (${pct(ex.rate)})` : ''))],
+    ['Interruptions', el('span', {}, String(c.interruptions), el('small', { class: 'hint' }, ` (${c.unnecessary_interruptions} unnecessary, ${c.interruptions_avoided ?? 0} avoided)`))],
     ['Missed deadlines', delta(c.missed_deadlines, p.missed_deadlines, { better: 'down' })],
-    ['Task reliability', delta(c.task_reliability.rate, p.task_reliability.rate, { fmt: pct })],
-    ['Autonomous success', delta(c.autonomous.rate, p.autonomous.rate, { fmt: pct })],
-    ['Interruptions', el('span', {}, String(c.interruptions), el('small', { class: 'hint' }, ` (${c.unnecessary_interruptions} unnecessary)`))],
     ['Recurring failures', delta(c.recurring_failures, p.recurring_failures, { better: 'down' })],
   ];
   $('life-outcomes').replaceChildren(...tiles.map(([label, value]) => el('div', { class: 'life-tile' }, el('b', {}, value), el('small', {}, label))));
   const missed = (c.missed || []).map((m) => `${m.title} (${when(m.due_at)})`);
+  const verdicts = Object.values(cal || {}).flat().filter((x) => x && Number.isFinite(x.f));
+  const forecast = verdicts.length >= 5
+    ? `Forecasts: Operator expected ${pct(verdicts.reduce((a, x) => a + x.f, 0) / verdicts.length)} of its solutions to work; ${pct(verdicts.reduce((a, x) => a + x.ok, 0) / verdicts.length)} did (${verdicts.length})` : '';
   $('life-outcomes-note').textContent = [
+    forecast,
     c.automations_created ? `${c.automations_created} automation${c.automations_created === 1 ? '' : 's'} created` : '',
     missed.length ? `Missed: ${missed.slice(0, 3).join('; ')}` : '',
     (s.chronic_problems || []).length ? `Keeps coming back: ${s.chronic_problems.slice(0, 3).map((x) => x.title).join('; ')}` : '',
-  ].filter(Boolean).join(' · ') || 'Last 7 days compared with the 7 before.';
+  ].filter(Boolean).join(' · ') || 'Last 7 days compared with the 7 before. Estimates are Operator\'s; confirmed figures were seen in your accounts.';
 }
 
 // ------------------------------------------------------------------------------- problems
@@ -137,6 +149,22 @@ function skillRow(s) {
       btn('Retire', () => act(() => core('skill.set_status', { id: s.id, version: s.version, status: 'retired' }), 'Skill retired'))));
 }
 
+function connectorRow(c) {
+  const ops = c.spec?.operations || [];
+  const failed = (c.tests?.results || []).filter((r) => !r.ok);
+  const state = c.status === 'tested' ? 'tests passed — waiting for you' : c.status === 'failed' && failed.every((r) => /^No key for /.test(r.detail || '') || r.status === 401)
+    ? `needs its key: store it as ${c.spec?.credential} in your credential store` : c.status;
+  return el('details', { class: 'core-row' },
+    el('summary', {}, el('strong', {}, `${c.name} v${c.version}`), el('span', { class: 'hint' }, [new URL(c.spec?.base_url || 'https://x').host, state].join(' · '))),
+    c.purpose ? el('p', { class: 'hint' }, c.purpose) : null,
+    el('ul', { class: 'hint' }, ...ops.map((o) => el('li', {}, `${o.id}: ${o.method} ${o.path} — ${o.category === 'read' ? 'reads' : `changes something (${o.category}), checked against your rules each time`}`))),
+    failed.length ? el('p', { class: 'hint' }, 'Test failures: ' + failed.map((r) => `${r.operation}: ${r.detail}`).join('; ')) : null,
+    el('div', { class: 'core-actions' },
+      c.status === 'tested' || (c.status === 'disabled' && c.tests?.ok) ? btn('Enable', () => act(() => core('connector.set_status', { id: c.id, status: 'enabled' }), `${c.name} enabled`), true) : null,
+      c.status === 'enabled' ? btn('Disable', () => act(() => core('connector.set_status', { id: c.id, status: 'disabled' }), `${c.name} disabled`)) : null,
+      !['rejected', 'enabled'].includes(c.status) ? btn('Reject', () => act(() => core('connector.set_status', { id: c.id, status: 'rejected' }), `${c.name} rejected`)) : null));
+}
+
 // ------------------------------------------------------------------------------ world model
 
 function entityRow(e) {
@@ -166,7 +194,7 @@ async function refresh() {
   if (!available() || refreshing || !$('panel-life')?.classList.contains('active')) return;
   refreshing = true;
   try {
-    const [summary, problems, recent, objectives, items, automations, skills, status] = await Promise.all([
+    const [summary, problems, recent, objectives, items, automations, skills, status, connectors] = await Promise.all([
       core('outcomes.summary', { since: Date.now() - 7 * DAY }),
       core('problem.list', { open: true, limit: 60 }),
       core('problem.list', { status: ['resolved', 'failed', 'cleared'], since: Date.now() - 7 * DAY, limit: 20 }),
@@ -175,8 +203,9 @@ async function refresh() {
       core('automation.list', {}),
       core('skill.list', { status: ['active', 'degraded', 'proposed'] }),
       core('kv.get', { key: 'intel:status' }).then((r) => r?.value).catch(() => null),
+      core('connector.list', {}).catch(() => []),
     ]);
-    renderOutcomes(summary);
+    renderOutcomes(summary, await core('kv.get', { key: 'intel:calibration' }).then((r) => r?.value).catch(() => ({})));
     const counts = summary.problems || {};
     $('life-status').textContent = status?.last_tick
       ? `${Object.values(counts).reduce((a, b) => a + b, 0)} problems tracked · last look ${new Date(status.last_tick).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}${status.errors?.length ? ` · last issue: ${status.errors.at(-1).error}` : ''}`
@@ -191,6 +220,7 @@ async function refresh() {
       ...automations.filter((a) => a.proposed_by).map(automationRow),
     ], 'No suggestions. Operator proposes automations when it sees the same work repeated.');
     list('life-skills', skills.map(skillRow), 'No skills learned yet. Each solved problem teaches one.');
+    list('life-connectors', connectors.filter((c) => c.status !== 'rejected').map(connectorRow), 'None yet. When your work needs an app Operator cannot use, it builds a connector here for you to approve.');
     await renderWorld();
   } catch (e) {
     $('life-status').textContent = 'Operator core unavailable: ' + e.message;

@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Context, DAY, fingerprint, generalize, HOUR, relevance, render, renderSteps } from '../../apps/core/intelligence/common.js';
 import { expectedValue, IntelligenceEngine, taskGraph } from '../../apps/core/intelligence/engine.js';
+import { CHECKS, classify, patience, PREPARATION, resolvesFor, runChecks, WORLD } from '../../apps/core/intelligence/checks.js';
 import { deriveEntities } from '../../apps/core/intelligence/world.js';
 import { enabledModules, MODULES } from '../../apps/core/intelligence/modules/index.js';
 import university from '../../apps/core/intelligence/modules/university.js';
@@ -22,6 +23,9 @@ import retrieval from '../../apps/core/intelligence/modules/retrieval.js';
 import opportunity from '../../apps/core/intelligence/modules/opportunity.js';
 import decision, { analyze, _test as decisionTest } from '../../apps/core/intelligence/modules/decision.js';
 import workflow, { findRepeats, signature } from '../../apps/core/intelligence/modules/workflow.js';
+import discovery, { ground } from '../../apps/core/intelligence/modules/discovery.js';
+import capabilities from '../../apps/core/intelligence/modules/capabilities.js';
+import { calibration } from '../../apps/core/intelligence/learner.js';
 
 const NOW = Date.UTC(2026, 11, 12, 12);
 let n = 0;
@@ -41,6 +45,7 @@ function fakeDaemon({ items = [], tasks = [], entities = [], objectives = [], kv
         case 'kv.get': return kv[p.key] === undefined ? null : { key: p.key, value: kv[p.key] };
         case 'kv.set': kv[p.key] = p.value; writes.push([method, p]); return { ok: true };
         case 'approval.list': return approvals.filter((a) => a.status === (p.status || 'pending'));
+        case 'approval.get': return approvals.find((a) => a.id === p.id) || null;
         case 'memory.search': return memories;
         case 'problem.list': return [];
         case 'world.upsert': case 'outcome.record': writes.push([method, p]); return { ok: true };
@@ -73,6 +78,11 @@ test('expected value weighs confidence, risk, minutes, money and the owner\'s le
   assert.equal(expectedValue({ id: 'a', confidence: 0.8, risk: 0, value_minutes: 10, money: 20 }), 0.8 * 50, 'a dollar counts as two minutes');
   assert.equal(expectedValue({ id: 'a', confidence: 0.5, value_minutes: 10 }, { options: { 'm.a': 1.5 } }, 'm'), 7.5);
   assert.equal(expectedValue({ id: 'a', confidence: 3, risk: -1, value_minutes: 10 }), 10, 'confidence and risk are clamped');
+  // Preparing leaves the last step to the owner: worth less than resolving it.
+  const prepare = expectedValue({ id: 'p', category: 'prepare', confidence: 0.8, value_minutes: 20, verify: [{ type: 'tasks' }, { type: 'file', pattern: 'x' }] });
+  const act = expectedValue({ id: 'q', category: 'calendar.change', confidence: 0.8, value_minutes: 20, actions: [{ action: 'calendar.move_event', input: {} }] });
+  assert.ok(act > prepare);
+  assert.equal(prepare, 0.8 * 20 * 0.8);
 });
 
 test('a solution becomes a keyed task graph: retries deduplicate, order and deadlines are kept', () => {
@@ -103,8 +113,8 @@ test('the world model is derived from the owner\'s profile and what the connecto
 });
 
 test('modules can be switched off or chosen in config', () => {
-  assert.equal(MODULES.length, 12);
-  assert.equal(new Set(MODULES.map((m) => m.name)).size, 12);
+  assert.equal(MODULES.length, 14);
+  assert.equal(new Set(MODULES.map((m) => m.name)).size, 14);
   for (const m of MODULES) assert.ok(m.area && m.intervalMs > 0 && typeof m.detect === 'function' && typeof m.plan === 'function', m.name);
   assert.deepEqual(enabledModules({ disabled: ['finance', 'travel'] }).map((m) => m.name).includes('finance'), false);
   assert.deepEqual(enabledModules({ modules: ['decision', 'workflow'] }).map((m) => m.name), ['decision', 'workflow']);
@@ -328,6 +338,267 @@ test('workflow: a repeated pattern is worth acting on by default, and its saving
   const [option] = await workflow.plan({ ...c, id: 'pb' }, ctxFor({}));
   assert.equal(option.id, 'save_skill', 'no rhythm and no trigger: a skill, not an automation');
   assert.equal(option.saves, 'per_run');
+});
+
+// ------------------------------------------------------------------------- resolution
+
+test('preparation and resolution are different verdicts: only evidence from the world resolves, and waiting is not failing', () => {
+  const r = (check, ok, extra = {}) => ({ check, ok, ...extra });
+  assert.ok([...PREPARATION].every((c) => !WORLD.has(c)), 'no check is both');
+  assert.equal(classify({ results: [r('tasks', true), r('file', true)] }), 'waiting', 'a verified report is preparation');
+  assert.equal(classify({ results: [r('tasks', true), r('gone', false, { pending: true })] }), 'waiting');
+  assert.equal(classify({ results: [r('local', true), r('gone', true)] }), 'resolved');
+  assert.equal(classify({ results: [r('tasks', false), r('gone', true)] }), 'failed', 'a failed step is not excused by the world');
+  assert.equal(classify({ results: [r('ci', false, { pending: true }), r('action', false)] }), 'failed');
+  assert.equal(classify({ results: [] }), 'waiting', 'no evidence at all is never a resolution');
+});
+
+test('what resolves a solution: its own declaration, else its world checks and what was still pending, else the item or the detector', () => {
+  const withItem = { item_id: 'itm_1' }, without = {};
+  assert.deepEqual(resolvesFor({ resolves: [{ type: 'owner_confirmed' }], verify: [{ type: 'gone' }] }, without), [{ type: 'owner_confirmed' }]);
+  assert.deepEqual(resolvesFor({ verify: [{ type: 'tasks' }, { type: 'calendar' }] }, withItem), [{ type: 'calendar' }]);
+  assert.deepEqual(resolvesFor({ verify: [{ type: 'tasks' }, { type: 'ci' }] }, without, { results: [{ check: 'ci', ok: false, pending: true }, { check: 'reply', ok: false, pending: true }] }),
+    [{ type: 'ci' }, { type: 'reply' }], 'pending checks are watched, without repeating one already declared');
+  assert.deepEqual(resolvesFor({ verify: [{ type: 'tasks' }, { type: 'file' }] }, withItem), [{ type: 'item_done' }]);
+  assert.deepEqual(resolvesFor({ verify: [{ type: 'tasks' }] }, without), [{ type: 'gone' }]);
+  assert.equal(patience({}, 'executed'), 24 * HOUR);
+  assert.equal(patience({ settle_hours: 2 }, 'executed'), 2 * HOUR);
+  assert.equal(patience({}, 'prepared'), 21 * DAY);
+  assert.equal(patience({ prepared_days: 3 }, 'prepared'), 3 * DAY);
+});
+
+test('checks: an agent\'s claim is not a verified task, a deadline that passed is not a problem gone, and the owner\'s answer decides a confirmation', async () => {
+  const ctx = ctxFor({ items: [item({ id: 'itm_done', status: 'done' }), item({ id: 'itm_open' })],
+    approvals: [{ id: 'apr_yes', status: 'approved' }, { id: 'apr_no', status: 'denied', answer: 'still deciding' }, { id: 'apr_wait', status: 'pending' }] });
+  const t = (status, verified) => ({ id: `tsk_${status}_${verified}`, status, verified });
+  assert.equal((await CHECKS.tasks(ctx, { tasks: [t('completed', true)] })).ok, true);
+  assert.match((await CHECKS.tasks(ctx, { tasks: [t('completed', true), t('completed', null)] })).detail, /1 of 2 tasks did not complete verified: completed \(unverified\)/);
+  assert.equal((await CHECKS.tasks(ctx, { tasks: [] })).ok, false, 'no tasks is no evidence');
+
+  const seen = { detect: async () => [{ fingerprint: 'x:1' }] }, unseen = { detect: async () => [] };
+  assert.deepEqual(await CHECKS.gone(ctx, { problem: { fingerprint: 'x:1' }, module: seen }), { ok: false, check: 'gone', detail: 'the detector still sees it', pending: true });
+  assert.equal((await CHECKS.gone(ctx, { problem: { fingerprint: 'x:1' }, module: unseen })).ok, true);
+  const lapsed = { fingerprint: 'x:1', due_at: NOW - HOUR };
+  const r = await CHECKS.gone(ctx, { problem: lapsed, module: unseen });
+  assert.equal(r.ok, false);
+  assert.ok(!r.pending, 'final: the deadline was missed, not met');
+  assert.equal((await CHECKS.gone(ctx, { problem: lapsed, module: unseen }, { after_due: true })).ok, true, 'unless the option says the date passing is the point');
+
+  assert.equal((await CHECKS.item_done(ctx, { problem: { item_id: 'itm_done' } })).ok, true);
+  assert.equal((await CHECKS.item_done(ctx, { problem: { item_id: 'itm_open' } })).pending, true);
+
+  const confirm = (id) => CHECKS.owner_confirmed(ctx, { plan: { confirm_approval_id: id } });
+  assert.equal((await confirm('apr_yes')).ok, true);
+  assert.deepEqual(await confirm('apr_no'), { ok: false, check: 'owner_confirmed', detail: 'the owner said it is not resolved: still deciding' });
+  assert.equal((await confirm('apr_wait')).pending, true);
+  assert.equal((await CHECKS.owner_confirmed(ctx, { plan: {} })).pending, true);
+
+  const v = await runChecks(ctx, [{ type: 'tasks' }, { type: 'nonsense' }], { tasks: [t('completed', true)] });
+  assert.equal(v.ok, false);
+  assert.deepEqual(v.results.at(-1), { ok: false, check: 'nonsense', detail: 'unknown check' });
+});
+
+// ------------------------------------------------------------------------------- outcomes in the world
+
+test('finance: a refund on the statement resolves a duplicate charge and is the confirmed saving, once; a subscription change is judged by the next charge', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'op-fin2-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'card.csv');
+  const rows = ['Date,Description,Debit,Credit', '2026-12-01,CAMPUS BOOKSTORE #123,45.50,', '2026-12-02,CAMPUS BOOKSTORE #123,45.50,'];
+  writeFileSync(file, rows.join('\n'));
+  const ctx = ctxFor({}, { config: { finance: { statements: [dir] } } });
+  const dup = { id: 'prb_dup', evidence: { merchant: 'campus bookstore', amount: 45.5, dates: [Date.UTC(2026, 11, 1), Date.UTC(2026, 11, 2)] } };
+  const refund = () => CHECKS.transaction(ctx, { problem: dup, module: finance, plan: { started_at: NOW - DAY } }, { type: 'transaction', kind: 'refund' });
+  assert.deepEqual(await refund(), { check: 'transaction', ok: false, detail: 'no refund on the statements yet', pending: true });
+  writeFileSync(file, [...rows, '2026-12-11,CAMPUS BOOKSTORE #123,,45.50'].join('\n'));
+  const r = await refund();
+  assert.equal(r.ok, true);
+  assert.equal(r.recorded, true, 'the check recorded the saving itself, so the resolution does not count it again');
+  assert.match(r.detail, /refund of \$45\.50 from campus bookstore on 2026-12-11/);
+  const savings = () => ctx.client.writes.filter(([m, p]) => m === 'outcome.record' && p.kind === 'saving');
+  assert.deepEqual(savings().map(([, p]) => [p.money_saved, p.money_confirmed, p.problem_id, p.data.confirmed]), [[45.5, 45.5, 'prb_dup', true]]);
+  // The detector sees the same refund on its next pass: still one saving.
+  ctx.reset();
+  assert.deepEqual((await finance.detect(ctx)).filter((c) => c.fingerprint.includes('dup')), [], 'refunded: no longer a problem');
+  await refund();
+  assert.equal(savings().length, 1);
+  // A problem the module does not read statements for is never resolved by a transaction.
+  assert.equal((await CHECKS.transaction(ctx, { problem: dup, module: travel }, { kind: 'refund' })).ok, false);
+
+  // A subscription that went up: changed on Dec 4, judged by what the statements show after that.
+  const price = { id: 'prb_price', evidence: { merchant: 'spotify stockholm', from: 10.99, to: 12.99, cadence: 'monthly', yearly: 155.88 } };
+  const sub = ['Date,Description,Debit,Credit', ...['2026-09-03', '2026-10-03', '2026-11-03'].map((d) => `${d},SPOTIFY STOCKHOLM,10.99,`), '2026-12-03,SPOTIFY STOCKHOLM,12.99,'];
+  const lower = (now = NOW) => CHECKS.transaction(new Context({ client: ctx.client, config: { finance: { statements: [join(dir, 'sub.csv')] } }, home: tmpdir(), now: () => now }),
+    { problem: price, module: finance, plan: { executed_at: Date.UTC(2026, 11, 4) } }, { kind: 'lower' });
+  writeFileSync(join(dir, 'sub.csv'), sub.join('\n'));
+  assert.deepEqual(await lower(), { check: 'transaction', ok: false, detail: 'waiting for a newer statement', pending: true });
+  writeFileSync(join(dir, 'sub.csv'), [...sub, '2027-01-03,SPOTIFY STOCKHOLM,12.99,'].join('\n'));
+  assert.deepEqual(await lower(), { check: 'transaction', ok: false, detail: 'still charged $12.99 on 2027-01-03' }, 'the change did not take: a final failure');
+  writeFileSync(join(dir, 'sub.csv'), [...sub, '2027-01-03,SPOTIFY STOCKHOLM,5.99,'].join('\n'));
+  const cheaper = await lower();
+  assert.equal(cheaper.ok, true);
+  assert.match(cheaper.detail, /now charges \$5\.99 instead of \$12\.99/);
+  assert.deepEqual(savings().at(-1)[1].money_confirmed, 7, 'one billing cycle of difference, seen on the statement');
+  writeFileSync(join(dir, 'sub.csv'), [...sub, '2027-01-05,CAFE AROMA,4.00,'].join('\n'));
+  assert.equal((await lower()).pending, true, 'a statement that does not yet reach past the next billing date proves nothing');
+  writeFileSync(join(dir, 'sub.csv'), [...sub, '2027-01-05,CAFE AROMA,4.00,', '2027-01-20,CAFE AROMA,4.00,'].join('\n'));
+  assert.deepEqual(await lower(), { check: 'transaction', ok: true, detail: 'no spotify stockholm charge for a full billing cycle: it stopped' });
+});
+
+test('travel and career: a booking or an application is resolved by the other side\'s confirmation, before the trip or the deadline', async () => {
+  const trip = item({ kind: 'travel', title: 'Conference in Lisbon', due_at: NOW + 5 * DAY, data: { end: NOW + 8 * DAY } });
+  const stay = { evidence: { item: trip.id, start: trip.due_at, end: trip.data.end } };
+  const db = { items: [trip] };
+  const at = (now) => new Context({ client: fakeDaemon(db), config: {}, home: tmpdir(), now: () => now });
+  const check = (now = NOW) => CHECKS.confirmation(at(now), { problem: stay, module: travel, plan: { started_at: NOW - DAY } }, { type: 'confirmation' });
+  assert.deepEqual(await check(), { check: 'confirmation', ok: false, detail: 'no booking confirmation yet', pending: true });
+  db.items.push(item({ kind: 'notice', title: 'Booking confirmed: Porto Riverside Hotel', created_at: NOW - HOUR }));
+  assert.equal((await check()).pending, true, 'a hotel in another city does not house this trip');
+  assert.deepEqual(await check(NOW + 6 * DAY), { check: 'confirmation', ok: false, detail: 'the trip started without a booking confirmation' });
+  db.items.push(item({ kind: 'message', title: 'Your reservation is confirmed: Hotel Alfama, Lisbon', created_at: NOW - HOUR }));
+  assert.deepEqual(await check(), { check: 'confirmation', ok: true, detail: 'booked: Your reservation is confirmed: Hotel Alfama, Lisbon' });
+
+  const apply = { title: 'Apply: Machine learning intern at Acme Robotics', due_at: NOW + 10 * DAY };
+  const items = [];
+  const receipt = (now = NOW) => CHECKS.confirmation(new Context({ client: fakeDaemon({ items }), config: {}, home: tmpdir(), now: () => now }),
+    { problem: apply, module: career, plan: { started_at: NOW - DAY } }, { type: 'confirmation' });
+  assert.equal((await receipt()).pending, true);
+  items.push(item({ kind: 'message', title: 'Thank you for applying to Globex', created_at: NOW - HOUR }));
+  assert.equal((await receipt()).pending, true, 'another employer\'s receipt');
+  assert.deepEqual(await receipt(NOW + 11 * DAY), { check: 'confirmation', ok: false, detail: 'the deadline passed without a receipt' });
+  items.push(item({ kind: 'message', title: 'Acme Robotics: we have received your application', created_at: NOW - HOUR }));
+  assert.equal((await receipt()).ok, true);
+});
+
+test('career: each application has a lifecycle in the world model, from discovery to the employer\'s answer', async () => {
+  const goal = { id: 'ent_g', type: 'goal', name: 'Machine learning internship', attrs: {} };
+  const fresh = item({ kind: 'opportunity', title: 'Machine learning intern', detail: 'Summer internship', data: { url: 'https://jobs.example/ml' } });
+  const sent = item({ kind: 'opportunity', title: 'Machine learning internship at Initech', detail: 'Summer' });
+  const entities = [goal,
+    { id: 'ent_sent', type: 'application', key: `opportunity:${sent.id}`, name: sent.title, attrs: { stage: 'submitted', applied_at: new Date(NOW - 5 * DAY).toISOString(), contact: 'recruiter@initech.example' } }];
+  const answer = item({ kind: 'message', title: 'Interview invitation', created_at: NOW - 2 * HOUR, data: { from: 'Talent <talent@initech.example>' } });
+  const ctx = ctxFor({ items: [fresh, sent, answer], entities });
+  const found = await career.detect(ctx);
+  assert.deepEqual(fps(found), [`career:apply:${fresh.id}`], 'an application already submitted is not found again');
+  const upserts = ctx.client.writes.filter(([m, p]) => m === 'world.upsert' && p.type === 'application').map(([, p]) => p);
+  assert.deepEqual(upserts.map((p) => [p.key, p.attrs.stage]), [[`opportunity:${fresh.id}`, 'discovered'], ['opportunity:' + sent.id, 'answered']]);
+  assert.equal(upserts[1].attrs.response, 'Interview invitation');
+});
+
+test('plans act where the owner connected the application and allowed it, and otherwise prepare; both are resolved only by the world', async () => {
+  const actions = (ok) => ({ usable: () => ok });
+  const ctxWith = (config, ok = true) => new Context({ client: fakeDaemon({}), config, home: tmpdir(), now: () => NOW, actions: actions(ok) });
+  const dup = { fingerprint: fingerprint('finance', 'dup:campus bookstore:45.50:2026-12-01'), evidence: { merchant: 'campus bookstore', amount: 45.5 } };
+  const [ask, draft] = await finance.plan(dup, ctxWith({}));
+  assert.deepEqual([ask.id, ask.category, ask.gated, ask.money, ask.resolves], ['request_refund', 'finance.refund_request', true, 45.5, [{ type: 'transaction', kind: 'refund' }]]);
+  assert.deepEqual(ask.verify.map((v) => v.action || v.type), ['tasks', 'gmail.send']);
+  assert.deepEqual(draft.resolves, ask.resolves, 'a draft is a stage; the refund is the resolution');
+  assert.deepEqual((await finance.plan(dup, ctxWith({}, false))).map((o) => o.id), ['dispute'], 'nothing is sent without Gmail connected');
+
+  const price = { fingerprint: fingerprint('finance', 'price', 'spotify', '12.99'), evidence: { merchant: 'spotify', from: 10.99, to: 12.99, cadence: 'monthly', yearly: 155.88 } };
+  assert.deepEqual((await finance.plan(price, ctxWith({}))).map((o) => o.id), ['compare_plans'], 'changing a subscription needs the owner\'s say-so');
+  const [change] = await finance.plan(price, ctxWith({ finance: { allowSubscriptionChanges: true } }));
+  assert.deepEqual([change.id, change.category, Boolean(change.gated), change.money, change.resolves], ['downgrade', 'finance.subscription_change', false, 24, [{ type: 'transaction', kind: 'lower' }]]);
+
+  const stay = { fingerprint: fingerprint('travel', 'stay', 'itm_t'), evidence: { item: 'itm_t', start: NOW + 5 * DAY, end: NOW + 8 * DAY } };
+  assert.deepEqual((await travel.plan(stay, ctxWith({ travel: { allowBooking: true } }))).map((o) => o.id), ['find_stay'], 'no nightly limit, no booking');
+  const [book, shortlist] = await travel.plan(stay, ctxWith({ travel: { allowBooking: true, maxNightly: 120, currency: 'eur' } }));
+  assert.deepEqual([book.id, book.category, book.spend], ['book_stay', 'purchase', { amount: 360, currency: 'EUR' }]);
+  assert.deepEqual([shortlist.resolves, book.resolves], [[{ type: 'confirmation' }], [{ type: 'confirmation' }]]);
+
+  const posting = { fingerprint: fingerprint('career', 'apply', 'itm_p'), title: 'Apply: ML intern', due_at: NOW + 10 * DAY, item_id: 'itm_p', evidence: { item: 'itm_p', url: 'https://jobs.example/ml' } };
+  assert.deepEqual((await career.plan(posting, ctxWith({}))).map((o) => [o.id, o.resolves[0].type]), [['application_pack', 'confirmation']]);
+  assert.deepEqual((await career.plan(posting, ctxWith({ career: { allowSubmit: true } }))).map((o) => [o.id, o.category]), [['submit', 'career.submit'], ['application_pack', 'prepare']]);
+  const follow = { fingerprint: fingerprint('career', 'followup', 'ent_a'), title: 'Follow up on your application: Acme', entity_ids: ['ent_a'], evidence: { contact: 'Recruiter@Acme.example' } };
+  const [nudge] = await career.plan(follow, ctxWith({}));
+  assert.deepEqual([nudge.id, nudge.gated, nudge.resolves], ['followup_send', true, [{ type: 'reply', within_days: 14 }]]);
+  assert.match(nudge.steps[0].goal, /recruiter@acme\.example/);
+  assert.deepEqual((await career.plan({ ...follow, evidence: { contact: 'via the portal' } }, ctxWith({}))).map((o) => o.id), ['followup_draft']);
+});
+
+test('discovery: a model\'s findings count only when they cite records it was shown, nothing else handles them, and they stay while those records are open', async () => {
+  const lease = item({ kind: 'notice', title: 'Lease renewal: reply by Friday or the rent goes up 12%', due_at: NOW + 2 * DAY });
+  const gym = item({ kind: 'message', title: 'Gym membership: card on file expires' });
+  const handledItem = item({ kind: 'deadline', title: 'CS 101 essay' });
+  const shown = [lease, gym, handledItem].map((i) => ({ id: i.id, type: i.kind, title: i.title, item: i }));
+  const found = ground([
+    { title: 'The lease renews at a higher rent unless you answer by Friday', why: 'The notice says so', kind: 'risk', importance: 0.95, cites: [lease.id] },
+    { title: 'An invented problem about your taxes', why: 'trust me', cites: ['itm_nowhere'] },
+    { title: 'Your essay needs work', cites: [handledItem.id] },
+    { title: 'short', cites: [gym.id] },
+  ], shown, new Set([handledItem.id]), { now: NOW, by: 'alpha/m' });
+  assert.equal(found.length, 1, 'uncited, already handled and empty findings are dropped');
+  assert.deepEqual([found[0].kind, found[0].importance, found[0].item_id, found[0].due_at, found[0].urgency], ['risk', 0.6, lease.id, lease.due_at, 0.6], 'a model\'s reading is capped');
+  assert.deepEqual(discovery.resolves(found[0]), [{ type: 'item_done' }]);
+  assert.deepEqual(discovery.resolves({}), [{ type: 'owner_confirmed' }]);
+
+  let asked = 0;
+  const router = { providers: { alpha: {} }, async chat(req) { asked++; assert.match(req.messages[0].content, new RegExp(`\\[${lease.id}\\] notice: Lease renewal`)); return { provider: 'alpha', model: 'm',
+    text: JSON.stringify({ findings: [{ title: 'The lease renews at a higher rent unless you answer by Friday', why: 'notice', kind: 'risk', importance: 0.7, cites: [lease.id] }] }) }; } };
+  const db = { items: [lease, gym], kv: {} };
+  const ctx = new Context({ client: fakeDaemon(db), config: { discovery: { everyHours: 6 } }, home: tmpdir(), now: () => NOW, router });
+  const first = await discovery.detect(ctx);
+  assert.deepEqual(first.map((c) => c.fingerprint), [found[0].fingerprint]);
+  ctx.reset();
+  assert.deepEqual((await discovery.detect(ctx)).map((c) => c.fingerprint), [found[0].fingerprint], 'seen again without asking the model');
+  assert.equal(asked, 1);
+  lease.status = 'done';
+  ctx.reset();
+  assert.deepEqual(await discovery.detect(ctx), [], 'gone once the record it cites is done');
+  assert.deepEqual(await discovery.detect(new Context({ client: fakeDaemon({ items: [lease] }), config: {}, home: tmpdir(), now: () => NOW })), [], 'no model, no discovery');
+});
+
+test('capabilities: what the owner asks for becomes a connector to build, resolved only by the owner enabling it', async () => {
+  const db = { kv: {} };
+  const client = fakeDaemon(db);
+  const call = client.call;
+  let connector = null;
+  client.call = async (m, p) => (m === 'connector.get' ? connector : call(m, p));
+  const ctx = new Context({ client, config: { capabilities: { wanted: [{ app: 'Canvas LMS', purpose: 'submit assignments', docs: 'https://canvas.example/doc' }] } }, home: tmpdir(), now: () => NOW, actions: { usable: () => true } });
+  const [pb] = await capabilities.detect(ctx);
+  assert.equal(pb.fingerprint, 'capabilities:build:canvas_lms');
+  assert.deepEqual(pb.evidence.id, 'canvas_lms');
+  assert.ok(client.writes.some(([m, p]) => m === 'world.upsert' && p.type === 'capability' && p.attrs.status === 'wanted'));
+  const [o] = await capabilities.plan(pb, ctx);
+  assert.deepEqual([o.category, o.steps[0].kind, o.verify.map((v) => v.type), o.resolves], ['prepare', 'api', ['tasks', 'connector_tested'], [{ type: 'connector', id: '{{evidence.id}}' }]]);
+  assert.deepEqual(await capabilities.plan(pb, new Context({ client, config: {}, home: tmpdir(), now: () => NOW })), [], 'nothing to build with');
+  const check = (type) => CHECKS[type](ctx, { problem: pb }, { type, id: '{{evidence.id}}' });
+  assert.equal((await check('connector')).detail, 'no connector canvas_lms');
+  connector = { id: 'canvas_lms', name: 'Canvas', version: 1, status: 'failed', spec: {}, tests: { ok: false, results: [{ operation: 'list', ok: false, status: 401, detail: 'No key for Canvas: store it' }] } };
+  assert.equal((await check('connector_tested')).ok, true, 'built; only the key is missing');
+  assert.deepEqual(await check('connector'), { ok: false, check: 'connector', detail: 'waiting for the owner to store the key as connector.canvas_lms', pending: true });
+  connector = { ...connector, status: 'tested', tests: { ok: true, results: [{ operation: 'list', ok: true }] } };
+  assert.equal((await check('connector')).pending, true, 'tested is not enabled');
+  connector = { ...connector, status: 'enabled' };
+  assert.equal((await check('connector')).ok, true);
+  connector = { ...connector, status: 'rejected' };
+  assert.equal((await check('connector')).pending, undefined, 'a rejection is final');
+  // Enabled: the capability is available and no longer a problem.
+  connector = { ...connector, status: 'enabled' };
+  ctx.reset();
+  db.entities = [{ id: 'ent_c', type: 'capability', key: 'canvas_lms', name: 'Canvas LMS', attrs: { status: 'wanted' } }];
+  assert.deepEqual(await capabilities.detect(new Context({ client: Object.assign(fakeDaemon(db), { call: async (m, p) => (m === 'connector.get' ? connector : fakeDaemon(db).call(m, p)) }), config: {}, home: tmpdir(), now: () => NOW })), []);
+});
+
+test('learning from outcomes: forecasts are scored against what happened and correct future confidence; decisions are looked back at', async () => {
+  assert.equal(calibration([{ f: 0.8, ok: 1 }]), null, 'too few verdicts to judge');
+  const over = calibration([1, 0, 1, 0, 0, 1].map((ok) => ({ f: 0.8, ok })));
+  assert.deepEqual([over.n, over.forecast, over.actual, over.brier], [6, 0.8, 0.5, 0.34]);
+  assert.equal(Math.round(over.factor * 1000) / 1000, 0.625, 'overconfident: future confidence is lowered');
+  assert.equal(calibration(Array(10).fill({ f: 0.3, ok: 1 })).factor, 1.5, 'underconfident, raised within limits');
+
+  const decided = { id: 'ent_d', type: 'decision', key: 'decision:abc', name: 'Which laptop to buy', created_at: NOW - 40 * DAY,
+    attrs: { question: 'Decide: which laptop to buy for the thesis', recommended: 'ThinkPad X1', decided_at: new Date(NOW - 40 * DAY).toISOString(), review_at: new Date(NOW - DAY).toISOString() } };
+  const later = { ...decided, id: 'ent_e', attrs: { ...decided.attrs, review_at: new Date(NOW + DAY).toISOString() } };
+  const done = { ...decided, id: 'ent_f', attrs: { ...decided.attrs, reviewed_at: new Date(NOW).toISOString() } };
+  const mention = item({ kind: 'message', title: 'Your ThinkPad X1 laptop order has shipped', created_at: NOW - 30 * DAY });
+  const ctx = ctxFor({ items: [mention], entities: [decided, later, done] });
+  const found = await decision.detect(ctx);
+  assert.deepEqual(found.map((c) => c.fingerprint), ['decision:review:ent_d'], 'only a decision due for its look back, once');
+  const [review] = await decision.plan(found[0], ctx);
+  assert.deepEqual([review.id, review.resolves], ['decision_review', [{ type: 'owner_confirmed' }]]);
+  const r = await decision.local.decision_review(ctx, found[0]);
+  assert.equal(r.detail, '1 records since the decision');
 });
 
 test('an engine runs one tick at a time, however its timer and kicks interleave', async () => {

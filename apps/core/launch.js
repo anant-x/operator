@@ -86,10 +86,12 @@ export const PANEL_METHODS = new Set([
   'objective.list', 'objective.upsert', 'objective.remove',
   'problem.list', 'problem.get', 'problem.dismiss', 'problem.reopen',
   'skill.list', 'skill.get', 'skill.set_status', 'outcomes.summary',
+  // Connectors Operator built: the owner sees what each operation may do and alone enables one.
+  'connector.list', 'connector.get', 'connector.set_status',
   'intel.ask', 'intel.decide',
 ]);
 // The only stored values the panel reads.
-const PANEL_KV = new Set(['briefing:latest', 'proactive:status', 'intel:status']);
+const PANEL_KV = new Set(['briefing:latest', 'proactive:status', 'intel:status', 'intel:calibration']);
 
 /**
  * The page binding `operatorCore(method, params)` for the dedicated side panel only. Browser

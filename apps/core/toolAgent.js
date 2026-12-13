@@ -15,6 +15,7 @@ import { DaemonMemory } from './knowledge.js';
 import { daemonAsk } from './policy.js';
 import { cleanEnv, commandSandbox } from './sandbox.js';
 import { daemonPaths } from '../../packages/daemon-client/index.js';
+import { testConnector } from './actions/declarative.js';
 
 const run = promisify(execFile);
 const ROUTE = { development: 'code', research: 'reasoning', api: 'fast', communication: 'reasoning' };
@@ -44,8 +45,8 @@ export const TOOL_DEFS = [
   { name: 'list_files', description: 'List files in the task workspace (a private folder for this task).', input_schema: S({ path: { type: 'string' } }, []) },
   { name: 'read_file', description: 'Read a text file from the task workspace.', input_schema: S({ path: { type: 'string' } }) },
   { name: 'write_file', description: 'Create or replace a text file in the task workspace.', input_schema: S({ path: { type: 'string' }, content: { type: 'string' } }) },
-  { name: 'run_command', description: 'Run a program in the task workspace (no shell): e.g. {"command":"node","args":["test.js"]}. Authorized by the owner\'s policy.',
-    input_schema: S({ command: { type: 'string' }, args: { type: 'array', items: { type: 'string' } } }) },
+  { name: 'run_command', description: 'Run a program in the task workspace (no shell): e.g. {"command":"node","args":["test.js"]}; cwd is a folder inside the workspace (e.g. "repo"). Authorized by the owner\'s policy.',
+    input_schema: S({ command: { type: 'string' }, args: { type: 'array', items: { type: 'string' } }, cwd: { type: 'string' } }, ['command', 'args']) },
   { name: 'remember', description: 'Save a durable fact, preference or procedure about the owner. Never secrets.', input_schema: S({ fact: { type: 'string' } }) },
   { name: 'recall', description: 'Search what Operator knows (facts, preferences, procedures that worked, past tasks).', input_schema: S({ query: { type: 'string' } }) },
   { name: 'ask_owner', description: 'Ask the owner a question only they can answer. Your task waits (other agents keep working).', input_schema: S({ question: { type: 'string' } }) },
@@ -59,10 +60,44 @@ export const TOOL_DEFS = [
     input_schema: S({ summary: { type: 'string' }, evidence: { type: 'string' } }) },
 ];
 
+/**
+ * Acquiring a capability. An agent that lacks a tool says so (request_capability); an API agent
+ * describes an official API as a connector (propose_connector), which the daemon checks and
+ * normalizes (what each operation may do comes from its HTTP method, its key is its own) and which
+ * is then tested in isolation, read operations only. Neither tool can enable anything: only the
+ * owner enables a connector, and every operation it offers is still authorized by their policy.
+ */
+export const REQUEST_CAPABILITY_TOOL = { name: 'request_capability', description: 'Say that the goal needs an application or API Operator has no action for (for example "Canvas: submit an assignment"). Operator records it, may build a connector for it from the official API documentation, and the owner decides whether to enable it. Then finish what you can without it.',
+  input_schema: S({ app: { type: 'string' }, purpose: { type: 'string' }, docs_url: { type: 'string' } }, ['app', 'purpose']) };
+export const PROPOSE_CONNECTOR_TOOL = { name: 'propose_connector', description: 'Propose a connector for an outside API from its official documentation and test it. spec: {name, base_url (https, public), auth: {type: none|bearer|header|query, header?, prefix?, param?}, operations: [{id, method, path ("/v1/items/{id}"), description, params: {path: {name: {example}}, query: {...}}, verify_with (for every operation that changes something: the id of a read operation that confirms it), expect?: {status?, contains?}}]}. Operator tests the read operations with the connector\'s own key (stored by the owner as connector.<id>; never ask for it or handle it) and returns the results; fix the spec and propose again until they pass. Only the owner can enable a connector.',
+  input_schema: S({ id: { type: 'string', description: 'lowercase letters, digits and _ (e.g. canvas)' }, purpose: { type: 'string' }, spec: { type: 'object' } }, ['id', 'purpose', 'spec']) };
+const BUILDERS = new Set(['api', 'research', 'development']);
+
 const MAX_DELEGATION_DEPTH = 3;
 const RECONCILE_TOOL = { name: 'reconcile_action', description: 'Settle an action from an interrupted attempt whose outcome is unknown: check the other system first (GET the resource, list files, read the sent folder via a subtask), then record whether it happened. Required before new sends, deletes or commands.',
   input_schema: S({ action_id: { type: 'string' }, outcome: { type: 'string', enum: ['happened', 'not_happened', 'unknown'] }, evidence: { type: 'string' } }) };
-const CONSEQUENTIAL = (name, i) => (name === 'http_request' && !['GET', 'HEAD'].includes(String(i.method || 'GET').toUpperCase())) || name === 'run_command';
+const CONSEQUENTIAL = (name, i, actions) => (name === 'http_request' && !['GET', 'HEAD'].includes(String(i.method || 'GET').toUpperCase())) || name === 'run_command'
+  || (name === 'app_action' && Boolean(actions?.changes(String(i.action))));
+
+/**
+ * The app_action tool: typed operations on the owner's connected applications. The harness holds
+ * the credentials, asks the owner's policy, journals the action and verifies it in the other
+ * system; the model only names the operation and its input.
+ */
+export function appActionTool(actions) {
+  const list = actions.describe();
+  const lines = list.map((a) => `- ${a.name}${a.changes ? ' [changes something]' : ''}: ${a.description} Input: ${JSON.stringify(compactSchema(a.input_schema))}`);
+  return {
+    name: 'app_action',
+    description: `Act in the owner's connected applications through Operator's typed actions. Credentials are added by Operator; never ask for or handle them. Actions that change something are authorized by the owner's policy, run once (a repeat returns the recorded result), and are verified in the application itself: the result says what was confirmed.\n${lines.join('\n')}`.slice(0, 12000),
+    input_schema: S({ action: { type: 'string', enum: list.map((a) => a.name) }, input: { type: 'object' } }),
+  };
+}
+function compactSchema(s) {
+  if (!s || s.type !== 'object') return s?.type || 'any';
+  const req = new Set(s.required || []);
+  return Object.fromEntries(Object.entries(s.properties || {}).map(([k, v]) => [`${k}${req.has(k) ? '' : '?'}`, v.enum ? v.enum.join('|') : v.type]));
+}
 
 /** Keeps the task message and the most recent turns, starting at an assistant turn so every tool result keeps its call. */
 export function trimTranscript(messages, max = 60) {
@@ -74,9 +109,10 @@ export function trimTranscript(messages, max = 60) {
 
 export class ToolAgent {
   /** memory: false runs without the owner's knowledge base (remote devices cannot reach it). */
-  constructor(ctx, { router, home = homedir(), maxTurns = 40, maxCostUsd = 5, tools = TOOL_DEFS, fetchImpl = fetch, maxRejections = 2, sandbox, memory = true } = {}) {
+  constructor(ctx, { router, home = homedir(), maxTurns = 40, maxCostUsd = 5, tools = TOOL_DEFS, fetchImpl = fetch, maxRejections = 2, sandbox, memory = true, actions = null } = {}) {
     if (!memory) tools = tools.filter((t) => !['remember', 'recall'].includes(t.name));
-    Object.assign(this, { ctx, router, home, maxTurns, maxCostUsd, tools, fetchImpl, maxRejections, useMemory: memory });
+    Object.assign(this, { ctx, router, home, maxTurns, maxCostUsd, tools, fetchImpl, maxRejections, useMemory: memory, actions });
+    this.actionResults = []; // what application actions did, with the evidence each was verified by
     this.workspace = join(home, '.operator', 'workspaces', ctx.id.replace(/[^\w-]/g, ''));
     this.sandbox = sandbox !== undefined ? sandbox : commandSandbox({ home, workspace: this.workspace, hidden: [daemonPaths({ ...process.env, HOME: home }).dir] });
     this.memory = new DaemonMemory(ctx.client, {
@@ -91,7 +127,24 @@ export class ToolAgent {
   }
 
   get openUncertain() { return this.uncertain.filter((u) => !u.settled); }
-  toolsNow() { return this.uncertain.length ? [...this.tools, RECONCILE_TOOL] : this.tools; }
+  toolsNow() {
+    let tools = this.actions ? [...this.tools.filter((t) => t.name !== 'app_action'), appActionTool(this.actions)] : this.tools;
+    if (this.tools.some((t) => t.name === 'task_complete')) tools = [...tools, REQUEST_CAPABILITY_TOOL, ...(this.actions && BUILDERS.has(this.ctx.task.kind) ? [PROPOSE_CONNECTOR_TOOL] : [])];
+    return this.openUncertain.length ? [...tools, RECONCILE_TOOL] : tools;
+  }
+
+  /** Interrupted application actions are settled from the application's own records, without the model. */
+  async settleActions() {
+    if (!this.actions) return;
+    for (const u of this.uncertain) {
+      if (u.settled || !String(u.kind).startsWith('action.')) continue;
+      const r = await this.actions.settle(u).catch(() => null);
+      if (!r || r.outcome === 'unknown') continue;
+      await this.ctx.reconcile(u.id, r.outcome, String(r.evidence || '').slice(0, 2000));
+      u.settled = true;
+      u.outcome = r.outcome;
+    }
+  }
 
   path(p = '.') {
     const full = resolve(this.workspace, String(p));
@@ -109,7 +162,7 @@ export class ToolAgent {
   async execute(name, i) {
     const ctx = this.ctx;
     // Enforced here, not left to the prompt: nothing new is sent while an earlier outcome is unknown.
-    if (CONSEQUENTIAL(name, i) && this.openUncertain.length) {
+    if (CONSEQUENTIAL(name, i, this.actions) && this.openUncertain.length) {
       throw Error(`First settle the interrupted action(s) with reconcile_action: ${this.openUncertain.map((u) => `${u.id} (${u.intent?.describe || u.kind})`).join('; ')}`);
     }
     switch (name) {
@@ -164,15 +217,16 @@ export class ToolAgent {
         const args = (i.args || []).map(String);
         const line = [cmd, ...args].join(' ');
         if (!/^[\w./-]+$/.test(cmd)) throw Error('Give a program name or path, without shell syntax.');
+        const cwd = i.cwd ? this.path(i.cwd) : this.workspace;
         const destructive = DESTRUCTIVE.some((re) => re.test(line));
         // Unsandboxed commands could read Operator's own credentials: always the owner's call.
         const category = destructive || !this.sandbox ? 'system' : 'execute';
         await this.authorize({ category, summary: `Run${this.sandbox ? '' : ' (not sandboxed)'}: ${line}`.slice(0, 500), app: cmd.split('/').pop() });
         await mkdir(this.workspace, { recursive: true });
         const [bin, argv] = this.sandbox ? this.sandbox.wrap(cmd, args) : [cmd, args];
-        const done = await ctx.act('command.run', { describe: `Run ${line.slice(0, 300)}`, sandbox: this.sandbox?.name || null }, async () => {
+        const done = await ctx.act('command.run', { describe: `Run ${line.slice(0, 300)}${i.cwd ? ` in ${i.cwd}` : ''}`, sandbox: this.sandbox?.name || null }, async () => {
           try {
-            const r = await run(bin, argv, { cwd: this.workspace, timeout: 120000, maxBuffer: 8 * 1024 * 1024, signal: ctx.signal, env: cleanEnv(process.env, { OPERATOR_TASK_ID: ctx.id }) });
+            const r = await run(bin, argv, { cwd, timeout: 120000, maxBuffer: 8 * 1024 * 1024, signal: ctx.signal, env: cleanEnv(process.env, { OPERATOR_TASK_ID: ctx.id }) });
             return { code: 0, stdout: String(r.stdout).slice(-15000), stderr: String(r.stderr).slice(-5000) };
           } catch (e) {
             if (e.name === 'AbortError') throw e;
@@ -181,6 +235,45 @@ export class ToolAgent {
         });
         const result = done.result;
         return `exit ${result.code}\n${result.stdout}${result.stderr ? '\nstderr:\n' + result.stderr : ''}`;
+      }
+      case 'app_action': {
+        if (!this.actions) throw Error('No application actions are configured.');
+        const action = String(i.action);
+        const r = await this.actions.run(action, i.input || {}, {
+          key: ctx.id, workspace: this.workspace,
+          authorize: (req) => this.authorize(req),
+          act: (kind, intent, fn, o) => ctx.act(kind, intent, fn, o),
+          reconcile: (id, outcome, evidence) => ctx.reconcile(id, outcome, evidence),
+          verified: (id, ok, evidence) => (ok && ctx.confirm ? ctx.confirm(id, evidence) : null),
+          prior: async (k) => (ctx.prior ? ctx.prior(k) : null),
+        });
+        if (!r.read) this.actionResults.push({ action, ok: r.ok, verified: Boolean(r.verification?.ok), detail: r.verification?.detail || null, evidence: r.verification?.evidence || null, duplicate: Boolean(r.duplicate) });
+        const head = r.read ? '' : r.verification?.ok ? `Done and confirmed: ${r.verification.detail}${r.duplicate ? ' (already done earlier; not repeated)' : ''}\n`
+          : `Done, but NOT confirmed: ${r.verification?.detail || 'no confirmation'}\n`;
+        return `${head}${JSON.stringify(r.result ?? null).slice(0, 20000)}`;
+      }
+      case 'request_capability': {
+        const app = String(i.app || '').trim().slice(0, 80), purpose = String(i.purpose || '').trim().slice(0, 300);
+        if (!app || !purpose) throw Error('app and purpose are required');
+        const key = app.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'app';
+        await ctx.client.call('world.upsert', { type: 'capability', key, name: app, source: `agent:${ctx.task.kind}`,
+          attrs: { status: 'wanted', purpose, docs_url: /^https:\/\//.test(String(i.docs_url || '')) ? String(i.docs_url).slice(0, 300) : null, requested_by: ctx.id } });
+        return `Recorded that ${app} is needed (${purpose}). The owner decides whether Operator may use it; continue with what you can do now.`;
+      }
+      case 'propose_connector': {
+        if (!this.actions) throw Error('No application actions are configured.');
+        const id = String(i.id || '');
+        const p = await ctx.client.call('connector.propose', { id, spec: i.spec || {}, purpose: String(i.purpose || '').slice(0, 1000) });
+        let c = p.connector;
+        if (!p.changed && ['tested', 'enabled', 'disabled', 'rejected'].includes(c.status)) return `Connector ${id} v${c.version} is unchanged and ${c.status}.`;
+        // Tested in isolation: read operations only, with the connector's own key if the owner stored one.
+        const results = await testConnector(c, { credentials: this.actions.credentials, fetch: this.actions.fetch });
+        c = await ctx.client.call('connector.record_test', { id, version: c.version, results });
+        const lines = results.map((r) => `- ${r.operation}: ${r.ok ? 'ok' : 'FAILED'} (${r.detail})`);
+        const keyMissing = results.some((r) => /^No key for /.test(r.detail || ''));
+        return [`Connector ${id} v${c.version} (normalized by Operator: ${c.spec.operations.map((o) => `${o.id} ${o.method} → ${o.category}`).join(', ')}) is ${c.status}.`, ...lines,
+          c.status === 'tested' ? 'Tests passed. The owner decides whether to enable it; you cannot.'
+            : keyMissing ? `It needs its key: the owner stores it as connector.${id}. Do not ask for the key; say that it is needed.` : 'Fix the spec and propose it again.'].join('\n');
       }
       case 'remember': {
         const r = await this.memory.remember(i.fact, { goal: ctx.task.goal });
@@ -240,10 +333,15 @@ export class ToolAgent {
 - When the goal is fully done, call task_complete on its own with concrete evidence. If you are blocked, say exactly what you need.
 ${memories.length ? '\nWHAT OPERATOR KNOWS (relevant):\n' + memories.map((m) => '- ' + m.text).join('\n') : ''}`;
     const input = ctx.task.input || {};
+    await this.actions?.refresh();
     this.uncertain = (await ctx.uncertainActions()).map((a) => ({ ...a }));
-    const interrupted = this.uncertain.length
-      ? `THIS TASK WAS INTERRUPTED. These actions from the earlier attempt may or may not have happened:\n${this.uncertain.map((u) => `- action_id ${u.id}: ${u.intent?.describe || u.kind}`).join('\n')}\nCheck each one and call reconcile_action before anything else. Never repeat an action that already happened.`
-      : '';
+    await this.settleActions();
+    const settled = this.uncertain.filter((u) => u.settled);
+    const open = this.openUncertain;
+    const interrupted = [
+      settled.length ? `THIS TASK WAS INTERRUPTED. Operator checked these actions of the earlier attempt in the applications themselves:\n${settled.map((u) => `- ${u.intent?.describe || u.kind}: ${u.outcome === 'happened' ? 'it happened; do not repeat it' : 'it did not happen'}`).join('\n')}` : '',
+      open.length ? `${settled.length ? '' : 'THIS TASK WAS INTERRUPTED. '}These actions from the earlier attempt may or may not have happened:\n${open.map((u) => `- action_id ${u.id}: ${u.intent?.describe || u.kind}`).join('\n')}\nCheck each one and call reconcile_action before anything else. Never repeat an action that already happened.` : '',
+    ].filter(Boolean).join('\n\n');
     const messages = ctx.checkpoint?.messages?.length ? [...ctx.checkpoint.messages] : [{ role: 'user', content: `Task: ${ctx.task.goal}${input.context ? '\n\nContext: ' + String(input.context).slice(0, 4000) : ''}` }];
     if (interrupted) {
       // Appended as a user turn (after the last tool results, if resuming) so the model sees it now.
@@ -276,7 +374,8 @@ ${memories.length ? '\nWHAT OPERATOR KNOWS (relevant):\n' + memories.map((m) => 
         }
         const verdict = await this.verify(claim.input || {});
         if (verdict.verified) {
-          return { result: { summary: String(claim.input.summary || ''), evidence: String(claim.input.evidence || ''), check: verdict.reason, cost: this.cost, provider: this.provider, conversation_id: conversationId }, verified: true };
+          return { result: { summary: String(claim.input.summary || ''), evidence: String(claim.input.evidence || ''), check: verdict.reason, cost: this.cost, provider: this.provider, conversation_id: conversationId,
+            ...(this.actionResults.length ? { actions: this.actionResults } : {}) }, verified: true };
         }
         if (++rejections >= this.maxRejections) throw Error(`Not confirmed as done: ${verdict.reason}`);
         messages.push(toolResults([{ id: claim.id, name: claim.name, isError: true, content: `Not accepted: ${verdict.reason}. Keep working, then call task_complete again.` }]));
@@ -308,7 +407,8 @@ ${memories.length ? '\nWHAT OPERATOR KNOWS (relevant):\n' + memories.map((m) => 
   }
 
   async verify({ summary = '', evidence = '' }) {
-    const record = this.log.slice(-25).join('\n');
+    const confirmed = this.actionResults.map((a) => `${a.action}: ${a.verified ? `confirmed in the application (${a.detail})` : `NOT confirmed (${a.detail || 'no evidence'})`}`);
+    const record = [...(confirmed.length ? ['APPLICATION ACTIONS (checked by Operator in the applications):', ...confirmed, ''] : []), ...this.log.slice(-25)].join('\n');
     try {
       const v = await this.router.verify({ goal: this.ctx.task.goal, summary, evidence: `${evidence}\n\nTOOL LOG (what actually happened):\n${record}`.slice(0, 20000), actor: this.provider, taskId: this.ctx.id, signal: this.ctx.signal });
       this.cost += v.costUsd || 0;

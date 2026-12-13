@@ -9,7 +9,7 @@ use crate::db::{Db, Event, Tx};
 use crate::error::{RpcError, R};
 use crate::params::P;
 use crate::store::remote::{self, Device};
-use crate::store::{authz, automation, events, intel, items, journal, locks, memory, misc, tasks, workers, world};
+use crate::store::{authz, automation, connectors, events, intel, items, journal, locks, memory, misc, tasks, workers, world};
 use crate::util::{ct_eq, now_ms, PROTOCOL, VERSION};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -571,6 +571,7 @@ pub const OWNER_ONLY: &[&str] = &[
     "problem.dismiss",
     "problem.reopen",
     "skill.set_status",
+    "connector.set_status",
 ];
 
 pub async fn dispatch_as(state: &Arc<State>, role: Role, source: &str, method: &str, mut params: Value) -> R<Value> {
@@ -759,6 +760,12 @@ pub async fn dispatch(state: &Arc<State>, source: &str, method: &str, params: Va
         "skill.set_status" => write!(state, source, params, intel::skill_set_status),
         "outcome.record" => write!(state, source, params, intel::outcome_record),
         "outcomes.summary" => read!(state, params, intel::outcomes_summary),
+        // connectors Operator generated for itself
+        "connector.propose" => write!(state, source, params, connectors::propose),
+        "connector.record_test" => write!(state, source, params, connectors::record_test),
+        "connector.set_status" => write!(state, source, params, connectors::set_status),
+        "connector.list" => read!(state, params, connectors::list),
+        "connector.get" => read!(state, params, connectors::get_p),
         // metrics, conversations, kv
         "metrics.record" => write!(state, source, params, misc::metric),
         "metrics.summary" => read!(state, params, misc::summary),

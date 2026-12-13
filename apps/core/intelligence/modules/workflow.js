@@ -70,7 +70,9 @@ export default {
     }
     return [{ id: 'propose_automation', title: ev.trigger ? `Start this work automatically for each new ${ev.trigger.source} ${ev.trigger.kind}` : `Run this every ${ev.cadence_ms === DAY ? 'day' : 'week'}`,
       // The time is saved when the automation runs (counted then), not when it is proposed.
-      category: 'prepare', confidence: 0.75, risk: 0.1, value_minutes: ctx.moduleConfig('workflow').minutesPerRun ?? 5, saves: 'per_run', steps: [], local: { action: 'propose_automation' }, verify: [{ type: 'local' }] }];
+      category: 'prepare', confidence: 0.75, risk: 0.1, value_minutes: ctx.moduleConfig('workflow').minutesPerRun ?? 5, saves: 'per_run', steps: [], local: { action: 'propose_automation' }, verify: [{ type: 'local' }],
+      // Proposing is preparation: it is resolved when the automation has actually run, verified.
+      resolves: [{ type: 'automation' }] }];
   },
 
   local: {

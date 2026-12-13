@@ -2,6 +2,11 @@
 //! fingerprint, then triaged, planned, executed, verified, resolved and monitored for
 //! recurrence), the versioned skill library, and measured outcomes.
 //!
+//! Preparing is not solving: work that only produced something for the owner (a plan, a draft, a
+//! report) leaves a problem `prepared` and still open. Only verification with evidence from the
+//! world (the source no longer shows it, CI passed, the calendar changed, the message was
+//! delivered, a transaction appeared...) can resolve it, and that rule is enforced here.
+//!
 //! Problems are leased like tasks, so two engines (or one restarted mid-way) never act on the
 //! same problem twice, and every transition is checked against the lifecycle here rather than
 //! trusted from the caller.
@@ -64,11 +69,24 @@ pub const SCHEMA: &str = r#"
        0, CAST(strftime('%s','now') AS INTEGER) * 1000, CAST(strftime('%s','now') AS INTEGER) * 1000);
 "#;
 
-pub const AREAS: [&str; 13] = [
+pub const AREAS: [&str; 15] = [
     "university", "career", "communication", "schedule", "finance", "travel", "development", "maintenance", "retrieval",
-    "opportunity", "decision", "workflow", "life",
+    "opportunity", "decision", "workflow", "capabilities", "discovery", "life",
 ];
-pub const OPEN: [&str; 7] = ["detected", "triaged", "researching", "planned", "awaiting_owner", "executing", "verifying"];
+pub const OPEN: [&str; 8] = ["detected", "triaged", "researching", "planned", "awaiting_owner", "executing", "verifying", "prepared"];
+
+/// Verification checks that look at the world rather than at Operator's own work. A problem is
+/// resolved only when at least one of them passed.
+pub const WORLD_CHECKS: [&str; 12] =
+    ["gone", "item_done", "action", "ci", "calendar", "delivered", "reply", "transaction", "confirmation", "owner_confirmed", "automation", "connector"];
+
+/// Whether a verification has passing evidence from the world.
+pub fn world_evidence(v: &Value) -> bool {
+    v["ok"] != false
+        && v["results"].as_array().map_or(false, |rs| {
+            rs.iter().any(|r| r["ok"] == true && r["check"].as_str().map_or(false, |c| WORLD_CHECKS.contains(&c)))
+        })
+}
 
 fn allowed(from: &str, to: &str) -> bool {
     let next: &[&str] = match from {
@@ -78,7 +96,9 @@ fn allowed(from: &str, to: &str) -> bool {
         "planned" => &["awaiting_owner", "executing", "failed", "triaged", "planned", "cleared"],
         "awaiting_owner" => &["planned", "executing", "dismissed", "failed", "triaged", "awaiting_owner", "cleared"],
         "executing" => &["verifying", "planned", "failed", "executing"],
-        "verifying" => &["resolved", "planned", "failed"],
+        "verifying" => &["resolved", "prepared", "planned", "failed"],
+        // Prepared for the owner, still open: the next stage executes it, or the world shows it was done.
+        "prepared" => &["planned", "awaiting_owner", "executing", "verifying", "triaged", "failed", "cleared", "prepared"],
         "failed" => &["planned", "triaged"],
         _ => &[],
     };
@@ -305,14 +325,23 @@ fn push_history(c: &Connection, id: &str, entry: Value) -> R<()> {
 fn record_outcome(tx: &mut Tx, kind: &str, problem: &Value, extra: Value) -> R<()> {
     let p = P(&extra);
     tx.c.execute(
-        "INSERT INTO outcomes (at, kind, module, problem_id, skill_id, skill_version, objective_id, task_id, minutes_saved, money_saved, autonomous, data)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        "INSERT INTO outcomes (at, kind, module, problem_id, skill_id, skill_version, objective_id, task_id, minutes_saved, money_saved, autonomous, data,
+           minutes_confirmed, money_confirmed, evidence)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![tx.now, kind, problem["module"].as_str(), problem["id"].as_str(), p.opt_str("skill_id"), p.opt_i64("skill_version"),
                 problem["objective_id"].as_str(), p.opt_str("task_id"), p.opt_f64("minutes_saved"), p.opt_f64("money_saved"),
-                p.bool_or("autonomous", false) as i64, p.json_text("data")],
+                p.bool_or("autonomous", false) as i64, p.json_text("data"), p.opt_f64("minutes_confirmed"), p.opt_f64("money_confirmed"),
+                p.json_text("evidence").map(|e| truncate(&e, 4000))],
     )?;
     tx.emit("outcome.recorded", None, json!({ "kind": kind, "module": problem["module"], "problem_id": problem["id"] }))?;
     Ok(())
+}
+
+/// Whether the item a report rests on has not changed since `at` (every upsert or update stamps it).
+fn observed_before(c: &Connection, item_id: Option<&str>, at: Option<i64>) -> R<bool> {
+    let (Some(item), Some(at)) = (item_id, at) else { return Ok(false) };
+    let updated: Option<i64> = optional(c.query_row("SELECT updated_at FROM items WHERE id = ?1", params![item], |r| r.get(0)))?;
+    Ok(updated.map_or(false, |u| u <= at))
 }
 
 /// problem.report: a detector saw a problem, risk or opportunity. Known fingerprints update the
@@ -355,7 +384,10 @@ pub fn problem_report(tx: &mut Tx, p: P) -> R<Value> {
         let reopen = match status.as_str() {
             // A solution that prepared the owner (a plan, a draft) leaves the situation in place
             // until they act: seeing it again is expected, not a recurrence.
-            "resolved" => e["plan"]["persists"] != true,
+            // A detector re-reading the item it saw before the resolution has observed nothing
+            // new (a connector that has not synced since CI passed, say): that is not the problem
+            // coming back. A real recurrence arrives with a fresh observation.
+            "resolved" => e["plan"]["persists"] != true && !observed_before(tx.c, p.opt_str("item_id"), e["resolved_at"].as_i64())?,
             "failed" => e["next_check"].as_i64().map_or(true, |t| t <= tx.now),
             "cleared" => true, // it went away before Operator acted, and is back
             _ => false, // dismissed: the owner said no
@@ -446,6 +478,15 @@ pub fn problem_transition(tx: &mut Tx, p: P) -> R<Value> {
     let from = pb["status"].as_str().unwrap_or_default().to_string();
     if !allowed(&from, to) {
         return Err(RpcError::bad(format!("a problem cannot go from {from} to {to}")));
+    }
+    if to == "resolved" {
+        let v = p.get("verification").filter(|v| !v.is_null()).unwrap_or(&pb["verification"]);
+        if !world_evidence(v) {
+            return Err(RpcError::bad(format!(
+                "a problem is resolved only on evidence from the world (a passing {} check): a plan, a draft, a report or an agent's claim prepares it, which is status prepared",
+                WORLD_CHECKS.join(", ")
+            )));
+        }
     }
     let next_check = p.opt_i64("next_check");
     let monitor = if to == "resolved" { Some(tx.now + p.i64_or("monitor_ms", 14 * 86_400_000).clamp(0, 365 * 86_400_000)) } else { None };
@@ -576,8 +617,7 @@ pub fn skill_put(tx: &mut Tx, p: P) -> R<Value> {
     if !["active", "proposed"].contains(&status) {
         return Err(RpcError::bad("a new skill version is active or proposed"));
     }
-    let text = [p.json_text("steps"), p.json_text("prerequisites"), p.json_text("recovery")].iter().flatten().cloned().collect::<Vec<_>>().join(" ");
-    if crate::store::memory::looks_secret(&text) {
+    if ["steps", "prerequisites", "recovery"].iter().any(|k| p.get(k).map_or(false, crate::store::memory::holds_secret)) {
         return Err(RpcError::bad("skills cannot contain secrets"));
     }
     let version: i64 = tx.c.query_row("SELECT COALESCE(MAX(version), 0) + 1 FROM skills WHERE id = ?1", params![id], |r| r.get(0))?;
@@ -652,9 +692,12 @@ pub fn skill_set_status(tx: &mut Tx, p: P) -> R<Value> {
 
 // --------------------------------------------------------------------------------- outcomes
 
-pub const OUTCOME_KINDS: [&str; 10] = [
+pub const OUTCOME_KINDS: [&str; 14] = [
     "resolved", "failed", "recurred", "missed_deadline", "interruption", "interruption_unnecessary", "saving", "automation_created",
     "automation_run", "preference",
+    // v16: preparation and execution apart from resolution; the owner having to step in; a saving
+    // confirmed afterwards by authoritative evidence (a refund on the statement, a lower charge).
+    "prepared", "executed", "intervention", "confirmed",
 ];
 
 pub fn outcome_record(tx: &mut Tx, p: P) -> R<Value> {
@@ -675,15 +718,33 @@ pub fn outcome_record(tx: &mut Tx, p: P) -> R<Value> {
 }
 
 fn period(c: &Connection, from: i64, to: i64) -> R<Value> {
-    let rows: Vec<(String, Option<String>, Option<f64>, Option<f64>, i64, Option<String>)> = c
-        .prepare("SELECT kind, module, minutes_saved, money_saved, autonomous, data FROM outcomes WHERE at >= ?1 AND at < ?2")?
-        .query_map(params![from, to], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
+    type Row = (String, Option<String>, Option<f64>, Option<f64>, i64, Option<String>, Option<f64>, Option<f64>, String);
+    let rows: Vec<Row> = c
+        .prepare(
+            "SELECT kind, module, minutes_saved, money_saved, autonomous, data, minutes_confirmed, money_confirmed, COALESCE(problem_id, 'outcome:' || id)
+             FROM outcomes WHERE at >= ?1 AND at < ?2",
+        )?
+        .query_map(params![from, to], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)))?
         .collect::<Result<_, _>>()?;
     let mut counts: BTreeMap<String, i64> = BTreeMap::new();
     let mut modules: BTreeMap<String, (i64, i64, f64, f64)> = BTreeMap::new();
     let (mut minutes, mut money, mut auto_tried, mut auto_ok, mut recurred_within) = (0.0, 0.0, 0, 0, 0);
-    for (kind, module, mins, cash, autonomous, data) in rows {
+    let (mut minutes_confirmed, mut money_confirmed, mut exec_auto, mut exec_auto_ok) = (0.0, 0.0, 0, 0);
+    let mut avoided = std::collections::HashSet::new();
+    for (kind, module, mins, cash, autonomous, data, mins_ok, cash_ok, subject) in rows {
         *counts.entry(kind.clone()).or_default() += 1;
+        minutes_confirmed += mins_ok.unwrap_or(0.0);
+        money_confirmed += cash_ok.unwrap_or(0.0);
+        let d = parse_json(data.clone());
+        if autonomous == 1 && ["resolved", "executed"].contains(&kind.as_str()) && d["rule"].is_string() {
+            avoided.insert(subject); // done under a standing rule the owner wrote, without asking them: once per problem
+        }
+        if kind == "executed" && autonomous == 1 {
+            exec_auto += 1;
+            if d["verified"] == true {
+                exec_auto_ok += 1;
+            }
+        }
         let m = modules.entry(module.unwrap_or_else(|| "other".into())).or_insert((0, 0, 0.0, 0.0));
         if ["resolved", "automation_run", "saving"].contains(&kind.as_str()) {
             minutes += mins.unwrap_or(0.0);
@@ -740,16 +801,30 @@ fn period(c: &Connection, from: i64, to: i64) -> R<Value> {
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     let count = |k: &str| *counts.get(k).unwrap_or(&0);
+    // Every question put to the owner is an interruption, whether the engine asked before acting
+    // or an agent's action needed approval under the owner's policy.
+    let asked: i64 = c.query_row("SELECT COUNT(*) FROM approvals WHERE created_at >= ?1 AND created_at < ?2", params![from, to], |r| r.get(0))?;
+    let interruptions = asked.max(count("interruption"));
     let rate = |a: i64, b: i64| if b > 0 { json!(((a as f64 / b as f64) * 1000.0).round() / 1000.0) } else { Value::Null };
+    let round1 = |x: f64| (x * 10.0).round() / 10.0;
+    let round2 = |x: f64| (x * 100.0).round() / 100.0;
     Ok(json!({
         "from": from, "to": to,
-        "time_saved_minutes": (minutes * 10.0).round() / 10.0,
-        "money_saved": (money * 100.0).round() / 100.0,
+        "time_saved_minutes": round1(minutes),
+        "money_saved": round2(money),
+        // Estimates come from playbooks and models; confirmed savings from evidence or the owner.
+        "time_saved": { "estimated": round1(minutes), "confirmed": round1(minutes_confirmed) },
+        "money": { "estimated": round2(money), "confirmed": round2(money_confirmed) },
+        "stages": { "prepared": count("prepared"), "executed": count("executed"), "resolved": count("resolved") },
+        "human_interventions": count("interruption") + count("intervention"),
+        "interruptions_avoided": avoided.len(),
+        "autonomous_executions": { "attempted": exec_auto, "verified": exec_auto_ok, "rate": rate(exec_auto_ok, exec_auto) },
         "problems_resolved": count("resolved"),
         "problems_failed": count("failed"),
         "missed_deadlines": missed.len(), "late_deadlines": late, "missed": missed.into_iter().take(10).collect::<Vec<_>>(),
         "task_reliability": { "finished": finished, "completed": completed, "verified": verified, "rate": rate(completed, finished), "verified_rate": rate(verified, finished) },
-        "interruptions": count("interruption"), "unnecessary_interruptions": count("interruption_unnecessary"),
+        "interruptions": interruptions, "unnecessary_interruptions": count("interruption_unnecessary"),
+        "interruptions_by": { "engine": count("interruption"), "agents": interruptions - count("interruption") },
         "recurring_failures": recurred_within, "recurrences": count("recurred"),
         "autonomous": { "attempted": auto_tried, "succeeded": auto_ok, "rate": rate(auto_ok, auto_tried) },
         "automations_created": count("automation_created"),

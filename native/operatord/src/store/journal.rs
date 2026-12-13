@@ -151,14 +151,16 @@ pub fn mark_uncertain(tx: &mut Tx, task_id: &str) -> R<usize> {
     Ok(ids.len())
 }
 
+/// journal.list: by task, status, and idempotency-key prefix (the actions the engine ran for a problem).
 pub fn list(c: &Connection, p: P) -> R<Value> {
     let limit = p.i64_or("limit", 200).clamp(1, 1000);
     let rows: Vec<Value> = c
         .prepare(&format!(
             "SELECT {COLS} FROM actions WHERE (?1 IS NULL OR task_id = ?1) AND (?2 IS NULL OR status = ?2)
+               AND (?4 IS NULL OR substr(idempotency_key, 1, length(?4)) = ?4)
              ORDER BY created_at, rowid LIMIT ?3"
         ))?
-        .query_map(params![p.opt_str("task_id"), p.opt_str("status"), limit], row)?
+        .query_map(params![p.opt_str("task_id"), p.opt_str("status"), limit, p.opt_str("key_prefix")], row)?
         .collect::<Result<_, _>>()?;
     Ok(json!(rows))
 }
