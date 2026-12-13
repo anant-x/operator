@@ -220,6 +220,12 @@ export async function runShell({
     'browser.show': async () => { if (!browser) throw Error('Browser automation is unavailable.'); const s = await browser.show(); updates.updater.extensionId = browser.extensionId; return s; },
     'browser.hide': async () => { if (!browser) throw Error('Browser automation is unavailable.'); return browser.hide(); },
     'browser.stop': async () => { if (browser) await browser.stop(); return browser?.status() || null; },
+    'mcp.self': () => {
+      // How another AI tool starts Operator's MCP server: this app's Node and the bundled script.
+      const script = fileURLToPath(new URL('../core/mcpServer.js', import.meta.url));
+      const daemonEnv = env.OPERATOR_DAEMON_DIR ? { OPERATOR_DAEMON_DIR: env.OPERATOR_DAEMON_DIR } : undefined;
+      return { command: process.execPath, args: [script], ...(daemonEnv ? { env: daemonEnv } : {}) };
+    },
     'browser.profiles': () => profiles.list(),
     'browser.profiles.open': ({ name, url } = {}) => { if (halted) throw Error('Operator is stopped. Resume it first.'); return profiles.show(name, { url }); },
     'browser.profiles.close': ({ name } = {}) => profiles.hide(name),

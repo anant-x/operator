@@ -55,6 +55,7 @@ section.block > h2 .right { margin-left: auto; font-weight: 400; }
 .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: var(--s-6); align-items: start; }
 .muted { color: var(--text-3); } .soft { color: var(--text-2); }
 .code { font: var(--t-sm) var(--font-code); color: var(--text-2); }
+pre.code { margin: 0; padding: var(--s-3) var(--s-4); background: var(--surface); border: 1px solid var(--line-soft); border-radius: var(--r-row); overflow-x: auto; white-space: pre; max-width: 760px; }
 .empty { color: var(--text-3); padding: var(--s-4) 0; max-width: var(--measure); }
 .empty b { color: var(--text-2); font-weight: 500; }
 

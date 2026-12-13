@@ -10,7 +10,7 @@ const CONNECTOR_STATE = { ok: 'up to date', partial: 'partly updated', error: 'f
 
 export async function mount(view, ctx) {
   const { openDrawer, closeDrawer } = await import('../ui.js');
-  const routing = el('div'), keys = el('div'), stats = el('div'), local = el('div'), mcpBox = el('div'), browserBox = el('div'), profilesBox = el('div'), accounts = el('div');
+  const routing = el('div'), keys = el('div'), stats = el('div'), local = el('div'), mcpBox = el('div'), browserBox = el('div'), profilesBox = el('div'), selfBox = el('div'), accounts = el('div');
   let alive = true;
 
   function keySheet(p) {
@@ -93,6 +93,19 @@ export async function mount(view, ctx) {
     }), el('p', { class: 'muted', style: { fontSize: 'var(--t-sm)' } }, 'Sign in to sites here once; browser agents reuse the session in isolated tabs. It runs without a window unless a task needs you to see it.'));
   }
 
+  async function renderSelf() {
+    const me = await ctx.rpc('mcp.self').catch(() => null);
+    if (!alive || !me) return;
+    const config = JSON.stringify({ mcpServers: { operator: me } }, null, 2);
+    const withMemory = JSON.stringify({ mcpServers: { operator: { ...me, args: [...me.args, '--allow-memory'] } } }, null, 2);
+    const code = el('pre', { class: 'code', tabindex: '0', 'aria-label': 'MCP configuration' }, config);
+    fill(selfBox, el('p', { class: 'soft', style: { marginTop: 0 } }, 'Other AI tools, such as AI Council, can give Operator tasks through MCP. They can create tasks and read their status; they cannot approve anything, change your rules or stop Operator. Add this to the tool\'s MCP configuration:'),
+      code,
+      el('div', { class: 'inline', style: { marginTop: '8px' } },
+        btn('Copy', () => navigator.clipboard.writeText(code.textContent).then(() => toast('Copied')), 'small'),
+        el('label', { class: 'inline', style: { fontSize: 'var(--t-sm)' } }, el('input', { type: 'checkbox', class: 'switch', onchange: (e) => { code.textContent = e.target.checked ? withMemory : config; } }), 'Let it search what Operator remembers about you')));
+  }
+
   async function renderProfiles() {
     const list = await ctx.rpc('browser.profiles').catch(() => null);
     if (!alive) return;
@@ -127,7 +140,7 @@ export async function mount(view, ctx) {
     section('Routing', routing), section('AI providers', keys), section('Measured performance', stats, { sub: 'last 7 days' }),
     el('div', { class: 'cols' }, section('Local models', local), section('Agent browser', browserBox)),
     section('Browser profiles', profilesBox, { sub: 'sign-ins that browser agents can use' }),
-    section('MCP servers', mcpBox), section('Accounts', accounts)));
-  await Promise.all([renderProviders(), renderMcp(), renderBrowser(), renderProfiles(), renderAccounts()]);
+    section('MCP servers', mcpBox), section('Use Operator from other AI tools', selfBox), section('Accounts', accounts)));
+  await Promise.all([renderProviders(), renderMcp(), renderBrowser(), renderProfiles(), renderSelf(), renderAccounts()]);
   return { unmount() { alive = false; } };
 }
