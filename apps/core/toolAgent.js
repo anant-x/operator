@@ -245,6 +245,7 @@ export class ToolAgent {
           act: (kind, intent, fn, o) => ctx.act(kind, intent, fn, o),
           reconcile: (id, outcome, evidence) => ctx.reconcile(id, outcome, evidence),
           verified: (id, ok, evidence) => (ok && ctx.confirm ? ctx.confirm(id, evidence) : null),
+          prior: async (k) => (ctx.prior ? ctx.prior(k) : null),
         });
         if (!r.read) this.actionResults.push({ action, ok: r.ok, verified: Boolean(r.verification?.ok), detail: r.verification?.detail || null, evidence: r.verification?.evidence || null, duplicate: Boolean(r.duplicate) });
         const head = r.read ? '' : r.verification?.ok ? `Done and confirmed: ${r.verification.detail}${r.duplicate ? ' (already done earlier; not repeated)' : ''}\n`

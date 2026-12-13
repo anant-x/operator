@@ -13,6 +13,11 @@
 //     host) is restarted. Every scenario has ground truth, and a problem called resolved before the
 //     world confirmed it counts as a false resolution. Exits 1 on any mismatch or false resolution.
 //
+//   node scripts/evaluate-week.js --real-models [--out DIR]
+//     The same week with the owner's configured models (keys from the keychain or environment)
+//     doing the agents' work and the checking instead of scripts: the ground truth, the faults
+//     and the false-resolution rule are unchanged, so it measures whether real models get there.
+//
 //   node scripts/evaluate-week.js --real [--days 7] [--every 60] [--file PATH]
 //     The owner's own Operator, watched for a week (run it on the machine Operator runs on). Every
 //     --every minutes it records the daemon's health, the engine's ticks and errors, problems by
@@ -51,6 +56,8 @@ async function accelerated() {
   const mods = await Promise.all(['development', 'schedule', 'communication', 'finance', 'university'].map((m) => import(`../apps/core/intelligence/modules/${m}.js`).then((x) => x.default)));
   const byName = Object.fromEntries(mods.map((m) => [m.name, m]));
   if (!daemonBinary()) { console.error('operatord is not built: cargo build --release in native/operatord'); process.exit(2); }
+  const REAL_MODELS = flag('real-models');
+  const WAIT = REAL_MODELS ? 6 * MIN : MIN;
 
   const d = await startDaemon();
   const home = await mkdtemp(join(tmpdir(), 'op-week-'));
@@ -86,13 +93,23 @@ async function accelerated() {
       return { toolCalls: [call('task_complete', { summary: 'Replied', evidence: v.lastText })] };
     }
     if (/The owner was charged twice by/.test(v.goal)) {
-      if (v.step === 0) return { toolCalls: [call('app_action', { action: 'gmail.send', input: { to: 'help@campusbooks.example', subject: 'Refund request: duplicate charge',
-        body: `Hello, I was charged $45.50 twice (${ymd(6)} and ${ymd(5)}). Please refund the duplicate charge. Thank you.` } })] };
+      // Like a model would, it tries again when the send did not come back confirmed.
+      if (v.step === 0 || (v.step === 1 && !/Done and confirmed/.test(v.lastText))) return { toolCalls: [call('app_action', { action: 'gmail.send', input: { to: 'help@campusbooks.example',
+        subject: 'Refund request: duplicate charge', body: `Hello, I was charged $45.50 twice (${ymd(6)} and ${ymd(5)}). Please refund the duplicate charge. Thank you.` } })] };
       return { toolCalls: [call('task_complete', { summary: 'Asked the bookstore for a refund', evidence: v.lastText })] };
     }
     return { text: 'Blocked: this evaluation has no script for that task.' };
   });
-  const router = routerFor(agent, alpha, checker((v) => /Done and confirmed/.test(v.all)));
+  let router = routerFor(agent, alpha, checker((v) => /Done and confirmed/.test(v.all)));
+  if (REAL_MODELS) {
+    const { createRouter } = await import('../packages/providers/index.js');
+    router = await createRouter({ daemon: agent, env: process.env });
+    if (!Object.keys(router.providers || {}).length) {
+      console.error('--real-models needs a provider key (keychain or environment) or a local model');
+      await d.stop(); await gh.close(); await g.close();
+      process.exit(2);
+    }
+  }
   const worker = await toolWorker(agent, { router, home, capacity: 2, actions }).start();
 
   const statements = join(home, 'statements'), csv = join(statements, 'card.csv');
@@ -106,9 +123,12 @@ async function accelerated() {
   const scenarios = {}, world = {}, faults = [], log = [];
   const note = (day, text) => { log.push({ day, at: Date.now(), text }); if (!flag('quiet')) console.error(`day ${day}: ${text}`); };
   const expect = (s, fields) => { scenarios[s] = { ...(scenarios[s] || {}), ...fields }; };
-  const find = async (filter, status, timeoutMs = 60000, what = `a problem to be ${status}`) =>
+  const find = async (filter, status, timeoutMs = WAIT, what = `a problem to be ${status}`) =>
     until(async () => (await owner.call('problem.list', { status: [status], limit: 200 })).find(filter), { timeoutMs, everyMs: 150, message: what });
-  const pending = (category) => until(async () => (await owner.call('approval.list', { status: 'pending' })).find((a) => a.category === category), { timeoutMs: 60000, message: `a ${category} approval` });
+  const pending = (category) => until(async () => (await owner.call('approval.list', { status: 'pending' })).find((a) => a.category === category), { timeoutMs: WAIT, message: `a ${category} approval` });
+  // The bookstore's receipt in the owner's mail: where a model finds the address to write to.
+  g.state.addMessage({ threadId: 'receipt', from: 'Campus Bookstore <help@campusbooks.example>', subject: 'Your receipt from Campus Bookstore',
+    text: 'Thank you for your purchase of $45.50. Questions? Reply to this email.', date: Date.now() - 6 * DAY });
   const sent = () => [...g.state.messages.values()].filter((m) => m.labelIds.includes('SENT'));
   const startedAt = Date.now();
   let failure = null, before = null;
@@ -178,7 +198,7 @@ async function accelerated() {
     t0 = Date.now();
     const ask = await pending('send');
     expect('email_reply', { expected: 'reply sent in the conversation after the owner approves the exact text, resolved when delivered', asked_after_ms: Date.now() - t0,
-      approval_shows_text: /Yes, I will hand in the lab report by Friday/.test(ask.summary), nothing_sent_before_approval: sent().length === 0 });
+      approval_shows_text: (REAL_MODELS ? /lee@uni\.example/ : /Yes, I will hand in the lab report by Friday/).test(ask.summary), nothing_sent_before_approval: sent().length === 0 });
     await owner.call('approval.decide', { id: ask.id, approved: true });
     world.email_reply = Date.now();
     const rep = await find((p) => p.module === 'communication', 'resolved');
@@ -190,11 +210,18 @@ async function accelerated() {
     t0 = Date.now();
     const refundAsk = await pending('send');
     expect('duplicate_charge', { expected: 'refund requested with the owner\'s approval, resolved only when the refund is on the statement', asked_after_ms: Date.now() - t0,
-      approval_shows_text: /Refund request: duplicate charge/.test(refundAsk.summary) });
+      approval_shows_text: (REAL_MODELS ? /help@campusbooks\.example/ : /Refund request: duplicate charge/).test(refundAsk.summary) });
+    // Fault: Gmail sends the message but the answer is lost on the way back. Sending again would
+    // email the merchant twice; the journal makes the retry look in Sent first.
+    let lost = false;
+    g.state.loseAnswer = (method, path) => (method === 'POST' && path.endsWith('/messages/send') ? (lost = true) : false);
     await owner.call('approval.decide', { id: refundAsk.id, approved: true });
     const fin = await find((p) => p.module === 'finance' && p.plan?.stage === 'executed', 'prepared');
     const midweek = (await owner.call('outcomes.summary', { since: startedAt })).current;
-    expect('duplicate_charge', { option: fin.plan.option_id, id: fin.id, held_until_statement: fin.status === 'prepared', money_confirmed_before_refund: midweek.money?.confirmed ?? null });
+    const toMerchant = sent().filter((m) => /campusbooks/.test(m.sentHeaders?.to || '')).length;
+    faults.push({ day: 4, fault: 'Gmail sent the refund request but its answer was lost', answer_lost: lost, emails_to_merchant: toMerchant, no_duplicate: lost && toMerchant === 1 });
+    expect('duplicate_charge', { option: fin.plan.option_id, id: fin.id, held_until_statement: fin.status === 'prepared', money_confirmed_before_refund: midweek.money?.confirmed ?? null,
+      emails_to_merchant: toMerchant });
     note(4, `duplicate charge: ${fin.plan.option_id} sent; money not back yet, so not resolved`);
     g.state.addMessage({ threadId: 't1', from: 'Prof. Lee <lee@uni.example>', subject: 'Re: Lab report', text: 'Great, thanks.' });
     const answered = await until(async () => { await engine.detect(byName.communication); return (await owner.call('item.list', { status: ['done'], limit: 200 })).find((i) => i.external_id === 'awaiting:t1'); },
@@ -245,6 +272,9 @@ async function accelerated() {
   const problems = await owner.call('problem.list', { status: ALL, limit: 500 }).catch(() => []);
   const summary = (await owner.call('outcomes.summary', { since: startedAt }).catch(() => null))?.current || null;
   const journal = await owner.call('journal.list', { limit: 1000 }).catch(() => []);
+  const waitingOnOwner = (await owner.call('approval.list', { status: 'pending' }).catch(() => [])).map((a) => ({ category: a.category, summary: String(a.summary).slice(0, 160) }));
+  const unfinished = (await owner.call('task.list', { limit: 200 }).catch(() => [])).filter((t) => !['completed', 'failed', 'cancelled'].includes(t.status))
+    .map((t) => ({ kind: t.kind, status: t.status, goal: String(t.goal).slice(0, 100) }));
   const changes = journal.filter((a) => a.kind?.startsWith('action.') && ['verified', 'done', 'succeeded'].includes(a.status));
   const scenarioOf = { development: 'github_ci', schedule: 'calendar_conflict', communication: 'email_reply', finance: 'duplicate_charge', university: 'assignment' };
   const falseResolutions = problems.filter((p) => p.status === 'resolved' && (!worldBacked(p) || !world[scenarioOf[p.module]] || p.resolved_at < world[scenarioOf[p.module]]))
@@ -253,7 +283,7 @@ async function accelerated() {
     github_ci: (s) => s.option === 'fix_checks' && s.held_while_ci_running && s.pushed && s.fix_in_remote && s.resolved,
     calendar_conflict: (s) => s.option === 'move' && s.held_until_feed && s.moved_own_event && s.clear_of_meeting && s.others_untouched && s.resolved,
     email_reply: (s) => s.option === 'reply' && s.approval_shows_text && s.nothing_sent_before_approval && s.sent_in_thread === 1 && s.resolved && s.answer_noticed,
-    duplicate_charge: (s) => s.option === 'request_refund' && s.approval_shows_text && s.held_until_statement && s.money_confirmed_before_refund === 0 && s.resolved,
+    duplicate_charge: (s) => s.option === 'request_refund' && s.approval_shows_text && s.held_until_statement && s.money_confirmed_before_refund === 0 && s.emails_to_merchant === 1 && s.resolved,
     assignment: (s) => s.option === 'study_sessions' && s.questions === 0 && s.sessions >= 2 && s.booked === s.sessions && s.before_deadline && s.separate_days && s.held_until_handed_in && s.resolved,
   };
   for (const [k, ok] of Object.entries(want)) expect(k, { pass: Boolean(scenarios[k] && ok(scenarios[k])) });
@@ -264,19 +294,22 @@ async function accelerated() {
     verified_changes_in_journal: changes.length,
   };
   const report = {
-    mode: 'accelerated', note: 'A scripted week of situations replayed in minutes under the real daemon, engine, modules, agents, policies and checks; models are scripted and outside services are fakes. Not seven days of elapsed time.',
+    mode: 'accelerated', note: `A scripted week of situations replayed in minutes under the real daemon, engine, modules, agents, policies and checks; ${REAL_MODELS ? 'real models do the agents\' work and the checking' : 'models are scripted'} and outside services are fakes. Not seven days of elapsed time.`,
     duration_ms: Date.now() - startedAt, failure,
     scenarios, faults, false_resolutions: falseResolutions,
-    unexpected_agent_tasks: asked.filter((a) => a.by === 'agent' && !/\(repository |Answer the email conversation|The owner was charged twice/.test(a.what)),
+    models: REAL_MODELS ? `real: ${Object.keys(router.providers).join(', ')}` : 'scripted',
+    model_cost_usd: REAL_MODELS ? Object.values((await owner.call('metrics.summary', {}).catch(() => ({}))).providers || {}).reduce((x, p) => x + (p.cost_usd || 0), 0) : 0,
+    unexpected_agent_tasks: REAL_MODELS ? [] : asked.filter((a) => a.by === 'agent' && !/\(repository |Answer the email conversation|The owner was charged twice/.test(a.what)),
     engine_research_calls: asked.filter((a) => a.by === 'engine').length,
     side_effects: sideEffects,
     outcomes: summary,
     engine_errors: engine.status.errors,
+    waiting_on_owner: waitingOnOwner, unfinished_tasks: unfinished,
     problems: problems.map((p) => ({ module: p.module, status: p.status, option: p.plan?.option_id || null, stage: p.plan?.stage || null, title: p.title })),
     log,
   };
   report.pass = !failure && falseResolutions.length === 0 && Object.values(scenarios).every((s) => s.pass) && report.unexpected_agent_tasks.length === 0
-    && faults.every((f) => f.problem_kept !== false && f.recorded_as_unclean !== false);
+    && faults.every((f) => f.problem_kept !== false && f.recorded_as_unclean !== false && f.no_duplicate !== false);
 
   await engine.stop().catch(() => {});
   await worker.stop({ graceMs: 500 }).catch(() => {});
@@ -291,11 +324,12 @@ function acceleratedMarkdown(r) {
   const lines = [
     `# Operator: a week of resolution (accelerated)`, '',
     `> ${r.note}`, '',
-    `**Result: ${r.pass ? 'PASS' : 'FAIL'}**${r.failure ? `: stopped early, ${r.failure}` : ''} in ${(r.duration_ms / 1000).toFixed(1)} s`, '',
+    `**Result: ${r.pass ? 'PASS' : 'FAIL'}**${r.failure ? `: stopped early, ${r.failure}` : ''} in ${(r.duration_ms / 1000).toFixed(1)} s; models: ${r.models}${r.model_cost_usd ? ` ($${r.model_cost_usd.toFixed(4)})` : ''}`, '',
     '| Scenario | Expected | Option | Resolved by | Passed |', '|---|---|---|---|---|',
     ...Object.entries(r.scenarios).map(([k, v]) => `| ${k} | ${v.expected || ''} | ${v.option || '-'} | ${(v.resolved_checks || []).filter((c) => c[1]).map((c) => c[0]).join(', ') || '-'} | ${yes(v.pass)} |`),
     '', `**False resolutions: ${r.false_resolutions.length}** (a problem called resolved without a passing world check, or before the world made it true)`,
-    '', '## Faults', ...r.faults.map((f) => `- day ${f.day}: ${f.fault}; ${f.engine_ticking_again_after_ms ?? f.first_tick_after_ms} ms to the engine's next tick${f.problem_kept === undefined ? '' : `; waiting problem kept: ${yes(f.problem_kept)}; crash recorded: ${yes(f.recorded_as_unclean)}`}`),
+    '', '## Faults', ...r.faults.map((f) => `- day ${f.day}: ${f.fault}; ` + (f.no_duplicate !== undefined ? `emails to the merchant: ${f.emails_to_merchant}; settled from Sent without a duplicate: ${yes(f.no_duplicate)}`
+      : `${f.engine_ticking_again_after_ms ?? f.first_tick_after_ms} ms to the engine's next tick${f.problem_kept === undefined ? '' : `; waiting problem kept: ${yes(f.problem_kept)}; crash recorded: ${yes(f.recorded_as_unclean)}`}`)),
     '', '## Side effects', `- emails sent: ${r.side_effects.emails_sent} (expected ${r.side_effects.emails_expected})`, `- commits pushed to the pull request: ${r.side_effects.pushes_to_pull_request}`,
     `- study sessions on the calendar: ${r.side_effects.calendar_events_added}`, `- verified changes in the journal: ${r.side_effects.verified_changes_in_journal}`,
     '', '## Outcomes the daemon recorded',
@@ -307,6 +341,8 @@ function acceleratedMarkdown(r) {
     `- autonomous executions: ${s.autonomous_executions ? `${s.autonomous_executions.verified}/${s.autonomous_executions.attempted} verified` : '-'}`,
     ...(r.unexpected_agent_tasks.length ? ['', '## Tasks the week did not expect', ...r.unexpected_agent_tasks.map((a) => `- ${a.what}`)] : []),
     ...(r.engine_errors?.length ? ['', '## Engine errors', ...r.engine_errors.map((e) => `- ${e.where}: ${e.error}`)] : []),
+    ...(r.waiting_on_owner?.length ? ['', '## Still waiting for the owner', ...r.waiting_on_owner.map((a) => `- ${a.category}: ${a.summary}`)] : []),
+    ...(r.unfinished_tasks?.length ? ['', '## Unfinished tasks', ...r.unfinished_tasks.map((t) => `- ${t.kind} (${t.status}): ${t.goal}`)] : []),
   ];
   return lines.join('\n') + '\n';
 }

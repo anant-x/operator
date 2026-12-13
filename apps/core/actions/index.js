@@ -171,8 +171,15 @@ export class ActionRunner {
     const api = def.api || this.apis[def.connector];
     if (def.read) return { ok: true, result: await def.run(api, input, this, env), verification: null, read: true };
     const req = await def.authorize(api, input, this);
-    await env.authorize({ app: def.connector, ...req, summary: String(req.summary).slice(0, 900) });
+    const ask = () => env.authorize({ app: def.connector, ...req, summary: String(req.summary).slice(0, 900) });
     const key = `${env.key}:${name}:${digest(def.key ? def.key(input) : input)}`;
+    // An earlier attempt of this exact action that succeeded, or whose answer was lost: it was
+    // authorized then, and it is settled from the application's records without asking the owner
+    // again (a yes or no about something that may already have happened means nothing). Only if
+    // the application shows it never happened is the owner asked before it is done.
+    const prior = env.prior ? await Promise.resolve().then(() => env.prior(key)).catch(() => null) : null;
+    let asked = false;
+    if (!['succeeded', 'verified', 'skipped', 'executing', 'uncertain'].includes(prior?.status)) { await ask(); asked = true; }
     const intent = { describe: String(req.summary).slice(0, 300), action: name, input: redact(input) };
     let verification = null;
     const verify = async (result) => {
@@ -201,7 +208,8 @@ export class ActionRunner {
           return { ok: verification.ok, result: r.result ?? null, verification, reconciled: 'happened' };
         }
         if (r.outcome !== 'not_happened') throw e;
-        // Not done: the journal lets the action run again.
+        // Not done: the journal lets the action run again, as a new change the owner authorizes.
+        if (!asked) { await ask(); asked = true; }
       }
     }
     throw new ApiError(`${name} could not be settled`);
@@ -287,5 +295,12 @@ export function engineEnv(client, { key, problemId, kind, option = null, summary
     },
     reconcile: (id, outcome, evidence) => client.call('journal.reconcile', { id, outcome, evidence }),
     verified: (id, ok, evidence) => client.call('journal.verify', { id, verified: ok, evidence, by: worker }),
+    prior: (k) => priorAction(client, k),
   };
+}
+
+/** The journal's record of an action with exactly this idempotency key, or null. */
+export async function priorAction(client, key) {
+  const list = await client.call('journal.list', { key_prefix: key, limit: 20 });
+  return list.find((a) => a.idempotency_key === key) || null;
 }

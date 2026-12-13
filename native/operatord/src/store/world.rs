@@ -114,7 +114,7 @@ fn upsert_one(tx: &mut Tx, p: P) -> R<Value> {
         None => None,
     };
     if let Some(m) = &attrs {
-        if m.values().any(|v| crate::store::memory::looks_secret(&v.to_string())) {
+        if crate::store::memory::holds_secret(&Value::Object(m.clone())) {
             return Err(RpcError::bad("entity attributes cannot hold secrets"));
         }
     }

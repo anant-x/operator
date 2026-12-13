@@ -249,6 +249,16 @@ test('Gmail: a reply goes only to someone already in the conversation and is con
   const settled = await runner.run('gmail.send_reply', { thread_id: 't2', body: 'Monday suits me, thank you.' }, env2);
   assert.equal(settled.reconciled, 'happened');
   assert.equal([...g.state.messages.values()].filter((m) => m.threadId === 't2' && m.labelIds.includes('SENT')).length, 1);
+  assert.equal(env2.asked.length, 1, 'the owner approved it once; settling whether it went out asks nothing again');
+
+  // Refused before anything happened: running it again is a new action, and the owner is asked again.
+  const env3 = memoryEnv({ key: 'reply-3' });
+  g.state.addThread({ id: 't3', messages: [{ from: 'lab@uni.example', subject: 'Samples', text: 'Can you bring them Friday?' }] });
+  g.state.failNext = { method: 'POST', path: '/messages/send', status: 500 };
+  await assert.rejects(runner.run('gmail.send_reply', { thread_id: 't3', body: 'Yes, Friday.' }, env3));
+  await runner.run('gmail.send_reply', { thread_id: 't3', body: 'Yes, Friday.' }, env3);
+  assert.equal(env3.asked.length, 2);
+  assert.equal([...g.state.messages.values()].filter((m) => m.threadId === 't3' && m.labelIds.includes('SENT')).length, 1);
 });
 
 test('Google sign-in: the access token is refreshed from the stored refresh token, cached in memory, and dropped on a 401', async (t) => {

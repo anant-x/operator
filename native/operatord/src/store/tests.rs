@@ -462,6 +462,25 @@ fn secret_detection_is_specific() {
 }
 
 #[test]
+fn numbers_are_never_mistaken_for_card_numbers_but_secrets_in_text_are_refused() {
+    let mut c = conn();
+    // A millisecond timestamp that happens to pass the Luhn check (one in ten do).
+    let when = 1_797_338_614_902_i64;
+    assert!(memory::looks_secret(&when.to_string()), "as text it has the shape of a card number");
+    let course = json!({ "type": "course", "name": "CS 101", "source": "intelligence", "attrs": { "open_deadlines": 1, "next_deadline": when, "dates": [when] } });
+    assert_eq!(ok(&mut c, world::upsert, course)["entity"]["attrs"]["next_deadline"], when);
+    for attrs in [json!({ "note": "pay with 4111-1111-1111-1111" }), json!({ "pin": "4821" }), json!({ "login": { "password": "hunter2" } }), json!({ "keys": ["ghp_abcdefghijklmnopqrstuvwxyz"] })] {
+        let err = call(&mut c, world::upsert, json!({ "type": "project", "name": "x", "source": "intelligence", "attrs": attrs.clone() })).unwrap_err();
+        assert!(err.message.contains("secrets"), "{attrs}: {}", err.message);
+    }
+    // Skills too: a step's numbers are not card numbers; a step's text may not hold a secret.
+    let skill = |steps: Value| json!({ "name": "Plan study sessions", "module": "university", "steps": steps, "verification": [{ "type": "tasks" }] });
+    ok(&mut c, intel::skill_put, skill(json!([{ "kind": "research", "goal": "Plan", "input": { "due_at": when } }])));
+    let err = call(&mut c, intel::skill_put, skill(json!([{ "kind": "research", "goal": "Log in with password: hunter22" }]))).unwrap_err();
+    assert!(err.message.contains("secrets"), "{}", err.message);
+}
+
+#[test]
 fn a_worker_that_said_goodbye_leases_nothing_until_it_registers_again() {
     let mut c = conn();
     ok(&mut c, workers::register, json!({ "id": "w1", "kinds": ["api"] }));
@@ -705,6 +724,46 @@ const BREAK_LAST_MIGRATION: &str =
     "DROP TABLE objectives; DROP TABLE problems; DROP TABLE skills; DROP TABLE outcomes; CREATE VIEW outcomes AS SELECT 1 AS id;";
 #[cfg(feature = "update-test")]
 const BREAK_LAST_MIGRATION: &str = "DROP TABLE update_probe; CREATE VIEW update_probe AS SELECT 1 AS id;";
+
+/// What v15 (schema 6) left on the owner's disk, made from this build's database by taking away
+/// migration 7, with rows in the tables that migration changes.
+#[cfg(not(feature = "update-test"))]
+const V15_SHAPE: &str = "DROP TABLE connectors;
+    ALTER TABLE outcomes DROP COLUMN minutes_confirmed; ALTER TABLE outcomes DROP COLUMN money_confirmed; ALTER TABLE outcomes DROP COLUMN evidence;
+    ALTER TABLE authz_log DROP COLUMN amount; ALTER TABLE authz_log DROP COLUMN currency;";
+
+#[cfg(not(feature = "update-test"))]
+#[test]
+fn a_v15_database_with_its_history_moves_to_v16_without_losing_anything() {
+    let dir = std::env::temp_dir().join(format!("opd-v15-{}", crate::util::new_id("t")));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("operator.db");
+    let now = crate::util::now_ms();
+    {
+        let mut c = Connection::open(&path).unwrap();
+        db::migrate(&mut c).unwrap();
+        c.execute_batch(V15_SHAPE).unwrap();
+        c.pragma_update(None, "user_version", 6).unwrap();
+        c.execute("INSERT INTO outcomes (at, kind, module, minutes_saved, money_saved, autonomous) VALUES (?1, 'resolved', 'finance', 15, 20.0, 1)", params![now]).unwrap();
+        c.execute("INSERT INTO authz_log (at, category, decision, summary) VALUES (?1, 'send', 'allow', 'Reply to Lee')", params![now]).unwrap();
+    }
+    let mut c = Connection::open(&path).unwrap();
+    assert_eq!(db::schema_version(&c).unwrap(), 6);
+    assert_eq!(db::migrate(&mut c).unwrap(), db::SCHEMA_VERSION);
+    assert_eq!(db::schema_version(&c).unwrap(), 7);
+    // v15's history is all there; what v15 never knew is unknown, not invented.
+    let s = w(&mut c, |tx| intel::outcomes_summary(tx.c, P(&json!({ "since": now - 86_400_000 })))).unwrap()["current"].clone();
+    assert_eq!(s["problems_resolved"], 1);
+    assert_eq!((s["time_saved"]["estimated"].as_f64(), s["time_saved"]["confirmed"].as_f64()), (Some(15.0), Some(0.0)));
+    assert_eq!((s["money"]["estimated"].as_f64(), s["money"]["confirmed"].as_f64()), (Some(20.0), Some(0.0)));
+    let (amount, summary): (Option<f64>, String) = c.query_row("SELECT amount, summary FROM authz_log", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!((amount, summary.as_str()), (None, "Reply to Lee"));
+    // And v16's new parts work on it.
+    let n: i64 = c.query_row("SELECT COUNT(*) FROM connectors", [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 0);
+    drop(c);
+    let _ = std::fs::remove_dir_all(&dir);
+}
 
 // ------------------------------------------------------------------ v15: world model and problems
 

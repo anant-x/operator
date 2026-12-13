@@ -617,8 +617,7 @@ pub fn skill_put(tx: &mut Tx, p: P) -> R<Value> {
     if !["active", "proposed"].contains(&status) {
         return Err(RpcError::bad("a new skill version is active or proposed"));
     }
-    let text = [p.json_text("steps"), p.json_text("prerequisites"), p.json_text("recovery")].iter().flatten().cloned().collect::<Vec<_>>().join(" ");
-    if crate::store::memory::looks_secret(&text) {
+    if ["steps", "prerequisites", "recovery"].iter().any(|k| p.get(k).map_or(false, crate::store::memory::holds_secret)) {
         return Err(RpcError::bad("skills cannot contain secrets"));
     }
     let version: i64 = tx.c.query_row("SELECT COALESCE(MAX(version), 0) + 1 FROM skills WHERE id = ?1", params![id], |r| r.get(0))?;

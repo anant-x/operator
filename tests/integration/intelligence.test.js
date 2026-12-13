@@ -118,7 +118,7 @@ test('a close deadline becomes a verified plan, a learned skill, an updated worl
 
   // The world model knows the owner takes the course.
   const course = (await owner.call('world.search', { query: 'CS 101', types: ['course'] }))[0];
-  assert.ok(course, 'course entity');
+  assert.ok(course, `course entity (engine errors: ${JSON.stringify(engine.status.errors)})`);
   assert.equal(course.attrs.open_deadlines, 1);
 
   // Seen again while the deadline is still open: the same problem, no second task.

@@ -1,10 +1,50 @@
-# Operator · 15.0.0
+# Operator · 16.0.0
 
 Your personal AI operator. **Autopilot** takes over your whole screen and works like you would, with the mouse and keyboard, across any app. Operator also runs browser tasks in dedicated tabs, plans and verifies file operations, inspects Mac apps by name, and checks Mail and Calendar.
 
-[Chrome extension](https://github.com/anant-x/operator/releases/download/v15.0.0/Operator-v15-extension.zip) · [Mac app (Apple silicon)](https://github.com/anant-x/operator/releases/download/v15.0.0/Operator-v15-mac-arm64.zip) · [Full project](https://github.com/anant-x/operator/releases/download/v15.0.0/Operator-v15.zip) · [All releases](https://github.com/anant-x/operator/releases) · [Run the tests](#verify-the-build)
+[Chrome extension](https://github.com/anant-x/operator/releases/download/v16.0.0/Operator-v16-extension.zip) · [Mac app (Apple silicon)](https://github.com/anant-x/operator/releases/download/v16.0.0/Operator-v16-mac-arm64.zip) · [Full project](https://github.com/anant-x/operator/releases/download/v16.0.0/Operator-v16.zip) · [All releases](https://github.com/anant-x/operator/releases) · [Run the tests](#verify-the-build)
 
-**Install the extension:** unzip it, open `chrome://extensions`, turn on Developer mode, choose **Load unpacked** and select the unzipped `Operator-v15-extension` folder (the one containing `manifest.json`). Autopilot needs the Mac app or the full project, because the extension alone cannot control your screen.
+**Install the extension:** unzip it, open `chrome://extensions`, turn on Developer mode, choose **Load unpacked** and select the unzipped `Operator-v16-extension` folder (the one containing `manifest.json`). Autopilot needs the Mac app or the full project, because the extension alone cannot control your screen.
+
+## Autonomous resolution (v16)
+
+v15 prepared solutions. v16 carries them out, and calls a problem solved only when the world shows it is. Every problem moves through **detected → prepared → executed → verified → resolved**, and the daemon refuses to mark one resolved without a passing check against the world. A generated file, a draft or an agent saying "done" never resolves anything; preparation is counted as preparation.
+
+Modules act through typed **application actions** (GitHub, Google Calendar, Gmail, and connectors Operator builds). The harness holds their credentials in the keychain; a model never sees a token. Each change is authorized by your policy at that moment, journaled once under a key, read back from the application, and settled from the application's own records if an answer is lost, so it is never repeated.
+
+| Problem | What Operator does | Resolved when |
+|---|---|---|
+| Your pull request's checks fail | Reads the failing logs, fixes the code in a working copy, runs the tests and pushes to the pull request's branch (under a `code.push` rule or your approval) | CI passes on the commit Operator pushed |
+| An issue assigned to you goes stale | Implements it on an `operator/*` branch and opens a pull request with CI green | The issue is closed or unassigned |
+| Two events overlap | Moves the event you organize, that nobody else attends and that matters less, to the nearest free time | The calendar shows no overlap |
+| A message needs an answer | Replies in the same conversation after you approve the exact text, then waits for the answer | The reply is delivered; the wait ends when they answer |
+| A duplicate charge | Emails the merchant a refund request you approve | The refund is on your statement: the confirmed saving |
+| A subscription price rise | Compares plans; with `finance.allowSubscriptionChanges`, makes the downgrade in your signed-in browser, stopping before anything that charges | A lower charge appears |
+| A night with nowhere to stay | With `travel.allowBooking` and `maxNightly`, books within the limit | The booking confirmation arrives |
+| An internship that fits | Prepares the application and applies by email (or the form, with `career.allowSubmit`), then follows up | A reply, or the application receipt |
+| An assignment due | Books study sessions at free times before the deadline, asking once for all of them | You hand it in |
+
+- **Money needs an explicit policy.** A payment or purchase is allowed only by a rule that names the merchants, a currency and a maximum amount, for a request that states its amount. Money is never approved in bulk, by a remembered approval or by a default.
+- **It builds the tools it lacks.** An agent that needs an application Operator cannot reach records the capability. An API, research or development agent then proposes a declarative connector. The daemon normalizes it (HTTPS, a public host, its own key, every change verified by a read). Operator tests it in isolation, never sending a request before your key is stored, and lists it in the Life tab. **Only you can enable it.** A generated connector cannot raise its own permissions or move to another host. The capability counts as acquired when the connector is enabled, not when a spec exists.
+- **It finds problems no module was written for.** Every few hours a model looks across your open items, goals, courses and failed tasks. A finding becomes a problem only if it cites records it was shown and is not already handled. Problems without a module get a plan the same way, and are resolved by the world as well.
+- **It learns from its forecasts.** Each module's predicted success is compared with what happened (Brier score). After five verdicts, plans are scaled by the module's calibration. Decisions from a scenario analysis are reviewed a month later against what followed.
+- **Honest numbers.** Time and money are reported as estimated *and* confirmed (from evidence or from you). Interruptions count every question you were asked, the engine's and the agents'. The Life tab shows work done in the world apart from work prepared.
+
+### Measuring it
+
+```bash
+npm run eval:week
+```
+
+This replays a week of these situations in under a minute under the real daemon, engine, modules, agents, policies and checks. The models are scripted, and GitHub, Calendar, Gmail and the bank statement are fakes. It kills the daemon with SIGKILL midweek, loses Gmail's answer to a send, and restarts the host. It fails on any false resolution, wrong outcome, duplicate side effect or failed recovery, and it runs in CI. It is not seven days of elapsed time, and its report says so. `--real-models` runs the same week with your configured models doing the work.
+
+```bash
+node scripts/evaluate-week.js --real
+```
+
+This watches your own Operator for seven days. Every hour it records the daemon's health, the engine's ticks and errors, problems by status, outcomes (estimated against confirmed) and every resolution with the checks behind it, in `~/.operator/evaluations/`. At the end it reports uptime, stalls and any resolution without world evidence. Run it again with the same `--file` to continue a week after a restart; `--report FILE` prints the report at any time.
+
+**Not in v16:** a mobile command center, voice control, cross-device continuity and simulations are not built yet. Browser work (subscription changes, form applications) uses your signed-in browser through the existing browser agent. There are no separate persistent browser workers.
 
 ## Personal intelligence (v15)
 
@@ -136,7 +176,7 @@ To use a model that is not in the picker, set `OPERATOR_AUTOPILOT_MODELS` to a c
 
 ## Install the Mac launcher
 
-[Download Operator.app for Apple silicon](https://github.com/anant-x/operator/releases/download/v15.0.0/Operator-v15-mac-arm64.zip). This is a locally signed development build for macOS 14 or newer. It has no Apple notarization. Install Node.js 24.2+ in a standard Homebrew location and Brave in Applications, or install the matching Playwright Chromium. The menu item opens the workspace, pauses work and quits the dedicated browser. The source launcher and packaged app share the default profile, so use one at a time. If Gatekeeper blocks the download, build locally from reviewed source with `npm ci` and `npm run build:mac`.
+[Download Operator.app for Apple silicon](https://github.com/anant-x/operator/releases/download/v16.0.0/Operator-v16-mac-arm64.zip). This is a locally signed development build for macOS 14 or newer. It has no Apple notarization. Install Node.js 24.2+ in a standard Homebrew location and Brave in Applications, or install the matching Playwright Chromium. The menu item opens the workspace, pauses work and quits the dedicated browser. The source launcher and packaged app share the default profile, so use one at a time. If Gatekeeper blocks the download, build locally from reviewed source with `npm ci` and `npm run build:mac`.
 
 **Check access** reports permissions for the running helper. macOS treats different builds or launchers separately. Use **Screen tools → Test capture** to capture only a generated test window and verify OCR without an AI account. Use **List windows & displays** to choose a monitor or review allowed app destinations for the next task. Screen Recording and Accessibility are controlled by macOS. Only grant them to a build you trust.
 

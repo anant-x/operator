@@ -139,8 +139,7 @@ export async function fakeGoogle({ email = 'owner@example.com', refreshToken = '
     if (req.headers.authorization !== `Bearer ${token()}`) return send(401, { error: { message: 'Invalid Credentials' } });
     if (state.failNext && p.includes(state.failNext.path) && req.method === state.failNext.method) {
       const f = state.failNext; state.failNext = null;
-      if (f.after) { /* apply, then fail: the request took effect but the answer was lost */ }
-      else return send(f.status || 503, { error: { message: 'backend error' } });
+      return send(f.status || 503, { error: { message: 'backend error' } }); // refused before anything happened (a lost answer: loseAnswer)
     }
     let m;
     if ((m = p.match(/^\/calendar\/v3\/calendars\/([^/]+)\/events$/))) {
@@ -217,6 +216,7 @@ export function memoryEnv({ decide = () => 'allow', key = 'test:1', workspace } 
       if (verify) { const v = await verify(a.result); a.status = v.verified ? 'verified' : 'succeeded'; a.evidence = v.evidence; }
       return { duplicate: false, action: a, result: a.result };
     },
+    async prior(k) { return journal.get(k) || null; },
     async reconcile(id, outcome, evidence) {
       reconciled.push({ id, outcome, evidence });
       const a = [...journal.values()].find((x) => x.id === id);
