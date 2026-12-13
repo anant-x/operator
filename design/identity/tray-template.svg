@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="44" height="44" viewBox="0 0 44 44">
+  <!-- Menu-bar template image: black with alpha; macOS tints it for light and dark menu bars. -->
+  <path d="M 34.22 17.55 A 13 13 0 1 1 26.45 9.78" fill="none" stroke="#000" stroke-width="4.2" stroke-linecap="round"/>
+  <circle cx="31.19" cy="12.81" r="3.5" fill="#000"/>
+</svg>

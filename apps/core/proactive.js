@@ -109,6 +109,7 @@ export class ProactiveEngine {
   }
 
   async tick() {
+    if (this.paused) return; // the owner's global stop
     const now = this.now();
     for (const c of this.connectors) {
       const st = this.state.get(c.name);

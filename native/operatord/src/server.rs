@@ -14,7 +14,7 @@ use crate::util::{ct_eq, now_ms, PROTOCOL, VERSION};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
@@ -117,6 +117,9 @@ pub struct State {
     pub remote: Mutex<Option<crate::remote::RemoteInfo>>,
     /// Revoked device ids: their open sessions close at once.
     pub revoked: broadcast::Sender<String>,
+    /// The owner's global stop. While set, no task is leased, every authorization check is
+    /// refused and no lock is granted, whatever an agent or model asks for. It survives restarts.
+    pub halted: AtomicBool,
 }
 
 impl State {
@@ -143,6 +146,7 @@ impl State {
             reload: Notify::new(),
             remote: Mutex::new(None),
             revoked: broadcast::channel(64).0,
+            halted: AtomicBool::new(false),
         })
     }
 
@@ -572,6 +576,8 @@ pub const OWNER_ONLY: &[&str] = &[
     "problem.reopen",
     "skill.set_status",
     "connector.set_status",
+    "control.halt",
+    "control.resume",
 ];
 
 pub async fn dispatch_as(state: &Arc<State>, role: Role, source: &str, method: &str, mut params: Value) -> R<Value> {
@@ -614,6 +620,9 @@ pub async fn dispatch(state: &Arc<State>, source: &str, method: &str, params: Va
     match method {
         "ping" => Ok(json!({ "pong": now_ms() })),
         "health" => health(state).await,
+        "control.status" => control_status(state).await,
+        "control.halt" => control_set(state, source, true, params).await,
+        "control.resume" => control_set(state, source, false, params).await,
         "process.list" => Ok(json!(state.processes.lock().unwrap().values().cloned().collect::<Vec<_>>())),
         "daemon.shutdown" => {
             state.shutdown.notify_one();
@@ -660,6 +669,7 @@ pub async fn dispatch(state: &Arc<State>, source: &str, method: &str, params: Va
         "worker.goodbye" => write!(state, source, params, workers::goodbye),
         "worker.list" => state.read(|c| workers::list(c)).await,
         // locks
+        "lock.acquire" if state.halted.load(Ordering::SeqCst) => Err(RpcError::forbidden("Operator is stopped. Resume it to continue.")),
         "lock.acquire" => acquire(state, source, params).await,
         "lock.renew" => {
             let p = P(&params);
@@ -691,6 +701,9 @@ pub async fn dispatch(state: &Arc<State>, source: &str, method: &str, params: Va
             state.read(move |c| journal::get(c, &id)).await
         }
         // authorization
+        "authz.check" if state.halted.load(Ordering::SeqCst) => Ok(json!({
+            "decision": "deny", "reason": "Operator is stopped. Resume it to continue.", "rule_id": null, "halted": true
+        })),
         "authz.check" => write!(state, source, params, authz::check),
         "authz.rules.add" => write!(state, source, params, authz::add_rule),
         "authz.rules.remove" => write!(state, source, params, authz::remove_rule),
@@ -813,6 +826,7 @@ async fn health(state: &Arc<State>) -> R<Value> {
         "connections": state.connections.load(Ordering::Relaxed), "requests": state.requests.load(Ordering::Relaxed),
         "tasks": counts, "workers": { "online": online, "list": workers }, "locks": locks, "event_seq": seq,
         "pending_approvals": approvals.as_array().map_or(0, |a| a.len()),
+        "halted": state.halted.load(Ordering::SeqCst),
         "processes": state.processes.lock().unwrap().values().cloned().collect::<Vec<_>>(),
         "data_dir": state.data_dir.display().to_string()
     }))
@@ -822,12 +836,72 @@ fn wait_ms(p: P, max: i64) -> Duration {
     Duration::from_millis(p.i64_or("wait_ms", 0).clamp(0, max) as u64)
 }
 
+/// Reads the stored stop state into memory (at startup).
+pub async fn load_control(state: &Arc<State>) -> R<()> {
+    let v = state.read(|c| crate::db::kv_get(c, "daemon:control")).await?;
+    let halted = v.as_ref().and_then(|v| v.get("halted")).and_then(Value::as_bool).unwrap_or(false);
+    state.halted.store(halted, Ordering::SeqCst);
+    Ok(())
+}
+
+async fn control_status(state: &Arc<State>) -> R<Value> {
+    let v = state.read(|c| crate::db::kv_get(c, "daemon:control")).await?.unwrap_or(Value::Null);
+    Ok(json!({
+        "halted": state.halted.load(Ordering::SeqCst),
+        "reason": v.get("reason").cloned().unwrap_or(Value::Null),
+        "by": v.get("by").cloned().unwrap_or(Value::Null),
+        "at": v.get("at").cloned().unwrap_or(Value::Null),
+    }))
+}
+
+/// The global stop. Halting is immediate: the flag is set before the transaction, so a lease or
+/// check racing with it is refused. Running tasks are asked (by the control.halted event) to hand
+/// themselves back with their checkpoints; they are not cancelled, and resume after control.resume.
+async fn control_set(state: &Arc<State>, source: &str, halt: bool, params: Value) -> R<Value> {
+    let reason = crate::util::truncate(P(&params).opt_str("reason").unwrap_or(if halt { "Stopped by the owner." } else { "" }), 300);
+    if halt {
+        state.halted.store(true, Ordering::SeqCst);
+    }
+    let by = source.to_string();
+    let out = state
+        .write(source, move |tx| {
+            let running: Vec<String> = tx
+                .c
+                .prepare("SELECT id FROM tasks WHERE status = 'running' AND lease_owner IS NOT NULL")?
+                .query_map([], |r| r.get(0))?
+                .collect::<Result<_, _>>()?;
+            crate::db::kv_set(tx.c, "daemon:control", &json!({ "halted": halt, "reason": reason, "by": by, "at": tx.now }), tx.now)?;
+            if halt {
+                tx.emit("control.halted", None, json!({ "reason": reason, "by": by, "running": running }))?;
+            } else {
+                tx.emit("control.resumed", None, json!({ "by": by }))?;
+            }
+            Ok(json!({ "ok": true, "halted": halt, "running": running }))
+        })
+        .await;
+    if out.is_ok() && !halt {
+        state.halted.store(false, Ordering::SeqCst);
+    }
+    // Parked lease and lock requests re-check the flag.
+    state.tasks_changed.notify_waiters();
+    state.locks_changed.notify_waiters();
+    out
+}
+
 async fn lease(state: &Arc<State>, source: &str, params: Value) -> R<Value> {
     let deadline = Instant::now() + wait_ms(P(&params), 60_000);
     loop {
         let notified = state.tasks_changed.notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
+        if state.halted.load(Ordering::SeqCst) {
+            let now = Instant::now();
+            if now >= deadline {
+                return Ok(json!([]));
+            }
+            let _ = timeout((deadline - now).min(Duration::from_secs(1)), notified).await;
+            continue;
+        }
         let p = params.clone();
         let got = state.write(source, move |tx| tasks::lease(tx, P(&p))).await?;
         let now = Instant::now();

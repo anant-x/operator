@@ -88,6 +88,7 @@ export class AwarenessMonitor {
 
   /** One observation. Returns the events published (for tests and diagnostics). */
   async tick() {
+    if (this.paused) return; // the owner's global stop
     const started = Date.now();
     this.stats.ticks++;
     const events = [];

@@ -131,6 +131,12 @@ export async function startHost({ env = process.env, home = env.HOME || homedir(
       intel = await new IntelligenceEngine({ client, router, config: config?.intelligence || {}, home, log, actions }).start();
     } catch (e) { notes.push('Intelligence: ' + e.message); }
   }
+  // The owner's global stop (enforced by operatord): background engines pause with it, so no
+  // model calls are spent and nothing new is proposed until the owner resumes.
+  const setPaused = (v) => { for (const x of [monitor, engine, intel]) if (x) x.paused = v; };
+  setPaused(Boolean((await client.call('control.status').catch(() => null))?.halted));
+  const controlSub = await client.subscribe({ types: ['control.'] }, (e) => setPaused(e.type === 'control.halted')).catch(() => null);
+
   const summary = workers.map((w) => ({ name: w.name, kinds: w.kinds, capacity: w.capacity, capabilities: w.capabilities }));
   await client.call('event.publish', { type: 'host.started', data: { pid: process.pid, workers: summary, providers: Object.keys(router.providers), notes, connectors: engine ? engine.connectors.map((c) => c.name) : null, intelligence: intel ? intel.modules.map((m) => m.name) : null, awareness: monitor ? { interval_ms: monitor.intervalMs, ...(monitor.observer.capabilities || {}) } : null } }).catch(() => {});
 
@@ -140,6 +146,7 @@ export async function startHost({ env = process.env, home = env.HOME || homedir(
     async stop({ graceMs = 10000 } = {}) {
       if (stopped) return;
       stopped = true;
+      controlSub?.close().catch(() => {});
       monitor?.stop();
       await intel?.stop();
       await engine?.stop();

@@ -347,6 +347,28 @@ export const DAEMON_CONTRACT = {
     }
    }
   },
+  "control.halt": {
+   "owner": true,
+   "params": {
+    "reason": {
+     "type": "string",
+     "required": false
+    }
+   }
+  },
+  "control.resume": {
+   "owner": true,
+   "params": {
+    "reason": {
+     "type": "string",
+     "required": false
+    }
+   }
+  },
+  "control.status": {
+   "owner": false,
+   "params": {}
+  },
   "conversation.append": {
    "owner": false,
    "params": {
