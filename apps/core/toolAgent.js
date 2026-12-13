@@ -15,6 +15,7 @@ import { DaemonMemory } from './knowledge.js';
 import { daemonAsk } from './policy.js';
 import { cleanEnv, commandSandbox } from './sandbox.js';
 import { daemonPaths } from '../../packages/daemon-client/index.js';
+import { testConnector } from './actions/declarative.js';
 
 const run = promisify(execFile);
 const ROUTE = { development: 'code', research: 'reasoning', api: 'fast', communication: 'reasoning' };
@@ -58,6 +59,19 @@ export const TOOL_DEFS = [
   { name: 'task_complete', description: 'Call alone when the goal is fully done, with a summary and the concrete evidence (tool outputs, file paths, response codes). An independent checker reviews it.',
     input_schema: S({ summary: { type: 'string' }, evidence: { type: 'string' } }) },
 ];
+
+/**
+ * Acquiring a capability. An agent that lacks a tool says so (request_capability); an API agent
+ * describes an official API as a connector (propose_connector), which the daemon checks and
+ * normalizes (what each operation may do comes from its HTTP method, its key is its own) and which
+ * is then tested in isolation, read operations only. Neither tool can enable anything: only the
+ * owner enables a connector, and every operation it offers is still authorized by their policy.
+ */
+export const REQUEST_CAPABILITY_TOOL = { name: 'request_capability', description: 'Say that the goal needs an application or API Operator has no action for (for example "Canvas: submit an assignment"). Operator records it, may build a connector for it from the official API documentation, and the owner decides whether to enable it. Then finish what you can without it.',
+  input_schema: S({ app: { type: 'string' }, purpose: { type: 'string' }, docs_url: { type: 'string' } }, ['app', 'purpose']) };
+export const PROPOSE_CONNECTOR_TOOL = { name: 'propose_connector', description: 'Propose a connector for an outside API from its official documentation and test it. spec: {name, base_url (https, public), auth: {type: none|bearer|header|query, header?, prefix?, param?}, operations: [{id, method, path ("/v1/items/{id}"), description, params: {path: {name: {example}}, query: {...}}, verify_with (for every operation that changes something: the id of a read operation that confirms it), expect?: {status?, contains?}}]}. Operator tests the read operations with the connector\'s own key (stored by the owner as connector.<id>; never ask for it or handle it) and returns the results; fix the spec and propose again until they pass. Only the owner can enable a connector.',
+  input_schema: S({ id: { type: 'string', description: 'lowercase letters, digits and _ (e.g. canvas)' }, purpose: { type: 'string' }, spec: { type: 'object' } }, ['id', 'purpose', 'spec']) };
+const BUILDERS = new Set(['api', 'research', 'development']);
 
 const MAX_DELEGATION_DEPTH = 3;
 const RECONCILE_TOOL = { name: 'reconcile_action', description: 'Settle an action from an interrupted attempt whose outcome is unknown: check the other system first (GET the resource, list files, read the sent folder via a subtask), then record whether it happened. Required before new sends, deletes or commands.',
@@ -114,7 +128,8 @@ export class ToolAgent {
 
   get openUncertain() { return this.uncertain.filter((u) => !u.settled); }
   toolsNow() {
-    const tools = this.actions ? [...this.tools.filter((t) => t.name !== 'app_action'), appActionTool(this.actions)] : this.tools;
+    let tools = this.actions ? [...this.tools.filter((t) => t.name !== 'app_action'), appActionTool(this.actions)] : this.tools;
+    if (this.tools.some((t) => t.name === 'task_complete')) tools = [...tools, REQUEST_CAPABILITY_TOOL, ...(this.actions && BUILDERS.has(this.ctx.task.kind) ? [PROPOSE_CONNECTOR_TOOL] : [])];
     return this.openUncertain.length ? [...tools, RECONCILE_TOOL] : tools;
   }
 
@@ -235,6 +250,29 @@ export class ToolAgent {
         const head = r.read ? '' : r.verification?.ok ? `Done and confirmed: ${r.verification.detail}${r.duplicate ? ' (already done earlier; not repeated)' : ''}\n`
           : `Done, but NOT confirmed: ${r.verification?.detail || 'no confirmation'}\n`;
         return `${head}${JSON.stringify(r.result ?? null).slice(0, 20000)}`;
+      }
+      case 'request_capability': {
+        const app = String(i.app || '').trim().slice(0, 80), purpose = String(i.purpose || '').trim().slice(0, 300);
+        if (!app || !purpose) throw Error('app and purpose are required');
+        const key = app.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'app';
+        await ctx.client.call('world.upsert', { type: 'capability', key, name: app, source: `agent:${ctx.task.kind}`,
+          attrs: { status: 'wanted', purpose, docs_url: /^https:\/\//.test(String(i.docs_url || '')) ? String(i.docs_url).slice(0, 300) : null, requested_by: ctx.id } });
+        return `Recorded that ${app} is needed (${purpose}). The owner decides whether Operator may use it; continue with what you can do now.`;
+      }
+      case 'propose_connector': {
+        if (!this.actions) throw Error('No application actions are configured.');
+        const id = String(i.id || '');
+        const p = await ctx.client.call('connector.propose', { id, spec: i.spec || {}, purpose: String(i.purpose || '').slice(0, 1000) });
+        let c = p.connector;
+        if (!p.changed && ['tested', 'enabled', 'disabled', 'rejected'].includes(c.status)) return `Connector ${id} v${c.version} is unchanged and ${c.status}.`;
+        // Tested in isolation: read operations only, with the connector's own key if the owner stored one.
+        const results = await testConnector(c, { credentials: this.actions.credentials, fetch: this.actions.fetch });
+        c = await ctx.client.call('connector.record_test', { id, version: c.version, results });
+        const lines = results.map((r) => `- ${r.operation}: ${r.ok ? 'ok' : 'FAILED'} (${r.detail})`);
+        const keyMissing = results.some((r) => /^No key for /.test(r.detail || ''));
+        return [`Connector ${id} v${c.version} (normalized by Operator: ${c.spec.operations.map((o) => `${o.id} ${o.method} → ${o.category}`).join(', ')}) is ${c.status}.`, ...lines,
+          c.status === 'tested' ? 'Tests passed. The owner decides whether to enable it; you cannot.'
+            : keyMissing ? `It needs its key: the owner stores it as connector.${id}. Do not ask for the key; say that it is needed.` : 'Fix the spec and propose it again.'].join('\n');
       }
       case 'remember': {
         const r = await this.memory.remember(i.fact, { goal: ctx.task.goal });

@@ -194,6 +194,14 @@ pub fn propose(tx: &mut Tx, p: P) -> R<Value> {
     let spec = normalize(id, p.get("spec").ok_or_else(|| RpcError::bad("spec is required"))?)?;
     let purpose = p.opt_str("purpose").map(|s| truncate(s, 1000));
     let existing: Option<Value> = optional(tx.c.query_row(&format!("SELECT {COLS} FROM connectors WHERE id = ?1"), params![id], row))?;
+    // A connector's key belongs to the host it was written for: a new version cannot take it to
+    // another host (that would send the owner's key wherever the new version points).
+    if let Some(e) = &existing {
+        let host = |v: &Value| v["base_url"].as_str().unwrap_or("").trim_start_matches("https://").split(['/', '?', '#']).next().unwrap_or("").to_lowercase();
+        if host(&e["spec"]) != host(&spec) {
+            return Err(RpcError::bad(format!("connector {id} talks to {}; a version for another host needs a new id (and its own key)", host(&e["spec"]))));
+        }
+    }
     let version = match &existing {
         Some(e) if e["spec"] == spec => return Ok(json!({ "connector": e, "changed": false })),
         Some(e) => e["version"].as_i64().unwrap_or(0) + 1,

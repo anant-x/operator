@@ -8,6 +8,7 @@
 import { clip, generalize, hash, render, renderSteps } from './common.js';
 import { resolvesFor, WORLD } from './checks.js';
 import { validate } from '../actions/index.js';
+import { calibration, calibrations } from './learner.js';
 
 export const AGENT_KINDS = new Set(['research', 'api', 'communication', 'development', 'browser']);
 export const SAFE_KINDS = new Set(['research', 'api']);
@@ -78,6 +79,8 @@ export async function options(eng, pb, m) {
       verify: Array.isArray(s.verification) && s.verification.every((v) => v && typeof v === 'object' && v.type) ? s.verification : [{ type: 'tasks' }],
       skill: { id: s.id, name: s.name, prerequisites: s.prerequisites, recovery: s.recovery } });
   }
+  // How Operator's forecasts in this module held up corrects every option's confidence.
+  const cal = calibration((await eng.ctx.cached('calibration', () => calibrations(eng)))[m.name]);
   // Track record: a skill that resolves problems raises its option, a degraded one lowers it.
   list = list.map((o) => {
     const s = o.skill && byId.get(o.skill.id);
@@ -85,6 +88,7 @@ export async function options(eng, pb, m) {
     if (s?.runs) confidence = 0.5 * confidence + 0.5 * ((s.successes + 1) / (s.runs + 2));
     if (s?.status === 'degraded') confidence *= 0.5;
     if (newOccurrence && prior.option_id === o.id) confidence *= 0.6; // it came back after this
+    if (cal) confidence = Math.min(0.95, Math.max(0.05, confidence * cal.factor));
     return { ...o, confidence, skill_version: s?.version ?? null };
   }).filter((o) => !tried.has(o.id));
   if (!list.length && eng.hasModels && eng.config.research !== false) list = (await research(eng, pb, m, prior).catch((e) => { eng.error('research', e); return []; })).filter((o) => !tried.has(o.id));
@@ -132,7 +136,9 @@ export async function research(eng, pb, m, prior) {
     const produces = /^[\w.-]{1,60}$/.test(o.produces || '') ? o.produces : null;
     // The category comes from what the steps can do, never from the model's own label.
     out.push({ ...base, category: steps.every((s) => SAFE_KINDS.has(s.kind)) ? 'prepare' : 'model.plan', steps, sequential: true,
-      verify: [{ type: 'tasks' }, ...(produces ? [{ type: 'file', ref: steps.at(-1).ref, pattern: `^${produces.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$` }] : [])] });
+      verify: [{ type: 'tasks' }, ...(produces ? [{ type: 'file', ref: steps.at(-1).ref, pattern: `^${produces.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$` }] : [])],
+      // A module may say what resolves its problems (a model's finding: the item done, or the owner's word).
+      ...(m.resolves ? { resolves: m.resolves(pb) } : {}) });
   }
   return out;
 }

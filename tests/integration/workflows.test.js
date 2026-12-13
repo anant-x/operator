@@ -68,7 +68,7 @@ test('communication: the reply is sent in the conversation once the owner approv
   const w = await toolWorker(agent, { router, home, capacity: 1, actions }).start();
   await owner.call('item.upsert', { kind: 'followup', source: 'gmail', external_id: 'gmail:m1', title: 'Reply to Prof. Lee: Lab report', due_at: Date.now() + 2 * HOUR, importance: 0.6,
     detail: 'Can you confirm you will hand in the lab report by Friday?', data: { from: 'Prof. Lee', thread: 't1' } });
-  const engine = await engineFor(ctx, [communication], { config: { communication: { answerWithinDays: 0.0001 } } });
+  const engine = await engineFor(ctx, [communication]);
 
   // Nothing goes out until the owner has seen the message itself.
   const ask = await until(async () => (await owner.call('approval.list', { status: 'pending' })).find((a) => a.category === 'send'), { timeoutMs: 30000, message: 'the send approval' });
@@ -87,13 +87,14 @@ test('communication: the reply is sent in the conversation once the owner approv
   const waiting = items.find((i) => i.external_id === 'awaiting:t1');
   assert.equal(waiting.status, 'open', 'Operator waits for the answer');
 
-  // Prof. Lee answers: the next look notices and the wait is over, with no follow-up sent.
+  // Prof. Lee answers, days before Operator would chase: the next look notices and the wait is over.
   g.state.addMessage({ threadId: 't1', from: 'Prof. Lee <lee@uni.example>', subject: 'Re: Lab report', text: 'Great, thanks.' });
   await until(async () => { await engine.detect(communication); return (await owner.call('item.list', { status: ['done'], limit: 50 })).find((i) => i.external_id === 'awaiting:t1'); }, { timeoutMs: 20000, message: 'the answer noticed' });
   assert.equal((await owner.call('problem.list', { limit: 50 })).filter((p) => p.fingerprint.includes('no_answer')).length, 0);
   const s = (await owner.call('outcomes.summary', { since: Date.now() - DAY })).current;
   assert.equal(s.problems_resolved, 1);
-  assert.equal(s.interruptions, 0, 'the agent\'s question went through the policy, not the engine');
+  assert.equal(s.interruptions, 1, 'the owner was asked once, about the exact message');
+  assert.deepEqual(s.interruptions_by, { engine: 0, agents: 1 }, 'the agent asked under the owner\'s policy, not the engine');
   assert.equal(s.stages.executed, 1);
 });
 

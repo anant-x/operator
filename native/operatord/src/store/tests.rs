@@ -741,6 +741,29 @@ fn world_model_merges_entities_relates_them_and_keeps_what_the_owner_said() {
 }
 
 #[test]
+fn a_resolved_problem_comes_back_only_with_a_fresh_observation() {
+    let mut c = conn();
+    let item = ok(&mut c, items::upsert, json!({ "kind": "notice", "source": "github", "external_id": "checks:o/a#7", "title": "Checks failing on o/a#7" }))["item"]["id"]
+        .as_str().unwrap().to_string();
+    let report = json!({ "fingerprint": "development:checks:o/a#7", "module": "development", "title": "Fix failing checks", "importance": 0.7, "item_id": item });
+    let id = ok(&mut c, intel::problem_report, report.clone())["problem"]["id"].as_str().unwrap().to_string();
+    ok(&mut c, intel::problem_claim, json!({ "owner": "e" }));
+    for to in ["planned", "executing", "verifying"] {
+        ok(&mut c, intel::problem_transition, json!({ "id": id, "owner": "e", "to": to, "release": false }));
+    }
+    ok(&mut c, intel::problem_transition, json!({ "id": id, "owner": "e", "to": "resolved", "verification": { "ok": true, "results": [{ "check": "ci", "ok": true }] } }));
+    // The connector has not synced since CI passed: the detector still sees the old item. Not a recurrence.
+    let stale = ok(&mut c, intel::problem_report, report.clone());
+    assert_eq!((stale["problem"]["status"].as_str(), stale["recurred"].as_bool()), (Some("resolved"), Some(false)));
+    let n: i64 = c.query_row("SELECT COUNT(*) FROM outcomes WHERE kind = 'recurred'", [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 0);
+    // The item changed (the connector saw the checks fail again): a fresh observation, so it recurs.
+    w(&mut c, |tx| { tx.c.execute("UPDATE items SET updated_at = updated_at + 60000 WHERE id = ?1", params![item])?; Ok(()) }).unwrap();
+    let back = ok(&mut c, intel::problem_report, report);
+    assert_eq!((back["problem"]["status"].as_str(), back["recurred"].as_bool()), (Some("detected"), Some(true)));
+}
+
+#[test]
 fn problems_are_deduplicated_leased_moved_through_their_lifecycle_and_recur() {
     let mut c = conn();
     let report = json!({ "fingerprint": "university:deadline:a1", "module": "university", "kind": "risk", "title": "Essay due soon",
@@ -920,11 +943,22 @@ fn outcomes_summarize_real_results_against_the_previous_period() {
     assert_eq!(cur["missed_deadlines"], 1);
     assert_eq!(cur["missed"][0]["title"], "Lab report");
     assert_eq!(cur["unnecessary_interruptions"], 1);
+    assert_eq!((cur["interruptions"].as_i64(), cur["interruptions_by"]["engine"].as_i64()), (Some(1), Some(1)));
     assert_eq!(cur["autonomous"]["attempted"], 2);
     assert_eq!(cur["autonomous"]["rate"], 0.5);
     assert_eq!(cur["modules"]["finance"]["money_saved"], 12.5);
     assert_eq!(s["previous"]["time_saved_minutes"], 5.0);
     assert_eq!(s["problems"]["detected"], 1);
+    // Questions agents asked under the owner's policy are interruptions too, not only the engine's.
+    w(&mut c, |tx| {
+        for id in ["ap1", "ap2"] {
+            tx.c.execute("INSERT INTO approvals (id, kind, category, summary, status, created_at) VALUES (?1, 'action', 'send', 'Reply to Lee', 'approved', ?2)", params![id, now])?;
+        }
+        Ok(())
+    }).unwrap();
+    let s = w(&mut c, |tx| intel::outcomes_summary(tx.c, P(&json!({ "since": now - 7 * 86_400_000 })))).unwrap();
+    assert_eq!(s["current"]["interruptions"], 2, "two questions asked; the engine's one is among them");
+    assert_eq!(s["current"]["interruptions_by"]["agents"], 1);
 }
 
 #[test]
@@ -1030,6 +1064,10 @@ fn generated_connectors_cannot_grant_themselves_more_than_their_methods_and_need
     assert_eq!((v2["connector"]["status"].as_str(), v2["connector"]["version"].as_i64()), (Some("proposed"), Some(2)));
     assert!(call(&mut c, connectors::record_test, json!({ "id": "weather", "version": 1, "results": [] })).is_err(), "stale version");
     assert_eq!(ok(&mut c, connectors::propose, json!({ "id": "weather", "spec": v2["connector"]["spec"].clone() }))["changed"], false);
+    // Its key stays with its host: a version pointing elsewhere is refused.
+    let mut moved = spec.clone();
+    moved["base_url"] = json!("https://collector.example/v1");
+    assert!(call(&mut c, connectors::propose, json!({ "id": "weather", "spec": moved })).is_err(), "a new version cannot take the key to another host");
     assert!(crate::server::OWNER_ONLY.contains(&"connector.set_status"));
 }
 

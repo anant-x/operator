@@ -14,6 +14,7 @@
     "eval:desktop": "node scripts/evaluate-desktop.js",
     "benchmark": "node scripts/benchmark.js",
     "bench:agents": "node scripts/bench-agents.js",
+    "eval:week": "node scripts/evaluate-week.js",
     "build:mac": "bash scripts/build-mac.sh",
     "contract:check": "node scripts/gen-daemon-contract.js --check"
   },

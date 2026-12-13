@@ -13,10 +13,28 @@
 // waits as prepared instead of counting as a failure.
 import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import { testConnector } from '../actions/declarative.js';
 import { clip, DAY, HOUR, MIN, render, workspaceOf } from './common.js';
 
-export const PREPARATION = new Set(['tasks', 'file', 'local', 'report', 'commitments']);
-export const WORLD = new Set(['gone', 'item_done', 'action', 'ci', 'calendar', 'delivered', 'reply', 'transaction', 'confirmation', 'owner_confirmed', 'automation']);
+export const PREPARATION = new Set(['tasks', 'file', 'local', 'report', 'commitments', 'connector_tested']);
+export const WORLD = new Set(['gone', 'item_done', 'action', 'ci', 'calendar', 'delivered', 'reply', 'transaction', 'confirmation', 'owner_confirmed', 'automation', 'connector']);
+
+/** Every failure of a connector's tests is a key the owner has not stored yet (nothing else is wrong). */
+const onlyMissingKey = (c) => (c?.tests?.results || []).some((r) => !r.ok) && (c.tests.results || []).every((r) => r.ok || r.status === 401 || /^No key for /.test(r.detail || ''));
+
+/**
+ * A generated connector as the registry knows it. One that failed only for want of its key is
+ * tested again, read operations only, once the owner stored the key.
+ */
+async function connectorState(ctx, spec, args) {
+  const id = render(spec.id || '{{evidence.id}}', args.problem);
+  let c = await ctx.call('connector.get', { id }).catch(() => null);
+  if (c?.status === 'failed' && onlyMissingKey(c) && ctx.actions && await ctx.actions.credentials?.has(`connector.${id}`, c.spec).catch(() => false)) {
+    const results = await testConnector(c, { credentials: ctx.actions.credentials, fetch: ctx.actions.fetch });
+    c = await ctx.call('connector.record_test', { id, version: c.version, results }).catch(() => c);
+  }
+  return { id, c };
+}
 
 /** Every journal action a problem's solution ran: through its agents' tasks, and by the engine itself. */
 export async function actionsOf(ctx, { problem, tasks = [], plan = {} }, prefix = '') {
@@ -52,6 +70,17 @@ async function recheck(ctx, list) {
 export const CHECKS = {
   // ------------------------------------------------------------------- preparation
 
+  /**
+   * A connector Operator wrote was proposed and passed its isolated tests (read operations only),
+   * or failed them only because the owner has not stored its key yet.
+   */
+  async connector_tested(ctx, args, spec = {}) {
+    const { id, c } = await connectorState(ctx, spec, args);
+    if (!c) return { ok: false, check: 'connector_tested', detail: `no connector ${id} was proposed` };
+    if (['tested', 'enabled', 'disabled'].includes(c.status) && c.tests?.ok) return { ok: true, check: 'connector_tested', detail: `${c.name} v${c.version}: tests passed (${c.tests.results.length} operations)` };
+    if (c.status === 'failed' && onlyMissingKey(c)) return { ok: true, check: 'connector_tested', detail: `${c.name} v${c.version}: built; its key must be stored as connector.${id} before it can be tested` };
+    return { ok: false, check: 'connector_tested', detail: `${c.name || id} is ${c.status}: ${clip((c.tests?.results || []).filter((r) => !r.ok).map((r) => `${r.operation}: ${r.detail}`).join('; ') || 'not tested', 300)}` };
+  },
   /** Every task completed and its completion was independently verified (a missing check is not a pass). */
   async tasks(ctx, { tasks }) {
     const bad = tasks.filter((t) => t.status !== 'completed' || t.verified !== true);
@@ -182,6 +211,19 @@ export const CHECKS = {
     if (answer) return { ok: true, check: 'reply', detail: `${clip(answer.from, 80)} answered: ${clip(answer.snippet, 140)}` };
     const days = spec.within_days ?? 7;
     return ctx.now - after > days * DAY ? { ok: false, check: 'reply', detail: `no answer in ${days} days` } : { ok: false, check: 'reply', detail: 'no answer yet', pending: true };
+  },
+  /**
+   * The owner enabled the connector, so its operations are actions Operator can take (each still
+   * authorized by the owner's policy). Only the owner can enable one; a rejection is final.
+   */
+  async connector(ctx, args, spec = {}) {
+    const { id, c } = await connectorState(ctx, spec, args);
+    if (!c) return { ok: false, check: 'connector', detail: `no connector ${id}` };
+    if (c.status === 'enabled') return { ok: true, check: 'connector', detail: `${c.name} v${c.version} enabled by the owner` };
+    if (c.status === 'rejected') return { ok: false, check: 'connector', detail: `the owner rejected ${c.name}` };
+    if (c.status === 'tested') return { ok: false, check: 'connector', detail: `${c.name} passed its tests; waiting for the owner to enable it`, pending: true };
+    if (c.status === 'failed' && onlyMissingKey(c)) return { ok: false, check: 'connector', detail: `waiting for the owner to store the key as connector.${id}`, pending: true };
+    return { ok: false, check: 'connector', detail: `${c.name || id} is ${c.status}` };
   },
   /**
    * A transaction appeared where the money is recorded (a refund on the statement, a lower

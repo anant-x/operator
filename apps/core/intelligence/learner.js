@@ -13,6 +13,34 @@ import { generalizeSteps } from './planner.js';
  * @param {boolean} [o.record=true]  count this as a run of the skill
  * @returns {Promise<number|null>} the skill version used
  */
+const CALIBRATION = 'intel:calibration';
+const mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
+
+/**
+ * Forecast against outcome: the confidence Operator had in the solution it chose, and whether
+ * the problem was then resolved. Recorded once per final verdict, per module (the last 60).
+ */
+export async function calibrate(eng, pb, plan, ok) {
+  const f = Number(plan.option?.confidence);
+  if (!Number.isFinite(f) || plan.option?.owner) return;
+  const all = (await eng.client.call('kv.get', { key: CALIBRATION }).catch(() => null))?.value || {};
+  const list = [...(all[pb.module] || []), { f: Math.round(f * 100) / 100, ok: ok ? 1 : 0, at: eng.now() }].slice(-60);
+  await eng.client.call('kv.set', { key: CALIBRATION, value: { ...all, [pb.module]: list } }).catch(() => {});
+}
+
+/**
+ * How well Operator's forecasts held in a module: what it expected, what happened, the Brier
+ * score, and the factor its future confidence is corrected by (from five verdicts on).
+ */
+export function calibration(list = []) {
+  if (!Array.isArray(list) || list.length < 5) return null;
+  const forecast = mean(list.map((x) => x.f)), actual = mean(list.map((x) => x.ok));
+  const smoothed = (list.reduce((a, x) => a + x.ok, 0) + 1) / (list.length + 2);
+  return { n: list.length, forecast: Math.round(forecast * 100) / 100, actual: Math.round(actual * 100) / 100,
+    brier: Math.round(mean(list.map((x) => (x.f - x.ok) ** 2)) * 1000) / 1000, factor: Math.min(1.5, Math.max(0.5, smoothed / Math.max(0.05, forecast))) };
+}
+export const calibrations = async (eng) => (await eng.client.call('kv.get', { key: CALIBRATION }).catch(() => null))?.value || {};
+
 export async function learn(eng, pb, plan, { ok, failure, record = true }) {
   const o = plan.option;
   if (!o?.skill?.id || o.owner) return null;

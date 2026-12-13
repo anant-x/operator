@@ -51,6 +51,14 @@ export default {
       out.push({ fingerprint: fingerprint('decision', 'item', it.id), kind: 'problem', title: clip(it.title, 200), detail: clip(it.detail || '', 1000),
         importance: Math.max(0.6, it.importance ?? 0.5), due_at: it.due_at || ctx.now + 3 * DAY, item_id: it.id, evidence: { question: it.title, context: it.detail || '' } });
     }
+    // Decisions made with Operator's analysis come up again for a look back once their outcome can be known.
+    for (const d of await ctx.entities({ types: ['decision'], limit: 100 }).catch(() => [])) {
+      const due = Date.parse(d.attrs?.review_at || '');
+      if (!due || due > ctx.now || d.attrs?.reviewed_at) continue;
+      out.push({ fingerprint: fingerprint('decision', 'review', d.id), kind: 'opportunity', title: clip(`Look back: ${d.attrs.question || d.name}`, 200),
+        detail: clip(`Decided ${new Date(Date.parse(d.attrs.decided_at) || d.created_at || ctx.now).toDateString()}; Operator recommended ${d.attrs.recommended || 'no single option'}.`, 400),
+        importance: 0.5, urgency: 0.3, entity_ids: [d.id], evidence: { entity: d.id, question: d.attrs.question || d.name, recommended: d.attrs.recommended || null, decided_at: d.attrs.decided_at || null, key: d.key } });
+    }
     return out;
   },
 
@@ -61,15 +69,44 @@ export default {
   },
 
   async plan(pb, ctx) {
+    if (pb.fingerprint.split(':')[1] === 'review') {
+      return [{ id: 'decision_review', title: 'Compare what was recommended with what happened since', category: 'prepare', confidence: 0.8, risk: 0, value_minutes: 15,
+        steps: [], local: { action: 'decision_review' }, verify: [{ type: 'local' }, { type: 'report' }],
+        // The owner knows how it turned out: their word closes the review.
+        resolves: [{ type: 'owner_confirmed' }],
+        after: async (c, p) => { if (p.evidence?.key) await c.call('world.upsert', { type: 'decision', key: p.evidence.key, name: clip(p.evidence.question || p.title, 200), source: 'agent:decision', attrs: { reviewed_at: new Date(c.now).toISOString() } }).catch(() => {}); } }];
+    }
     if (!ctx.router || !Object.keys(ctx.router.providers || {}).length) return [];
     return [{ id: 'scenario_analysis', title: 'Weighted scenario analysis with independent model scores', category: 'prepare', confidence: 0.8, risk: 0, value_minutes: 40,
       steps: [], local: { action: 'scenario_analysis' }, verify: [{ type: 'local' }, { type: 'report' }],
       // An analysis prepares a decision; the decision is the owner's, so their word resolves it.
       resolves: [{ type: 'owner_confirmed' }],
-      skill: { id: 'decision.scenario_analysis', name: 'Analyze a decision', prerequisites: ['at least two options', 'a model provider'] } }];
+      skill: { id: 'decision.scenario_analysis', name: 'Analyze a decision', prerequisites: ['at least two options', 'a model provider'] },
+      // Settled: kept with what was recommended, to be looked back at once its outcome can be known.
+      after: async (c, p) => {
+        const r = p.plan?.local_result?.result;
+        await c.call('world.upsert', { type: 'decision', key: `decision:${hash(p.fingerprint)}`, name: clip(p.evidence?.question || p.title, 200), source: 'agent:decision',
+          attrs: { question: clip(p.evidence?.question || p.title, 300), recommended: r?.ranking?.[0]?.option || null, robust: r?.robust ?? null,
+            alternatives: (r?.ranking || []).slice(1, 4).map((x) => x.option), decided_at: new Date(c.now).toISOString(),
+            review_at: new Date(c.now + (c.moduleConfig('decision').reviewDays ?? 30) * DAY).toISOString() } }).catch(() => {});
+      } }];
   },
 
   local: {
+    /** What happened since a decision: records that mention it or its options, against what was recommended. */
+    async decision_review(ctx, pb) {
+      const ev = pb.evidence || {};
+      const since = Date.parse(ev.decided_at || '') || 0;
+      const words = [...new Set(`${ev.question || ''} ${ev.recommended || ''}`.toLowerCase().split(/[^a-z0-9à-ÿ]+/).filter((w) => w.length >= 5))].slice(0, 8);
+      const about = (t) => words.filter((w) => t.toLowerCase().includes(w)).length >= Math.min(2, words.length);
+      const items = (await ctx.items({ status: ['open', 'accepted', 'snoozed', 'done'] })).filter((i) => (i.created_at || 0) >= since && about(`${i.title} ${i.detail || ''}`)).slice(0, 15);
+      const lines = [`# Looking back: ${ev.question || pb.title}`, '', `Decided ${since ? new Date(since).toDateString() : 'earlier'}. Operator recommended **${ev.recommended || 'no single option'}**.`, '',
+        '## What has happened since', ...(items.length ? items.map((i) => `- ${new Date(i.created_at || ctx.now).toDateString()}: ${clip(i.title, 160)}${i.status === 'done' ? ' (done)' : ''}`) : ['- Nothing in your records mentions it since.']), '',
+        '## For you', `- Did you go with ${ev.recommended || 'the recommendation'}? If not, what decided it?`, '- How has it turned out against what mattered to you then?',
+        '- Confirm when you have looked back; Operator keeps this with the decision.'];
+      const path = await ctx.report(pb, lines.join('\n'));
+      return { ok: true, detail: `${items.length} records since the decision`, path };
+    },
     async scenario_analysis(ctx, pb) {
       const ev = pb.evidence || {};
       const profile = await ctx.profile();

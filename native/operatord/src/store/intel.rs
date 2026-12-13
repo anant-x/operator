@@ -69,16 +69,16 @@ pub const SCHEMA: &str = r#"
        0, CAST(strftime('%s','now') AS INTEGER) * 1000, CAST(strftime('%s','now') AS INTEGER) * 1000);
 "#;
 
-pub const AREAS: [&str; 13] = [
+pub const AREAS: [&str; 15] = [
     "university", "career", "communication", "schedule", "finance", "travel", "development", "maintenance", "retrieval",
-    "opportunity", "decision", "workflow", "life",
+    "opportunity", "decision", "workflow", "capabilities", "discovery", "life",
 ];
 pub const OPEN: [&str; 8] = ["detected", "triaged", "researching", "planned", "awaiting_owner", "executing", "verifying", "prepared"];
 
 /// Verification checks that look at the world rather than at Operator's own work. A problem is
 /// resolved only when at least one of them passed.
-pub const WORLD_CHECKS: [&str; 11] =
-    ["gone", "item_done", "action", "ci", "calendar", "delivered", "reply", "transaction", "confirmation", "owner_confirmed", "automation"];
+pub const WORLD_CHECKS: [&str; 12] =
+    ["gone", "item_done", "action", "ci", "calendar", "delivered", "reply", "transaction", "confirmation", "owner_confirmed", "automation", "connector"];
 
 /// Whether a verification has passing evidence from the world.
 pub fn world_evidence(v: &Value) -> bool {
@@ -337,6 +337,13 @@ fn record_outcome(tx: &mut Tx, kind: &str, problem: &Value, extra: Value) -> R<(
     Ok(())
 }
 
+/// Whether the item a report rests on has not changed since `at` (every upsert or update stamps it).
+fn observed_before(c: &Connection, item_id: Option<&str>, at: Option<i64>) -> R<bool> {
+    let (Some(item), Some(at)) = (item_id, at) else { return Ok(false) };
+    let updated: Option<i64> = optional(c.query_row("SELECT updated_at FROM items WHERE id = ?1", params![item], |r| r.get(0)))?;
+    Ok(updated.map_or(false, |u| u <= at))
+}
+
 /// problem.report: a detector saw a problem, risk or opportunity. Known fingerprints update the
 /// open problem; a resolved one that comes back is a recurrence; a dismissed one stays dismissed.
 pub fn problem_report(tx: &mut Tx, p: P) -> R<Value> {
@@ -377,7 +384,10 @@ pub fn problem_report(tx: &mut Tx, p: P) -> R<Value> {
         let reopen = match status.as_str() {
             // A solution that prepared the owner (a plan, a draft) leaves the situation in place
             // until they act: seeing it again is expected, not a recurrence.
-            "resolved" => e["plan"]["persists"] != true,
+            // A detector re-reading the item it saw before the resolution has observed nothing
+            // new (a connector that has not synced since CI passed, say): that is not the problem
+            // coming back. A real recurrence arrives with a fresh observation.
+            "resolved" => e["plan"]["persists"] != true && !observed_before(tx.c, p.opt_str("item_id"), e["resolved_at"].as_i64())?,
             "failed" => e["next_check"].as_i64().map_or(true, |t| t <= tx.now),
             "cleared" => true, // it went away before Operator acted, and is back
             _ => false, // dismissed: the owner said no
@@ -792,6 +802,10 @@ fn period(c: &Connection, from: i64, to: i64) -> R<Value> {
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     let count = |k: &str| *counts.get(k).unwrap_or(&0);
+    // Every question put to the owner is an interruption, whether the engine asked before acting
+    // or an agent's action needed approval under the owner's policy.
+    let asked: i64 = c.query_row("SELECT COUNT(*) FROM approvals WHERE created_at >= ?1 AND created_at < ?2", params![from, to], |r| r.get(0))?;
+    let interruptions = asked.max(count("interruption"));
     let rate = |a: i64, b: i64| if b > 0 { json!(((a as f64 / b as f64) * 1000.0).round() / 1000.0) } else { Value::Null };
     let round1 = |x: f64| (x * 10.0).round() / 10.0;
     let round2 = |x: f64| (x * 100.0).round() / 100.0;
@@ -810,7 +824,8 @@ fn period(c: &Connection, from: i64, to: i64) -> R<Value> {
         "problems_failed": count("failed"),
         "missed_deadlines": missed.len(), "late_deadlines": late, "missed": missed.into_iter().take(10).collect::<Vec<_>>(),
         "task_reliability": { "finished": finished, "completed": completed, "verified": verified, "rate": rate(completed, finished), "verified_rate": rate(verified, finished) },
-        "interruptions": count("interruption"), "unnecessary_interruptions": count("interruption_unnecessary"),
+        "interruptions": interruptions, "unnecessary_interruptions": count("interruption_unnecessary"),
+        "interruptions_by": { "engine": count("interruption"), "agents": interruptions - count("interruption") },
         "recurring_failures": recurred_within, "recurrences": count("recurred"),
         "autonomous": { "attempted": auto_tried, "succeeded": auto_ok, "rate": rate(auto_ok, auto_tried) },
         "automations_created": count("automation_created"),

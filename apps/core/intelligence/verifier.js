@@ -15,7 +15,7 @@
 import { clip, DAY, MIN } from './common.js';
 import { classify, patience, resolvesFor, runChecks } from './checks.js';
 import { changedTheWorld, tasksOf } from './executor.js';
-import { learn } from './learner.js';
+import { calibrate, learn } from './learner.js';
 
 export async function verify(eng, pb, tasks) {
   tasks ??= await tasksOf(eng, pb);
@@ -83,6 +83,7 @@ export async function followUp(eng, pb) {
     // Prepared work the owner never acted on (or whose date passed): not resolved, and not to be retried blindly.
     await eng.move(pb, 'failed', { plan: { ...current, last_verification: verification }, verification, next_check: eng.now() + 3 * DAY, note: clip(why, 290) });
     await learn(eng, pb, current, { ok: false, failure: clip(`prepared but not resolved: ${why}`, 300) }).catch(() => {});
+    await calibrate(eng, pb, current, false);
     await eng.client.call('outcome.record', { kind: 'failed', problem_id: pb.id, autonomous: false, skill_id: current.skill_id, skill_version: current.skill_version,
       data: { stage, reason: clip(why, 300), missed: Boolean(pb.due_at && pb.due_at < eng.now()) } }).catch(() => {});
     return;
@@ -101,6 +102,7 @@ export async function resolve(eng, pb, verification, tasks = []) {
   // Learn first: a skill this run created gets its version recorded with the problem, so a
   // recurrence is held against the version that solved it.
   const version = await learn(eng, pb, plan, { ok: true, tasks }).catch((e) => { eng.error('learn', e); return null; });
+  await calibrate(eng, pb, plan, true);
   const solved = version ? { ...plan, skill_version: version } : plan;
   await eng.move(pb, 'resolved', { plan: solved, verification, monitor_ms: m.monitorMs ?? 14 * DAY, note: `solved by ${o.id}${plan.stage ? ` (after ${plan.stage})` : ''}` });
   // Operator resolved it itself only if it did the deciding part; when the owner acted on what
@@ -127,6 +129,7 @@ export async function recover(eng, pb, verification, tasks) {
   const plan = pb.plan, o = plan.option;
   const detail = clip(verification.results.filter((r) => !r.ok).map((r) => `${r.check}: ${r.detail}`).join('; ') || 'verification failed', 500);
   await learn(eng, pb, plan, { ok: false, failure: detail, tasks }).catch((e) => eng.error('learn', e));
+  await calibrate(eng, pb, plan, false);
   const next = { ...plan, option: null, stage: null, tried: [...(plan.tried || []), o.id], failures: [...(plan.failures || []), { id: o.id, title: o.title, detail, at: eng.now() }], last_verification: verification };
   if (pb.attempts < eng.maxAttempts) {
     const fresh = await eng.move(pb, 'planned', { plan: next, verification, release: false, note: `${o.id} did not work: ${clip(detail, 120)}` });

@@ -25,8 +25,9 @@ export default {
     const all = await ctx.items({ kinds: ['followup', 'message'], status: ['open'] });
     const open = all.filter((i) => !awaiting(i));
     const out = [];
-    // Replies Operator sent that are still waiting for an answer, past the time one was expected.
-    for (const it of all.filter((i) => awaiting(i) && i.due_at && i.due_at < now)) {
+    // Replies Operator sent that are waiting for an answer: looked at every pass, so the wait ends
+    // when the answer arrives; past the time one was expected, no answer is a problem.
+    for (const it of all.filter(awaiting).slice(0, cfg.awaitingChecks ?? 20)) {
       const w = awaiting(it);
       let answer = null;
       if (ctx.actions?.usable('gmail.thread')) {
@@ -35,6 +36,7 @@ export default {
       }
       // Answered: the wait is over (this item is Operator's own bookkeeping, not the owner's inbox).
       if (answer) { await ctx.call('item.update', { id: it.id, status: 'done' }).catch(() => {}); continue; }
+      if (!it.due_at || it.due_at >= now) continue;
       out.push({ fingerprint: fingerprint('communication', 'no_answer', it.id), kind: 'problem', title: `No answer from ${clip(w.from || 'them', 60)}: ${clip(w.subject || it.title, 120)}`,
         detail: `Operator replied ${Math.round((now - (w.sent_at || it.created_at)) / DAY)} days ago.`, importance: 0.5, urgency: 0.4, item_id: it.id, objective_id: objective?.id,
         evidence: { item: it.id, thread: w.thread, from: w.from || null, subject: w.subject || null, sent_at: w.sent_at || null } });

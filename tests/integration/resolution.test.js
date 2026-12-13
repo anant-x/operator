@@ -169,4 +169,13 @@ test('the development module fixes the owner\'s failing pull request by itself a
   assert.equal(s.stages.executed, 1);
   assert.deepEqual(s.autonomous_executions, { attempted: 1, verified: 1, rate: 1 });
   assert.equal(s.interruptions, 0, 'the owner\'s rules covered the test run and the push');
+
+  // The GitHub connector has not synced since CI passed, so its notice still says the old commit
+  // fails. Seeing that again is not the problem coming back: no recurrence, no second attempt.
+  const tasks = (await owner.call('task.list', { limit: 100 })).length;
+  await engine.detect(development);
+  await engine.runTick();
+  assert.equal((await owner.call('problem.get', { id: pb.id })).status, 'resolved');
+  assert.equal((await owner.call('outcomes.summary', { since: Date.now() - 86400000 })).current.recurrences, 0);
+  assert.equal((await owner.call('task.list', { limit: 100 })).length, tasks, 'nothing new was started');
 });

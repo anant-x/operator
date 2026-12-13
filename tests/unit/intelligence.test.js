@@ -23,6 +23,9 @@ import retrieval from '../../apps/core/intelligence/modules/retrieval.js';
 import opportunity from '../../apps/core/intelligence/modules/opportunity.js';
 import decision, { analyze, _test as decisionTest } from '../../apps/core/intelligence/modules/decision.js';
 import workflow, { findRepeats, signature } from '../../apps/core/intelligence/modules/workflow.js';
+import discovery, { ground } from '../../apps/core/intelligence/modules/discovery.js';
+import capabilities from '../../apps/core/intelligence/modules/capabilities.js';
+import { calibration } from '../../apps/core/intelligence/learner.js';
 
 const NOW = Date.UTC(2026, 11, 12, 12);
 let n = 0;
@@ -110,8 +113,8 @@ test('the world model is derived from the owner\'s profile and what the connecto
 });
 
 test('modules can be switched off or chosen in config', () => {
-  assert.equal(MODULES.length, 12);
-  assert.equal(new Set(MODULES.map((m) => m.name)).size, 12);
+  assert.equal(MODULES.length, 14);
+  assert.equal(new Set(MODULES.map((m) => m.name)).size, 14);
   for (const m of MODULES) assert.ok(m.area && m.intervalMs > 0 && typeof m.detect === 'function' && typeof m.plan === 'function', m.name);
   assert.deepEqual(enabledModules({ disabled: ['finance', 'travel'] }).map((m) => m.name).includes('finance'), false);
   assert.deepEqual(enabledModules({ modules: ['decision', 'workflow'] }).map((m) => m.name), ['decision', 'workflow']);
@@ -511,6 +514,91 @@ test('plans act where the owner connected the application and allowed it, and ot
   assert.deepEqual([nudge.id, nudge.gated, nudge.resolves], ['followup_send', true, [{ type: 'reply', within_days: 14 }]]);
   assert.match(nudge.steps[0].goal, /recruiter@acme\.example/);
   assert.deepEqual((await career.plan({ ...follow, evidence: { contact: 'via the portal' } }, ctxWith({}))).map((o) => o.id), ['followup_draft']);
+});
+
+test('discovery: a model\'s findings count only when they cite records it was shown, nothing else handles them, and they stay while those records are open', async () => {
+  const lease = item({ kind: 'notice', title: 'Lease renewal: reply by Friday or the rent goes up 12%', due_at: NOW + 2 * DAY });
+  const gym = item({ kind: 'message', title: 'Gym membership: card on file expires' });
+  const handledItem = item({ kind: 'deadline', title: 'CS 101 essay' });
+  const shown = [lease, gym, handledItem].map((i) => ({ id: i.id, type: i.kind, title: i.title, item: i }));
+  const found = ground([
+    { title: 'The lease renews at a higher rent unless you answer by Friday', why: 'The notice says so', kind: 'risk', importance: 0.95, cites: [lease.id] },
+    { title: 'An invented problem about your taxes', why: 'trust me', cites: ['itm_nowhere'] },
+    { title: 'Your essay needs work', cites: [handledItem.id] },
+    { title: 'short', cites: [gym.id] },
+  ], shown, new Set([handledItem.id]), { now: NOW, by: 'alpha/m' });
+  assert.equal(found.length, 1, 'uncited, already handled and empty findings are dropped');
+  assert.deepEqual([found[0].kind, found[0].importance, found[0].item_id, found[0].due_at, found[0].urgency], ['risk', 0.6, lease.id, lease.due_at, 0.6], 'a model\'s reading is capped');
+  assert.deepEqual(discovery.resolves(found[0]), [{ type: 'item_done' }]);
+  assert.deepEqual(discovery.resolves({}), [{ type: 'owner_confirmed' }]);
+
+  let asked = 0;
+  const router = { providers: { alpha: {} }, async chat(req) { asked++; assert.match(req.messages[0].content, new RegExp(`\\[${lease.id}\\] notice: Lease renewal`)); return { provider: 'alpha', model: 'm',
+    text: JSON.stringify({ findings: [{ title: 'The lease renews at a higher rent unless you answer by Friday', why: 'notice', kind: 'risk', importance: 0.7, cites: [lease.id] }] }) }; } };
+  const db = { items: [lease, gym], kv: {} };
+  const ctx = new Context({ client: fakeDaemon(db), config: { discovery: { everyHours: 6 } }, home: tmpdir(), now: () => NOW, router });
+  const first = await discovery.detect(ctx);
+  assert.deepEqual(first.map((c) => c.fingerprint), [found[0].fingerprint]);
+  ctx.reset();
+  assert.deepEqual((await discovery.detect(ctx)).map((c) => c.fingerprint), [found[0].fingerprint], 'seen again without asking the model');
+  assert.equal(asked, 1);
+  lease.status = 'done';
+  ctx.reset();
+  assert.deepEqual(await discovery.detect(ctx), [], 'gone once the record it cites is done');
+  assert.deepEqual(await discovery.detect(new Context({ client: fakeDaemon({ items: [lease] }), config: {}, home: tmpdir(), now: () => NOW })), [], 'no model, no discovery');
+});
+
+test('capabilities: what the owner asks for becomes a connector to build, resolved only by the owner enabling it', async () => {
+  const db = { kv: {} };
+  const client = fakeDaemon(db);
+  const call = client.call;
+  let connector = null;
+  client.call = async (m, p) => (m === 'connector.get' ? connector : call(m, p));
+  const ctx = new Context({ client, config: { capabilities: { wanted: [{ app: 'Canvas LMS', purpose: 'submit assignments', docs: 'https://canvas.example/doc' }] } }, home: tmpdir(), now: () => NOW, actions: { usable: () => true } });
+  const [pb] = await capabilities.detect(ctx);
+  assert.equal(pb.fingerprint, 'capabilities:build:canvas_lms');
+  assert.deepEqual(pb.evidence.id, 'canvas_lms');
+  assert.ok(client.writes.some(([m, p]) => m === 'world.upsert' && p.type === 'capability' && p.attrs.status === 'wanted'));
+  const [o] = await capabilities.plan(pb, ctx);
+  assert.deepEqual([o.category, o.steps[0].kind, o.verify.map((v) => v.type), o.resolves], ['prepare', 'api', ['tasks', 'connector_tested'], [{ type: 'connector', id: '{{evidence.id}}' }]]);
+  assert.deepEqual(await capabilities.plan(pb, new Context({ client, config: {}, home: tmpdir(), now: () => NOW })), [], 'nothing to build with');
+  const check = (type) => CHECKS[type](ctx, { problem: pb }, { type, id: '{{evidence.id}}' });
+  assert.equal((await check('connector')).detail, 'no connector canvas_lms');
+  connector = { id: 'canvas_lms', name: 'Canvas', version: 1, status: 'failed', spec: {}, tests: { ok: false, results: [{ operation: 'list', ok: false, status: 401, detail: 'No key for Canvas: store it' }] } };
+  assert.equal((await check('connector_tested')).ok, true, 'built; only the key is missing');
+  assert.deepEqual(await check('connector'), { ok: false, check: 'connector', detail: 'waiting for the owner to store the key as connector.canvas_lms', pending: true });
+  connector = { ...connector, status: 'tested', tests: { ok: true, results: [{ operation: 'list', ok: true }] } };
+  assert.equal((await check('connector')).pending, true, 'tested is not enabled');
+  connector = { ...connector, status: 'enabled' };
+  assert.equal((await check('connector')).ok, true);
+  connector = { ...connector, status: 'rejected' };
+  assert.equal((await check('connector')).pending, undefined, 'a rejection is final');
+  // Enabled: the capability is available and no longer a problem.
+  connector = { ...connector, status: 'enabled' };
+  ctx.reset();
+  db.entities = [{ id: 'ent_c', type: 'capability', key: 'canvas_lms', name: 'Canvas LMS', attrs: { status: 'wanted' } }];
+  assert.deepEqual(await capabilities.detect(new Context({ client: Object.assign(fakeDaemon(db), { call: async (m, p) => (m === 'connector.get' ? connector : fakeDaemon(db).call(m, p)) }), config: {}, home: tmpdir(), now: () => NOW })), []);
+});
+
+test('learning from outcomes: forecasts are scored against what happened and correct future confidence; decisions are looked back at', async () => {
+  assert.equal(calibration([{ f: 0.8, ok: 1 }]), null, 'too few verdicts to judge');
+  const over = calibration([1, 0, 1, 0, 0, 1].map((ok) => ({ f: 0.8, ok })));
+  assert.deepEqual([over.n, over.forecast, over.actual, over.brier], [6, 0.8, 0.5, 0.34]);
+  assert.equal(Math.round(over.factor * 1000) / 1000, 0.625, 'overconfident: future confidence is lowered');
+  assert.equal(calibration(Array(10).fill({ f: 0.3, ok: 1 })).factor, 1.5, 'underconfident, raised within limits');
+
+  const decided = { id: 'ent_d', type: 'decision', key: 'decision:abc', name: 'Which laptop to buy', created_at: NOW - 40 * DAY,
+    attrs: { question: 'Decide: which laptop to buy for the thesis', recommended: 'ThinkPad X1', decided_at: new Date(NOW - 40 * DAY).toISOString(), review_at: new Date(NOW - DAY).toISOString() } };
+  const later = { ...decided, id: 'ent_e', attrs: { ...decided.attrs, review_at: new Date(NOW + DAY).toISOString() } };
+  const done = { ...decided, id: 'ent_f', attrs: { ...decided.attrs, reviewed_at: new Date(NOW).toISOString() } };
+  const mention = item({ kind: 'message', title: 'Your ThinkPad X1 laptop order has shipped', created_at: NOW - 30 * DAY });
+  const ctx = ctxFor({ items: [mention], entities: [decided, later, done] });
+  const found = await decision.detect(ctx);
+  assert.deepEqual(found.map((c) => c.fingerprint), ['decision:review:ent_d'], 'only a decision due for its look back, once');
+  const [review] = await decision.plan(found[0], ctx);
+  assert.deepEqual([review.id, review.resolves], ['decision_review', [{ type: 'owner_confirmed' }]]);
+  const r = await decision.local.decision_review(ctx, found[0]);
+  assert.equal(r.detail, '1 records since the decision');
 });
 
 test('an engine runs one tick at a time, however its timer and kicks interleave', async () => {
