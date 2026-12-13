@@ -17,6 +17,7 @@ import { geminiAdapter } from './gemini.js';
 import { resolveKey } from './keychain.js';
 import { Router } from './router.js';
 import { COMPATIBLE, OLLAMA } from './catalog.js';
+import { CLI_PROVIDERS, cliAdapter, findCli } from './cli.js';
 
 export { Router, isRetryable, agreement } from './router.js';
 export { anthropicAdapter, ANTHROPIC_MODELS } from './anthropic.js';
@@ -25,6 +26,7 @@ export { geminiAdapter } from './gemini.js';
 export { applyBoundary, redactText } from './boundary.js';
 export { resolveKey, readSecret, writeSecret, deleteSecret, keySource, ENV_KEYS } from './keychain.js';
 export { COMPATIBLE, OLLAMA, PROVIDER_LABELS } from './catalog.js';
+export { CLI_PROVIDERS, cliAdapter, findCli } from './cli.js';
 export * from './messages.js';
 
 export async function loadProviderConfig(file = join(process.env.OPERATOR_HOME || join(homedir(), '.operator'), 'providers.json')) {
@@ -73,6 +75,16 @@ export async function createRouter({ daemon = null, config, env = process.env, k
   if (localURL) {
     providers.local = { adapter: openaiAdapter({ name: 'local', baseURL: localURL, maxTokensField: 'max_tokens' }), trust: 'local', images: cfg.local?.images === true };
   }
+  // Claude Code and Codex, through the owner's own installed and signed-in tools: consultation
+  // and verification only, never tools. Each is used only once the owner turns it on.
+  const assistants = [];
+  for (const name of Object.keys(CLI_PROVIDERS)) {
+    if (cfg[name]?.enabled !== true) continue;
+    const binary = cfg[name]?.binary || await findCli(name, { env });
+    if (!binary) continue;
+    providers[name] = { adapter: cliAdapter({ name, binary, env }), trust: 'personal', images: false, tools: false, vendor: CLI_PROVIDERS[name].vendor };
+    assistants.push([name, cfg[name]?.model || 'default']);
+  }
   const has = (p) => Boolean(providers[p]);
   const pick = (...pairs) => pairs.filter(([p]) => has(p));
   const routes = {
@@ -81,8 +93,8 @@ export async function createRouter({ daemon = null, config, env = process.env, k
     vision: [...pick(['anthropic', 'claude-opus-5-5'], ['openai', openaiModel], ['gemini', geminiModel]), ...compatible.filter(([p]) => COMPATIBLE[p].images)],
     code: [...pick(['anthropic', 'claude-opus-5-5'], ['openai', openaiModel], ['gemini', geminiModel]), ...compatible.filter(([p]) => ['deepseek', 'mistral', 'xai', 'openrouter'].includes(p)), ...pick(['local', localModel])],
     // Consultation favours other vendors than the one doing the work, for independent views.
-    consult: [...pick(['openai', openaiModel], ['gemini', geminiModel]), ...compatible, ...pick(['anthropic', 'claude-sonnet-5-5'], ['local', localModel])],
-    verify: [...pick(['anthropic', 'claude-opus-5-5'], ['openai', openaiModel], ['gemini', geminiModel]), ...compatible.filter(([p]) => ['xai', 'mistral', 'deepseek'].includes(p))],
+    consult: [...pick(['openai', openaiModel], ['gemini', geminiModel]), ...compatible, ...assistants, ...pick(['anthropic', 'claude-sonnet-5-5'], ['local', localModel])],
+    verify: [...pick(['anthropic', 'claude-opus-5-5'], ['openai', openaiModel], ['gemini', geminiModel]), ...compatible.filter(([p]) => ['xai', 'mistral', 'deepseek'].includes(p)), ...assistants],
     research: [...compatible.filter(([p]) => p === 'perplexity'), ...pick(['anthropic', 'claude-opus-5-5'], ['openai', openaiModel], ['gemini', geminiModel])],
     private: pick(['local', localModel]),
     ...(cfg.routes || {}),

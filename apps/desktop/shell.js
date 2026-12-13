@@ -32,7 +32,7 @@ import { readProviderConfig, configureProviders } from './shell/providers.js';
 import { servers as mcpServers, mcp } from './core/mcp.js';
 import { transcribe, speak } from './shell/voice.js';
 import { BrowserProfiles } from './shell/profiles.js';
-import { resolveKey, writeSecret, deleteSecret, keySource, ENV_KEYS, PROVIDER_LABELS, COMPATIBLE } from '../../packages/providers/index.js';
+import { resolveKey, writeSecret, deleteSecret, keySource, ENV_KEYS, PROVIDER_LABELS, COMPATIBLE, CLI_PROVIDERS, findCli } from '../../packages/providers/index.js';
 import { daemonPaths } from '../../packages/daemon-client/index.js';
 
 const run = promisify(execFile);
@@ -297,8 +297,10 @@ export async function runShell({
     'providers.list': async () => {
       const list = [];
       for (const p of KEY_PROVIDERS) list.push({ id: p, label: PROVIDER_LABELS[p] || (p === 'github' ? 'GitHub' : p), source: await keySource(p, { env }), env: ENV_KEYS[p] || [] });
+      const assistants = [];
+      for (const [id, a] of Object.entries(CLI_PROVIDERS)) assistants.push({ id, label: a.label, path: await findCli(id, { env }) });
       const stats = core?.available ? await core.owner.call('metrics.summary', {}).catch(() => null) : null;
-      return { providers: list, stats: stats?.providers || {}, cost_usd: stats?.cost_usd ?? null };
+      return { providers: list, assistants, stats: stats?.providers || {}, cost_usd: stats?.cost_usd ?? null };
     },
     'providers.setKey': async ({ provider, key } = {}) => {
       if (!KEY_PROVIDERS.includes(provider)) throw Error('Unknown provider.');

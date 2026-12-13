@@ -10,7 +10,7 @@ const CONNECTOR_STATE = { ok: 'up to date', partial: 'partly updated', error: 'f
 
 export async function mount(view, ctx) {
   const { openDrawer, closeDrawer } = await import('../ui.js');
-  const routing = el('div'), keys = el('div'), stats = el('div'), local = el('div'), mcpBox = el('div'), browserBox = el('div'), profilesBox = el('div'), selfBox = el('div'), accounts = el('div');
+  const routing = el('div'), keys = el('div'), assistantsBox = el('div'), stats = el('div'), local = el('div'), mcpBox = el('div'), browserBox = el('div'), profilesBox = el('div'), selfBox = el('div'), accounts = el('div');
   let alive = true;
 
   function keySheet(p) {
@@ -34,6 +34,14 @@ export async function mount(view, ctx) {
     fill(routing, el('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Routing' }, POLICY.map(([id, l, d]) => el('button', { type: 'button', role: 'radio', 'aria-pressed': String(cfg.policy === id), 'aria-checked': String(cfg.policy === id), title: d,
       onclick: () => act(() => ctx.rpc('providers.configure', { policy: id }), `Routing: ${l}`).then(renderProviders) }, l))),
       el('p', { class: 'muted', style: { margin: '8px 0 0' } }, POLICY.find((p) => p[0] === cfg.policy)?.[2] + '. Measurements come from the daemon\'s record of every model call and refresh every ten minutes.'));
+    fill(assistantsBox, el('div', { class: 'rows' }, (list.assistants || []).map((a) => {
+      const conf = cfg.assistants?.[a.id] || { enabled: false };
+      return row({
+        lead: dot(a.path && conf.enabled ? 'ok' : ''), title: a.label,
+        sub: a.path ? [conf.enabled ? 'Asked for second opinions and checks' : 'Off', conf.model ? `model ${conf.model}` : '', a.path].filter(Boolean).join(', ') : 'Not installed on this computer',
+        meta: [a.path ? el('input', { type: 'checkbox', class: 'switch', checked: conf.enabled, 'aria-label': `Ask ${a.label}`, onchange: (e) => act(() => ctx.rpc('providers.configure', { provider: { id: a.id, enabled: e.target.checked } }), e.target.checked ? `${a.label} on` : `${a.label} off`).then(renderProviders) }) : null],
+      });
+    })), el('p', { class: 'muted', style: { fontSize: 'var(--t-sm)' } }, 'Uses your own signed-in command-line tool. It answers questions only: no tools, no files, no keys from Operator. Calls have no per-call price, so their cost shows as not recorded.'));
     fill(keys, el('div', { class: 'rows' }, list.providers.map((p) => {
       const conf = cfg.providers[p.id];
       const has = Boolean(p.source) && p.source !== 'none';
@@ -137,7 +145,7 @@ export async function mount(view, ctx) {
 
   view.append(el('div', { class: 'view-body' },
     head('Connections', 'The models, tools and accounts Operator works through. Keys stay in your system\'s credential store.'),
-    section('Routing', routing), section('AI providers', keys), section('Measured performance', stats, { sub: 'last 7 days' }),
+    section('Routing', routing), section('AI providers', keys), section('Command-line assistants', assistantsBox, { sub: 'Claude Code and Codex for second opinions' }), section('Measured performance', stats, { sub: 'last 7 days' }),
     el('div', { class: 'cols' }, section('Local models', local), section('Agent browser', browserBox)),
     section('Browser profiles', profilesBox, { sub: 'sign-ins that browser agents can use' }),
     section('MCP servers', mcpBox), section('Use Operator from other AI tools', selfBox), section('Accounts', accounts)));

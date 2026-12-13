@@ -207,11 +207,14 @@ export class Router {
     const content = [{ type: 'text', text: `Goal: ${goal}\nThe agent claims: ${summary}\nIts evidence: ${evidence || '(none)'}\n` +
       'Decide strictly from what is shown whether the goal is fully done. Reply with JSON only: {"verified": boolean, "reason": string}.' }];
     if (image) content.push(image);
-    const exclude = actor && this.candidates({ route: 'verify', exclude: [actor], needsVision: Boolean(image) }).length ? [actor] : [];
+    // Another provider of the same vendor (Claude Code for Anthropic, Codex for OpenAI) is not independent.
+    const vendor = (p) => this.providers[p]?.vendor || p;
+    const same = actor ? Object.keys(this.providers).filter((p) => vendor(p) === vendor(actor)) : [];
+    const exclude = actor && this.candidates({ route: 'verify', exclude: same.length ? same : [actor], needsVision: Boolean(image) }).length ? (same.length ? same : [actor]) : [];
     const r = await this.chat({ route: 'verify', exclude, system: 'You are a strict, independent verifier. You did not do this work. Do not accept claims without evidence.',
       messages: [{ role: 'user', content }], maxTokens: 1500, sensitivity, taskId, signal });
     const v = parseJsonAnswer(r.text);
-    return { verified: v?.verified === true, reason: String(v?.reason || r.text || 'no reason given').slice(0, 1000), provider: r.provider, model: r.model, costUsd: r.costUsd, independent: r.provider !== actor };
+    return { verified: v?.verified === true, reason: String(v?.reason || r.text || 'no reason given').slice(0, 1000), provider: r.provider, model: r.model, costUsd: r.costUsd, independent: vendor(r.provider) !== vendor(actor) };
   }
 }
 

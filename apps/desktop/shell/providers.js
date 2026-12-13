@@ -4,9 +4,12 @@
 import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { COMPATIBLE } from '../../../packages/providers/index.js';
+import { CLI_PROVIDERS } from '../../../packages/providers/cli.js';
 
 export const POLICIES = ['quality', 'balanced', 'fast', 'cheap'];
 const CONFIGURABLE = ['anthropic', 'openai', 'gemini', ...Object.keys(COMPATIBLE)];
+// Command-line assistants (Claude Code, Codex) are off until the owner turns them on.
+const OPT_IN = Object.keys(CLI_PROVIDERS);
 const MODEL = /^[\w.:/@-]{1,120}$/;
 
 async function load(file) {
@@ -20,6 +23,7 @@ export async function readProviderConfig(file) {
     policy: POLICIES.includes(cfg.policy) ? cfg.policy : 'quality',
     ollama: { enabled: Boolean(cfg.ollama?.enabled), host: typeof cfg.ollama?.host === 'string' ? cfg.ollama.host : '', model: cfg.ollama?.model || '' },
     providers: Object.fromEntries(CONFIGURABLE.map((p) => [p, { enabled: cfg[p]?.enabled !== false, model: typeof cfg[p]?.model === 'string' ? cfg[p].model : '' }])),
+    assistants: Object.fromEntries(OPT_IN.map((p) => [p, { enabled: cfg[p]?.enabled === true, model: typeof cfg[p]?.model === 'string' ? cfg[p].model : '' }])),
   };
 }
 
@@ -51,9 +55,13 @@ export async function configureProviders(file, patch = {}) {
   }
   if (patch.provider && typeof patch.provider === 'object') {
     const id = String(patch.provider.id || '');
-    if (!CONFIGURABLE.includes(id)) throw Error('Unknown provider.');
+    const optIn = OPT_IN.includes(id);
+    if (!CONFIGURABLE.includes(id) && !optIn) throw Error('Unknown provider.');
     const p = { ...(cfg[id] || {}) };
-    if (typeof patch.provider.enabled === 'boolean') { if (patch.provider.enabled) delete p.enabled; else p.enabled = false; }
+    if (typeof patch.provider.enabled === 'boolean') {
+      if (optIn) { if (patch.provider.enabled) p.enabled = true; else delete p.enabled; }
+      else if (patch.provider.enabled) delete p.enabled; else p.enabled = false;
+    }
     if (patch.provider.model !== undefined) {
       const m = String(patch.provider.model || '').trim();
       if (m && !MODEL.test(m)) throw Error('That model name has characters a model name cannot have.');
