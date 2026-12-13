@@ -36,7 +36,7 @@
 [data-theme="light"] {
   --bg: #F5F4F1; --surface: #FFFFFF; --raised: #FFFFFF; --line: #E2E0DA; --line-soft: #ECEAE5;
   --text: #19191C; --text-2: #4C4C55; --text-3: #6B6B74;
-  --gilt: #9A7432; --gilt-hi: #C9A45C; --gilt-lo: #6E5122; --gilt-wash: rgba(154, 116, 50, .10);
+  --gilt: #86642A; --gilt-hi: #B48C45; --gilt-lo: #6E5122; --gilt-wash: rgba(134, 100, 42, .10);
   --ok: #2F8A57; --bad: #B8434E; --wait: #4D63A8; --warn: #8F6B1F;
   --ring: #D3D1CB; --ring-hi: #A3A19B; --shadow: 0 16px 40px rgba(30, 25, 15, .14);
   color-scheme: light;

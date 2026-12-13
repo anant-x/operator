@@ -55,7 +55,7 @@ const DEFAULT_STARTER_DOTS = [
     createdAt: 0,
     lastRunAt: null,
     nextRunAt: null,
-    lastSummary: 'Tracking Operator v3.0 milestones.',
+    lastSummary: 'Tracking Operator release milestones.',
     deliverables: [],
   },
   {

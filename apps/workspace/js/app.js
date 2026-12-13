@@ -266,6 +266,7 @@ function renderState() {
   const coreOk = state.info?.core === 'running';
   lines.push(el('div', { class: 'line' }, el('span', { class: `dot ${state.halted ? 'bad' : coreOk ? 'ok' : state.host === 'starting' ? 'wait' : 'bad'}` }),
     state.halted ? 'Stopped' : coreOk ? (state.counts.running ? `${state.counts.running} working` : 'Ready') : state.host === 'starting' ? 'Starting' : 'Core unavailable'));
+  if (state.counts.approvals) lines.push(el('div', { class: 'line' }, el('span', { class: 'dot gilt' }), `${state.counts.approvals} ${state.counts.approvals === 1 ? 'decision' : 'decisions'} waiting`));
   if (state.browser) lines.push(el('div', { class: 'line' }, el('span', { class: `dot ${state.browser.state === 'running' ? 'ok' : state.browser.state === 'unavailable' ? '' : 'wait'}` }),
     `Browser ${state.browser.state === 'running' ? (state.browser.visible ? 'visible' : 'in background') : state.browser.state}`));
   if (state.info?.version) lines.push(el('div', { class: 'line muted' }, `Version ${state.info.version}${state.info.channel && state.info.channel !== 'stable' ? ` (${state.info.channel})` : ''}`));
