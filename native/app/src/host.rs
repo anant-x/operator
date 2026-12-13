@@ -131,7 +131,16 @@ impl Host {
         // Apps started from Finder get a minimal PATH; tools Operator drives live in these.
         let path = std::env::var("PATH").unwrap_or_default();
         cmd.env("PATH", format!("{path}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"));
-        let mut child = cmd.spawn().map_err(|e| format!("Could not start Operator's host ({}): {e}", p.node.display()))?;
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                let msg = format!("Could not start Operator's host ({}): {e}", p.node.display());
+                if let Some(mut f) = open_log(&p.log) {
+                    let _ = writeln!(f, "{msg}");
+                }
+                return Err(msg);
+            }
+        };
         let stdout = child.stdout.take().ok_or("no stdout")?;
         let stderr = child.stderr.take().ok_or("no stderr")?;
         *self.stdin.lock().unwrap() = child.stdin.take();

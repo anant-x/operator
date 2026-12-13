@@ -61,6 +61,7 @@ fn main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
 }
 
 fn show_main(app: &AppHandle) {
+    dock(app, true);
     if let Ok(w) = main_window(app) {
         let _ = w.unminimize();
         let _ = w.show();
@@ -73,6 +74,7 @@ fn new_window(app: &AppHandle, section: Option<&str>) {
     let shell = app.state::<Arc<Shell>>();
     let n = shell.windows.fetch_add(1, Ordering::Relaxed) + 1;
     let url = format!("index.html#{}", section.unwrap_or("overview"));
+    dock(app, true);
     let b = WebviewWindowBuilder::new(app, format!("workspace-{n}"), WebviewUrl::App(url.into()))
         .title("Operator")
         .inner_size(1100.0, 760.0)
@@ -114,7 +116,30 @@ fn toggle_command(app: &AppHandle, prefill: Option<String>) {
     let _ = app.emit_to("command", "operator://command-open", json!({ "text": prefill }));
 }
 
+/// macOS: a Dock icon and app menu while a workspace window is open; the menu bar alone (as in
+/// v16) once they are all closed. The command window works either way.
+fn dock(app: &AppHandle, on: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        let policy = if on { tauri::ActivationPolicy::Regular } else { tauri::ActivationPolicy::Accessory };
+        let _ = app.set_activation_policy(policy);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, on);
+}
+
+fn sync_dock(app: &AppHandle) {
+    let open = app
+        .webview_windows()
+        .iter()
+        .any(|(label, w)| (label == "main" || label.starts_with("workspace-")) && w.is_visible().unwrap_or(false));
+    dock(app, open);
+}
+
 fn notify_visible(app: &AppHandle, visible: bool) {
+    if !visible {
+        sync_dock(app);
+    }
     let shell = app.state::<Arc<Shell>>().inner().clone();
     tauri::async_runtime::spawn(async move {
         let _ = shell.host.request("ui.visible", json!({ "visible": visible }), Duration::from_secs(5)).await;
@@ -512,6 +537,8 @@ fn on_host(app: &AppHandle, msg: Inbound) {
             let _ = app.emit("operator://update", v);
         }
         Inbound::Ready(v) => {
+            // Launch checks (tests/native/app-smoke.py) read this line.
+            eprintln!("Operator host ready: {v}");
             let _ = app.emit("operator://ready", v);
             // Shortcuts come from the owner's settings.
             let app2 = app.clone();
@@ -622,7 +649,9 @@ fn main() {
             }
             let background = std::env::args().any(|a| a == "--background");
             let w = main_window(&handle)?;
-            if !background {
+            if background {
+                dock(&handle, false);
+            } else {
                 let _ = w.show();
             }
             let h = handle.clone();
@@ -645,6 +674,7 @@ fn main() {
             WindowEvent::Focused(false) if window.label() == "command" => {
                 let _ = window.hide();
             }
+            WindowEvent::Destroyed if window.label().starts_with("workspace-") => sync_dock(window.app_handle()),
             _ => {}
         })
         .build(tauri::generate_context!())

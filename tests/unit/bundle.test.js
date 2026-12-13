@@ -2,12 +2,13 @@
 // scripts/build-mac.sh does and check that the copy is self-contained.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, symlink, writeFile, chmod, readFile } from 'node:fs/promises';
-import { execFileSync } from 'node:child_process';
+import { access, mkdtemp, rm, symlink, writeFile, chmod, readFile } from 'node:fs/promises';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import { stage, ENTRIES, ROOT } from '../../scripts/stage-bundle.js';
 import { importClosure } from '../../scripts/import-closure.js';
+import { parsePlist } from '../../apps/desktop/update/plist.js';
 
 async function staged(t) {
   const dir = await mkdtemp(join(tmpdir(), 'op-bundle-'));
@@ -45,20 +46,59 @@ test('the staged core loads on its own and finds the bundled daemon, not the sou
   assert.equal(out.none, null, 'the staged copy never reaches back into a source checkout');
 });
 
-test('the build script stages through stage-bundle.js and ships operatord', async () => {
+test('the build script stages through stage-bundle.js and ships the app, its runtime and operatord', async () => {
   const sh = await readFile(join(ROOT, 'scripts/build-mac.sh'), 'utf8');
   assert.match(sh, /node scripts\/stage-bundle\.js "\$contents\/Resources"/);
   assert.match(sh, /cp native\/operatord\/target\/release\/operatord "\$contents\/Helpers\/operatord"/);
-  // Signing (one release identity, or ad hoc locally) covers both helpers and the app.
+  // The native app is the bundle's executable, a release build with the interface built in.
+  assert.match(sh, /cargo build --release --locked --features custom-protocol --manifest-path native\/app\/Cargo\.toml/);
+  assert.match(sh, /cp native\/app\/target\/release\/operator-app "\$contents\/MacOS\/Operator"/);
+  const cargo = await readFile(join(ROOT, 'native/app/Cargo.toml'), 'utf8');
+  assert.match(cargo, /^custom-protocol = \["tauri\/custom-protocol"\]$/m);
+  // A pinned Node, checked against a pinned SHA-256, where the app looks for it.
+  assert.match(sh, /bash scripts\/fetch-node\.sh "\$contents\/Helpers\/node"/);
+  const fetch = await readFile(join(ROOT, 'scripts/fetch-node.sh'), 'utf8');
+  assert.match(fetch, /^version=\d+\.\d+\.\d+$/m);
+  assert.equal(fetch.match(/sha=[0-9a-f]{64}\b/g).length, 2, 'arm64 and x64 checksums are pinned');
+  assert.match(fetch, /does not match its pinned SHA-256/);
+  const host = await readFile(join(ROOT, 'native/app/src/host.rs'), 'utf8');
+  for (const s of ['Helpers/node', 'Resources/apps/desktop/shell.js', 'OPERATOR_BUNDLED_DAEMON', 'OPERATOR_APP_BUNDLE', 'OPERATOR_APP_PID']) assert.ok(host.includes(s), s);
+  // The bundled host and core are loaded with the bundled runtime before signing.
+  assert.match(sh, /"\$contents\/Helpers\/node" --input-type=module -e "await import\('\$contents\/Resources\/apps\/desktop\/shell\.js'\)/);
+  // Signing (one release identity, or ad hoc locally) covers the helpers, the runtime and the app.
   assert.match(sh, /bash scripts\/sign-mac\.sh "\$app"/);
   const sign = await readFile(join(ROOT, 'scripts/sign-mac.sh'), 'utf8');
   assert.match(sign, /Contents\/Helpers\/OperatorMac/);
   assert.match(sign, /Contents\/Helpers\/operatord/);
+  assert.match(sign, /Contents\/Helpers\/node/);
   assert.match(sign, /designated => identifier/);
   // The core is built stamped with the release's version and build, and checked.
   assert.match(sh, /OPERATOR_VERSION="\$version" OPERATOR_BUILD="\$build" cargo build/);
   assert.match(sh, /operatord" build \|/);
-  const swift = await readFile(join(ROOT, 'apps/desktop/Launcher.swift'), 'utf8');
-  assert.match(swift, /Contents\/Helpers\/operatord/);
-  assert.match(swift, /OPERATOR_BUNDLED_DAEMON/);
+});
+
+test('the app keeps the bundle identity the installed version\'s updater checks', async () => {
+  const sh = await readFile(join(ROOT, 'scripts/build-mac.sh'), 'utf8');
+  const body = /cat > "\$contents\/Info\.plist" <<PLIST\n([\s\S]*?)\nPLIST\n/.exec(sh)[1];
+  const xml = body.replace(/\$short/g, '17.0.0').replace(/\$build/g, '70').replace(/\$version/g, '17.0.0').replace(/\$channel/g, 'stable');
+  // Read with the parser an installed v16 updater uses on the bundle it downloaded.
+  const info = parsePlist(xml);
+  assert.equal(info.CFBundleIdentifier, 'dev.anant-x.operator');
+  assert.equal(info.CFBundleExecutable, 'Operator');
+  assert.equal(info.CFBundleShortVersionString, '17.0.0');
+  assert.equal(info.CFBundleVersion, '70');
+  assert.equal(info.OperatorVersion, '17.0.0');
+  // A Dock app with its own icon and the operator:// links; the menu-bar-only flag is gone.
+  assert.equal(info.LSUIElement, undefined);
+  assert.equal(info.CFBundleIconFile, 'Operator');
+  assert.ok(info.NSMicrophoneUsageDescription);
+  assert.match(xml, /<key>CFBundleURLSchemes<\/key><array><string>operator<\/string><\/array>/);
+  await access(join(ROOT, 'native/app/icons/Operator.icns'));
+  // Well-formed XML for macOS too.
+  const py = spawnSync('python3', ['-c', 'import plistlib,sys; d=plistlib.loads(sys.stdin.buffer.read()); print(d["CFBundleIdentifier"], d["CFBundleURLTypes"][0]["CFBundleURLSchemes"][0])'], { input: xml, encoding: 'utf8' });
+  if (py.error) return; // no python3 here
+  assert.equal(py.status, 0, py.stderr);
+  assert.equal(py.stdout.trim(), 'dev.anant-x.operator operator');
+  const conf = JSON.parse(await readFile(join(ROOT, 'native/app/tauri.conf.json'), 'utf8'));
+  assert.equal(conf.identifier, 'dev.anant-x.operator', 'the same id for login items and single-instance');
 });
