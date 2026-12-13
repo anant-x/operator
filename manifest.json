@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "product": "dev.anant-x.operator",
+  "sequence": 1,
+  "releases": [
+    {
+      "version": "16.0.0",
+      "build": 64,
+      "channel": "stable",
+      "tag": "v16.0.0",
+      "notes": "Operator 16.0.0. Installed copies of Operator update to it automatically.\n\n### Changes\n- Release notes: how to open the Mac app the first time ([#9](https://github.com/anant-x/operator/pull/9))\n- Operator 16.0.0: autonomous resolution, verified by the world ([#8](https://github.com/anant-x/operator/pull/8))\n- Fix overlapping engine ticks; refuse releases that cannot update themselves ([#7](https://github.com/anant-x/operator/pull/7))\n- Operator 15.0.0: automatic signed updates and personal intelligence ([#6](https://github.com/anant-x/operator/pull/6))\n\n[All changes since v14.0.0](https://github.com/anant-x/operator/compare/v14.0.0...v16.0.0)\n",
+      "notes_url": "https://github.com/anant-x/operator/releases/tag/v16.0.0",
+      "published_at": "2026-12-13T08:34:11.464Z",
+      "min_os": "14.0",
+      "assets": {
+        "mac-arm64": {
+          "url": "https://github.com/anant-x/operator/releases/download/v16.0.0/Operator-v16-mac-arm64.zip",
+          "size": 14579742,
+          "sha256": "8882d8e378031ababb3f6a306c2b2a3d0f357bf00207634f8a7153e0b61998f7",
+          "signature": "//NPp45NWpj2uxrjQDuU/krR2hHySTn66ZDsOf3yQR1lYXUKseXrMbZut/nHEOUO4ujUhSl6DNTyURhC4TqUCg=="
+        }
+      },
+      "ci": {
+        "passed": true,
+        "run_id": 49087010505,
+        "run_url": "https://github.com/anant-x/operator/actions/runs/49087010505"
+      }
+    }
+  ],
+  "generated_at": "2026-12-13T08:34:11.464Z",
+  "key_id": "ab7cf8226a42ce91"
+}

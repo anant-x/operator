@@ -1,0 +1,12 @@
+[
+  {
+    "version": "16.0.0",
+    "build": 64,
+    "channel": "stable",
+    "tag": "v16.0.0",
+    "sha256": "8882d8e378031ababb3f6a306c2b2a3d0f357bf00207634f8a7153e0b61998f7",
+    "size": 14579742,
+    "published_at": "2026-12-13T08:34:11.464Z",
+    "run_url": "https://github.com/anant-x/operator/actions/runs/49087010505"
+  }
+]
