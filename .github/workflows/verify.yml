@@ -71,14 +71,20 @@ jobs:
         run: |
           cargo build --release --locked --manifest-path native/operatord/Cargo.toml
           cargo build --release --locked --features custom-protocol --manifest-path native/app/Cargo.toml
-      - name: The app starts its host and the core
-        run: xvfb-run -a python3 tests/native/app-smoke.py native/app/target/release/operator-app
+      - name: The app starts, idles, quits and restarts (with measurements)
+        run: xvfb-run -a python3 tests/native/app-smoke.py native/app/target/release/operator-app --report artifacts/app-benchmark-linux.json
       - name: v16 updates itself to v17 and goes back
         timeout-minutes: 15
         run: xvfb-run -a node --test --test-force-exit tests/integration/update-v17.test.js
         env:
           CI: true
           OPERATOR_REQUIRE_APP: 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: app-benchmark-linux
+          path: artifacts/app-benchmark-linux.json
+          if-no-files-found: ignore
   native:
     runs-on: macos-latest
     timeout-minutes: 60
@@ -100,8 +106,14 @@ jobs:
           set -o pipefail
           bash scripts/build-mac.sh | tee "$RUNNER_TEMP/build.log"
           echo "app=$(tail -n1 "$RUNNER_TEMP/build.log")" >> "$GITHUB_OUTPUT"
-      - name: The built app starts its host and the core on its bundled Node
-        run: python3 tests/native/app-smoke.py "${{ steps.build.outputs.app }}/Contents/MacOS/Operator"
+      - name: The built app starts on its bundled Node, idles, quits and restarts (with measurements)
+        run: python3 tests/native/app-smoke.py "${{ steps.build.outputs.app }}/Contents/MacOS/Operator" --report artifacts/app-benchmark-mac.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: app-benchmark-mac
+          path: artifacts/app-benchmark-mac.json
+          if-no-files-found: ignore
       - name: v16 updates itself to v17 (signed bundles, the native app) and goes back
         timeout-minutes: 20
         run: node --test --test-force-exit tests/integration/update-v17.test.js
