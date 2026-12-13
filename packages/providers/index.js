@@ -40,17 +40,17 @@ export async function createRouter({ daemon = null, config, env = process.env, k
   const providers = {};
   const key = async (name) => keys[name] ?? await resolveKey(name, { env });
   const anthropicKey = await key('anthropic');
-  if (anthropicKey || env.ANTHROPIC_AUTH_TOKEN) {
+  if ((anthropicKey || env.ANTHROPIC_AUTH_TOKEN) && cfg.anthropic?.enabled !== false) {
     providers.anthropic = { adapter: anthropicAdapter({ apiKey: anthropicKey || undefined }), trust: cfg.anthropic?.trust || 'personal', images: true };
   }
   const openaiKey = await key('openai');
   const openaiModel = cfg.openai?.model || env.OPERATOR_OPENAI_MODEL || 'gpt-5';
-  if (openaiKey) {
+  if (openaiKey && cfg.openai?.enabled !== false) {
     providers.openai = { adapter: openaiAdapter({ apiKey: openaiKey, baseURL: cfg.openai?.baseURL }), trust: cfg.openai?.trust || 'personal', images: true, prices: cfg.openai?.prices || {} };
   }
   const geminiKey = await key('gemini');
   const geminiModel = cfg.gemini?.model || env.OPERATOR_GEMINI_MODEL || 'gemini-2.5-pro';
-  if (geminiKey) {
+  if (geminiKey && cfg.gemini?.enabled !== false) {
     providers.gemini = { adapter: geminiAdapter({ apiKey: geminiKey, baseURL: cfg.gemini?.baseURL }), trust: cfg.gemini?.trust || 'personal', images: true, prices: cfg.gemini?.prices || {} };
   }
   // OpenAI-compatible cloud providers (v17).
@@ -65,7 +65,8 @@ export async function createRouter({ daemon = null, config, env = process.env, k
   }
   // Ollama is a local provider at its default address once enabled.
   if (!cfg.local?.baseURL && !env.OPERATOR_LOCAL_MODEL_URL && (cfg.ollama?.enabled || env.OLLAMA_HOST)) {
-    cfg.local = { ...(cfg.local || {}), baseURL: env.OLLAMA_HOST ? `${env.OLLAMA_HOST.replace(/\/$/, '')}/v1` : OLLAMA.baseURL, model: cfg.ollama?.model || cfg.local?.model };
+    const host = env.OLLAMA_HOST || cfg.ollama?.host;
+    cfg.local = { ...(cfg.local || {}), baseURL: host ? `${host.replace(/\/$/, '')}/v1` : OLLAMA.baseURL, model: cfg.ollama?.model || cfg.local?.model };
   }
   const localURL = cfg.local?.baseURL || env.OPERATOR_LOCAL_MODEL_URL;
   const localModel = cfg.local?.model || env.OPERATOR_LOCAL_MODEL || 'llama3.1';

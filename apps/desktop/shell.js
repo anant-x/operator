@@ -28,6 +28,9 @@ import { ResourceSampler, onBattery } from './shell/resources.js';
 import { buildReceipt } from './shell/receipts.js';
 import { classify, submit, ROUTES } from './shell/command.js';
 import { AppSettings, modeEnv } from './shell/settings.js';
+import { readProviderConfig, configureProviders } from './shell/providers.js';
+import { servers as mcpServers, mcp } from './core/mcp.js';
+import { transcribe, speak } from './shell/voice.js';
 import { resolveKey, writeSecret, deleteSecret, keySource, ENV_KEYS, PROVIDER_LABELS, COMPATIBLE } from '../../packages/providers/index.js';
 import { daemonPaths } from '../../packages/daemon-client/index.js';
 
@@ -207,10 +210,23 @@ export async function runShell({
     'resources.latest': () => sampler.latest(),
     'resources.history': ({ n } = {}) => sampler.history(Math.min(360, Number(n) || 120)),
     'receipt.get': ({ id } = {}) => { if (!core?.available) throw Error('Operator core is not running.'); return buildReceipt(core.owner, id); },
-    'command.classify': ({ text } = {}) => ({ ...classify(text), routes: ROUTES }),
-    'command.submit': (req = {}) => {
+    'command.classify': async ({ text } = {}) => {
+      // A sentence that says when as well as what can become a schedule instead of a task now.
+      const { parseScheduleText } = await import('../core/scheduler.js');
+      let schedule = null;
+      try { const p = parseScheduleText(String(text || '').slice(0, 2000)); schedule = { ...p, route: classify(p.goal).route }; } catch { /* not a schedule */ }
+      return { ...classify(text), routes: ROUTES, schedule };
+    },
+    'command.submit': async (req = {}) => {
       if (!core?.available) throw Error('Operator core is not running.');
       if (halted) throw Error('Operator is stopped. Resume it first.');
+      if (req.schedule) {
+        const { parseScheduleText } = await import('../core/scheduler.js');
+        const p = parseScheduleText(String(req.text || '').slice(0, 2000));
+        const kind = ROUTES[req.route] && !['ask', 'desktop'].includes(req.route) ? req.route : classify(p.goal).route;
+        const r = await methods['schedule.set']({ automation: { name: p.goal.slice(0, 80), task: { kind, goal: p.goal }, mode: 'auto' }, schedule: p.schedule });
+        return { route: 'schedule', schedule: r.schedule, automation: r.automation };
+      }
       return submit(req, { owner: core.owner, autopilot, attachmentsDir: join(operatorHome, 'attachments') });
     },
     'workflow.create': async ({ nodes } = {}) => {
@@ -226,6 +242,11 @@ export async function runShell({
       }));
       if (tasks.some((t) => !t.goal)) throw Error('Every step needs a goal.');
       return core.owner.call('task.create_graph', { tasks });
+    },
+    'schedule.parse': async ({ text } = {}) => {
+      const { parseScheduleText } = await import('../core/scheduler.js');
+      const r = parseScheduleText(String(text || '').slice(0, 2000));
+      return { ...r, route: classify(r.goal).route };
     },
     'schedule.list': async () => (await core.owner.call('kv.get', { key: 'schedules' }))?.value || {},
     'schedule.set': async ({ automation, schedule } = {}) => {
@@ -271,6 +292,26 @@ export async function runShell({
       await restartAgents();
       return { ok: true, source: await keySource(provider, { env }) };
     },
+    'providers.config': () => readProviderConfig(join(operatorHome, 'providers.json')),
+    'providers.configure': async (patch = {}) => {
+      const next = await configureProviders(join(operatorHome, 'providers.json'), patch);
+      await restartAgents();
+      return next;
+    },
+    // Local MCP servers the owner configured in ~/.operator/mcp.json (AI Council, for one, can be
+    // added there). Listing a server's tools starts it once with no keys in its environment.
+    'mcp.servers': async () => Object.entries(await mcpServers(join(operatorHome, 'mcp.json'))).map(([name, c]) => ({ name, command: c.command, args: c.args || [] })),
+    'mcp.tools': async ({ server } = {}) => {
+      const all = await mcpServers(join(operatorHome, 'mcp.json'));
+      if (!Object.hasOwn(all, server)) throw Error('That MCP server is not configured.');
+      const tools = await mcp(all[server], null, AbortSignal.timeout(30000));
+      return tools.map((t) => ({ name: t.name, description: String(t.description || '').slice(0, 300) }));
+    },
+    'voice.transcribe': async ({ audio, language } = {}) => {
+      if (settings.value.voice?.enabled === false) throw Error('Voice commands are off in Settings.');
+      return transcribe({ audio, language, key: await resolveKey('openai', { env }).catch(() => null) });
+    },
+    'voice.speak': ({ text } = {}) => speak(text, { platform }),
     'settings.get': () => ({ ...settings.value, effectiveMode: mode }),
     'settings.set': async (patch = {}) => {
       const before = settings.value;

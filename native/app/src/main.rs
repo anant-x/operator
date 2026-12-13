@@ -177,6 +177,17 @@ fn open_settings_pane(pane: String) -> Result<(), String> {
     Ok(())
 }
 
+/// The window's Stop and Resume buttons take the same path as the menu and the global shortcut.
+#[tauri::command]
+fn global_stop(app: AppHandle, stop: bool, reason: Option<String>) {
+    if stop {
+        let reason: String = reason.unwrap_or_else(|| "Stopped by you.".into()).chars().take(300).collect();
+        halt(&app, &reason);
+    } else {
+        resume(&app);
+    }
+}
+
 #[tauri::command]
 fn shell_info(app: AppHandle) -> Value {
     let shell = app.state::<Arc<Shell>>();
@@ -594,7 +605,7 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_window_state::Builder::default().with_denylist(&["command"]).build())
         .manage(shell.clone())
-        .invoke_handler(tauri::generate_handler![rpc, command_window, open_window, autostart, open_settings_pane, shell_info])
+        .invoke_handler(tauri::generate_handler![rpc, command_window, open_window, autostart, open_settings_pane, global_stop, shell_info])
         .menu(build_app_menu)
         .on_menu_event(on_menu)
         .setup(move |app| {

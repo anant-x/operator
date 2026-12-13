@@ -111,6 +111,20 @@ test('the desktop host serves the workspace over stdio', { timeout: 120000 }, as
   await h.call('schedule.remove', { id: sch.automation.id });
   assert.equal((await h.call('schedule.list'))[sch.automation.id], undefined);
 
+  // The command center offers a schedule when a sentence says when, and creates it on request.
+  const said = await h.call('command.classify', { text: 'every weekday at 9am summarize my unread email' });
+  assert.deepEqual(said.schedule.schedule, { daily: '09:00', days: [1, 2, 3, 4, 5] });
+  assert.equal(said.schedule.goal, 'Summarize my unread email');
+  assert.equal((await h.call('command.classify', { text: 'summarize my unread email' })).schedule, null);
+  const fromWords = await h.call('command.submit', { text: 'every weekday at 9am summarize my unread email', schedule: true });
+  assert.equal(fromWords.route, 'schedule');
+  assert.deepEqual((await h.call('schedule.list'))[fromWords.automation.id], { daily: '09:00', days: [1, 2, 3, 4, 5] });
+  const rule = (await h.call('core.call', { method: 'automation.list' })).find((a) => a.id === fromWords.automation.id);
+  assert.equal(rule.task.goal, 'Summarize my unread email');
+  assert.equal(rule.task.kind, 'communication');
+  await assert.rejects(h.call('command.submit', { text: 'summarize my unread email', schedule: true }), /when/i);
+  await h.call('schedule.remove', { id: fromWords.automation.id });
+
   // Providers: which keys exist and where, never their values.
   const prov = await h.call('providers.list');
   assert.ok(prov.providers.some((p) => p.id === 'deepseek' && p.source === null));
