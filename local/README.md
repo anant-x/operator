@@ -1,0 +1,176 @@
+# Operator · 11.0.0
+
+Plan and verify file operations, inspect Mac apps by name, check Mail and Calendar, and run browser tasks in dedicated tabs.
+
+[Chrome extension](https://github.com/anant-x/operator/releases/download/v11.0.0/Operator-v11-extension.zip) · [Full Mac project](https://github.com/anant-x/operator/releases/download/v11.0.0/Operator-v11.zip) · [Run the tests](#verify-the-build)
+
+**Install** — Unzip the extension, open Chrome Extensions, enable Developer mode and choose **Load unpacked**. Select the folder containing `manifest.json`. In the full project that folder is `apps/extension`.
+
+## Choose a workspace
+
+| Mode | Where it works | What to expect |
+| --- | --- | --- |
+| Background, the Chat default | New inactive browser tab | Include the site in the goal. Operator pauses on discovering you selected its working tab. Switch away and resume. Browser profiles still share site logins across their tabs. |
+| Current tab | Selected page | Use this for an open form, WhatsApp Web conversation or page-specific watch. The task may change this page. |
+| Screen tools | Mac launcher only | Run a local capture test, preview one selected window or watch for text without bringing it forward. A watch samples OCR roughly every ten seconds for up to ten minutes while the dialog stays open. Closing the dialog stops the watch. |
+| Vision fallback | Foreground app on the selected display | Sends screen images and recognized text to your configured vision provider. Each input and approved app switch needs a native review. Use this when you can give Operator the desktop. |
+
+**Pause all** blocks new jobs and pauses running browser work in this profile. The extension shortcut is Command+Shift+9 on Mac or Ctrl+Shift+9 on other platforms, subject to browser shortcut availability. The menu app also registers Option+Shift+Command+9 when available. Unlocking lets scheduled and queued work continue. Manually resume paused tasks. Input already sent cannot be recalled. A website can still open pop-ups, timers may slow in hidden tabs and a browser approval may need attention.
+
+## Install the Mac launcher
+
+[Download Operator.app for Apple silicon](https://github.com/anant-x/operator/releases/download/v11.0.0/Operator-v11-mac-arm64.zip). This is a locally signed development build for macOS 14 or newer. It has no Apple notarization. Install Node.js 24.2+ in a standard Homebrew location and Brave in Applications, or install the matching Playwright Chromium. The menu item opens the workspace, pauses work and quits the dedicated browser. The source launcher and packaged app share the default profile, so use one at a time. If Gatekeeper blocks the download, build locally from reviewed source with `npm ci` and `npm run build:mac`.
+
+**Check access** reports permissions for the running helper. macOS treats different builds or launchers separately. Use **Screen tools → Test capture** to capture only a generated test window and verify OCR without an AI account. Use **List windows & displays** to choose a monitor or review allowed app destinations for the next task. Screen Recording and Accessibility are controlled by macOS. Only grant them to a build you trust.
+
+## Start with a desktop task
+
+Open **Computer** in the dedicated workspace. Put sample files in `~/Operator Workspace`, choose **List workspace files**, preview and run. Try **Prefix files with date** to review individual destination names. **PDF table to CSV** expects a text-based table in `table.pdf`. Check the columns before using the output. Scans and complex layouts need another extractor.
+
+Local recipes and JSON plans work without a model. The optional planner sends your typed goal to a configured direct provider. Review the generated steps before execution. Save a successful plan as a skill for manual replay. Saved plans may include literal text, so keep secrets out of them. Editing a plan invalidates its preview.
+
+```json
+[
+  {"op":"write","path":"summary.txt","text":"Ready for review"},
+  {"op":"read","path":"summary.txt"},
+  {"op":"assertContains","from":2,"text":"Ready for review"}
+]
+```
+
+**Permissions and recovery**
+
+- Reads and fixed system checks run within the reviewed plan. The Mac command list is limited to `date`, `disk` and `system`. There is no free-form shell.
+- New literal workspace files can share approval. Overwrites, moves and trash need review. Undo uses local snapshots in `~/.operator/snapshots` and refuses to replace later edits. These copies can retain sensitive data. Undo does not reverse external actions.
+- Treat file, page and tool results as untrusted. A numbered `from` passes data to supported steps. It cannot create instructions or supply a command. Review derived writes and clipboard operations. Browser send detection depends on visible controls and site behavior.
+- For a Mac task, try Finder selection, Mail unread count or Calendars first. Use `windows` then `controls` with an app and window title to identify named Accessibility targets. A plan can span apps. Only supported TextEdit and Notes text areas can share app approval. Review presses individually. A successful press alone cannot prove delivery.
+- macOS may request Automation or Accessibility access. Apps and Shortcuts can take focus. Use the separate browser for background work. Use **Vision fallback** when structured controls are unavailable. It requires the foreground and can share sensitive screen data with your provider.
+
+## Connect a local MCP server
+
+Create `~/.operator/mcp.json` outside the repository. Replace this placeholder with an installed executable you trust.
+
+```json
+{"mcpServers":{"local":{"command":"/absolute/path/to/server","args":[]}}}
+```
+
+Preview `[{"op":"mcpList","server":"local"}]` to discover tools. Use `mcpCall` with a server, tool and JSON args. Review every launch and call. The [stdio client](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports) starts a local process for each request. That process has your OS permissions and can operate outside the workspace. Remote HTTP and OAuth are unsupported.
+
+## Browser tasks
+
+See [example workflows](examples/README.md) for surveys, messaging, games, publishing and opportunity research.
+
+## How tasks run
+
+```mermaid
+flowchart LR
+  UI[Side panel] --> Pool[Task queue]
+  Pool --> A[Agent A]
+  Pool --> B[Agent B]
+  A --> TA[Owned tabs A]
+  B --> TB[Owned tabs B]
+  TA --> Check{Outcome verified?}
+  TB --> Check
+  Check -->|Yes| Result[Result and evidence]
+  Check -->|Unclear| Review[Recheck or ask user]
+  Pool <--> Store[(Local checkpoints)]
+```
+
+## Engineering case study · Keeping the user's tab active
+
+A request to research chess openings used to take over the browser every few seconds. A keyword rule treated chess research like a live game. Each observation selected the task's tab and brought its window to the front.
+
+Version 9.0.1 keeps each agent's selected tab ID separate from Chrome's active tab. New agent tabs open in the background. Restored tasks ignore the old foreground flag. Hidden games may run more slowly because browsers throttle animation, and tab screenshots require a visible tab.
+
+The [browser regression test](tests/e2e/focus.test.js) runs a scripted task, selects another tab, records activation events and checks that the planner continues through several turns. The test reproduced the original bug. The [agent tests](tests/extension/pool.test.js) also cover old foreground flags.
+
+**Try it without personal accounts.** Run the browser suite below. It uses temporary profiles, local fixtures and a scripted planner. The [parallel task example](tests/e2e/parallel.test.js) runs a survey and a local chess match together and checks that the form is submitted once.
+
+## Additional features
+
+- Open **Today** for a local summary of archived browser results, estimated costs, blocked agents, unconfirmed WhatsApp deliveries, pending replies, Canvas deadlines and business follow-ups. Refresh to reload records. The estimate excludes desktop model calls and may exclude other provider charges.
+- **Review latest 10 unread emails** uses the connected Gmail account. It groups by thread and ranks subject lines locally. It does not read message bodies or change read status.
+- **Mac history** retains up to 50 jobs locally, including goals, app names, input types, times, status and short result or error text. Resume in the same or a different app after checking for partially completed actions. Forget removes a record. Screenshots and input payloads are not journaled. Goals and result text may contain private content.
+- Mac capture adds on-device Vision OCR and Accessibility focus metadata. Your chosen provider receives this context with selected-display screenshots. A second request to the same vision model checks a fresh screenshot before marking the task verified. This is fallible. Each observation can incur charges.
+
+## Run a Mac task
+
+1. On macOS 14 or newer, open **Launch Operator.command**. The first Mac task builds a local Swift helper using Xcode Command Line Tools. Use the workspace tab the launcher opens. A separately installed extension or headless worker cannot access the helper.
+2. Configure a direct vision model under **Settings**. Use **Check access** to inspect Screen Recording and Accessibility. The first run may prompt for these permissions in System Settings → Privacy & Security. Only approve the launcher or helper you recognize. Restart after changing permissions.
+3. Hide private content across the selected display. Type a task in Chat, such as “In TextEdit, type a short project heading in the blank document.” Choose **Vision fallback** and switch to that app within five seconds. The selected model receives full main-display images, including other visible windows. Model fees can apply.
+4. Review each proposed action in the native dialog. **Stop** is the default. **Allow once** runs one action. Use **Stop Mac** in the workspace tab to cancel a pending request. A completed input cannot be recalled. Recheck the app before approving, especially if a window or selection moved.
+
+The Mac loop supports pointer movement, clicks, double clicks, scrolling, dragging, plain text and a limited set of keys. It checks a new image after input. The model's completion report is an assessment, not an independent guarantee. The default is 30 observations or ten minutes. Choose 15, 30, 60 or 120 observations in Screen tools. Limits above 30 allow up to 20 or 40 minutes respectively. Unapproved app changes pause the task for manual resumption in Mac history. Avoid passwords, private records, commands and financial transactions. Secure input detection depends on the app's accessibility support. Browser tasks use the separate **Run** button and can continue while a Mac task runs.
+
+## Start in Chrome
+
+1. Open Chrome Extensions, enable Developer mode, select **Load unpacked**, and choose **apps/extension**.
+2. Open Operator’s side panel. In **Settings**, choose a provider, configure a model you have access to, and test the connection. For a custom planner service, the required endpoints are `GET /health` and `POST /api/agent/step`. The bundled workspace API handles pairing and storage. Choose a direct model provider when using the bundled API alone.
+3. Enter a goal in Chat. **Run** starts work even while another job is waiting. **Answer task** sends input to the focused job. Use Command to select, pause, stop or approve an individual job.
+
+## Gmail and local semantic memory
+
+Gmail OAuth is optional. Enable the Gmail API in your Google Cloud project, register a Chrome Extension OAuth client for this extension’s ID, and make the Google account an authorized test user when applicable. Run the following with the public client ID, reload the extension, then select **Settings → Connect Gmail**. Keep the unpacked extension at a stable path to retain its ID. Disconnect in Settings to disable the connector on this device. Google Account permissions control the upstream grant.
+
+```sh
+node scripts/configure-gmail.js YOUR_CLIENT_ID.apps.googleusercontent.com
+```
+
+For semantic retrieval, enter an installed embedding model in **Settings → Local Ollama embedding model**. Operator uses the loopback Ollama embeddings endpoint. Allow this extension’s origin in Ollama if required by your installation. Retrieval falls back to local text matching when the embedding service is unavailable. Project, Dot and watch identifiers scope agent memory.
+
+## Paired workspace and dedicated browser
+
+Use Node.js 24.2 or newer. From the repository root, start the service with a private admin key.
+
+```sh
+OPERATOR_ADMIN_KEY='your-private-admin-key' npm run api
+```
+
+The service defaults to loopback port 8787 and stores data in SQLite. Provision a device on the server:
+
+```sh
+curl -X POST http://127.0.0.1:8787/admin/devices \
+  -H 'x-admin-key: your-private-admin-key' -H 'content-type: application/json' \
+  -d '{"name":"Research browser"}'
+```
+
+Put the returned device token and service URL in **Settings → Paired workspace**. Enable **Accept read-only research jobs** on browsers that should receive jobs. To provision a second device under the same owner, include the returned userId when creating that device. A paired service receives task goals, status, results and error text. Device tokens grant access to that owner’s workspace.
+
+Open the service URL in a desktop or mobile browser to see results and queue a research task for a selected device. A job stays queued while the device is offline. The receiving browser needs a configured model and polls roughly every 30 seconds. Use an authenticated deployment with TLS for remote access. No public hosting is provisioned by this repository.
+
+The dedicated launcher uses a separate persistent Chromium profile. Install a Chromium build that supports unpacked extensions, or use Playwright’s Chromium. An existing Brave installation also works through OPERATOR_CHROMIUM.
+
+```sh
+npm ci
+npx playwright-core install chromium
+npm run desktop
+```
+
+Configure the model and pairing once in that profile. Close the interactive instance before launching the same profile unattended.
+
+```sh
+npm run worker
+```
+
+OPERATOR_PROFILE chooses its profile directory. OPERATOR_CHROMIUM selects an executable. A persistent host running this process can accept queued research jobs while the personal Chrome browser is closed. Sign-ins, extension grants and attended approvals require the interactive instance.
+
+## Verify the build
+
+```sh
+npm ci
+npm test
+npm run check
+npx playwright-core install chromium
+npm run test:e2e
+```
+
+The browser tests require ffmpeg and ffprobe on PATH. They create temporary signed-out profiles, use a scripted planner, and exercise the real extension UI, content scripts and media renderer. The Studio, WhatsApp and survey pages in the suite are controlled fixtures. No account credentials are needed. To use Brave on macOS, set OPERATOR_CHROMIUM to its executable in the application bundle.
+
+Run `npm run benchmark` for the scripted suites. On a Mac with Swift, run `npm run eval:desktop` for file renaming, PDF extraction, recovery and a system check against temporary files. These exercises use fixed plans and scripted approvals. They measure execution, not autonomous planning accuracy.
+
+## Deployment limits
+
+The extension controls browser tabs. The optional Mac launcher supports reviewed input in one foreground app at a time. Publishing, mail access, external AI sites and public multiplayer depend on the user’s actual sessions and service behavior. The API uses the SQLite driver. The supplied PostgreSQL schema, broad connector roadmap, production load and disaster-recovery targets need further implementation or validation. The extension requests broad website access. Chrome’s site access controls determine which pages it can use. Model settings and device credentials are held by the local browser profile.
+
+**macOS launcher.** Double-click **Launch Operator.command** in the project folder to open the dedicated profile. The launcher installs the locked browser library on first run and uses Brave if installed. Configure your provider in the opened panel.
+
+**Container and backups.** With Docker running and OPERATOR_ADMIN_KEY set, run `docker compose -f infrastructure/deployment/compose.yaml up -d --build`. The workspace API listens on the host’s loopback interface and uses a named data volume. For a local SQLite deployment, `node scripts/backup-workspace.js operator.db backup.db` creates a verified snapshot at a new path. To check a restore, start a separate API process on a different port with OPERATOR_DB pointing at a copy of the snapshot.
