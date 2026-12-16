@@ -19,6 +19,28 @@ import { UpdateStore, updatePaths, writeJson } from './store.js';
 export const EXIT_FOR_UPDATE = 75;
 const MIN = 60 * 1000;
 
+/**
+ * Removes the hidden, unfinished copies install.sh makes beside the app (".Operator.app.new.<pid>")
+ * whose installer is no longer running. Only that exact name is touched: never the installed app,
+ * never ".old" copies, never anything else in the folder.
+ */
+async function removePartialCopies(app) {
+  const dir = dirname(app);
+  const base = app.slice(dir.length + 1);
+  const removed = [];
+  let names = [];
+  try { names = await readdir(dir); } catch { return removed; }
+  for (const name of names) {
+    if (!name.startsWith(`.${base}.new.`)) continue;
+    const pid = Number(name.slice(base.length + 6));
+    if (!Number.isInteger(pid) || pid <= 0 || String(pid) !== name.slice(base.length + 6)) continue;
+    try { process.kill(pid, 0); continue; } catch (e) { if (e.code === 'EPERM') continue; } // its installer still runs
+    await rm(join(dir, name), { recursive: true, force: true });
+    removed.push(name);
+  }
+  return removed;
+}
+
 export class Updater extends EventEmitter {
   /**
    * @param {object} o
@@ -73,7 +95,16 @@ export class Updater extends EventEmitter {
         this.#set('installing', { notice: `Going back to ${plan.from?.version}: ${reason || 'the update failed its checks.'}` });
         return { rollingBack: true };
       }
-      if (['rolled_back', 'rollback_failed', 'aborted'].includes(status)) {
+      if (!isNew && ['ready', 'installing'].includes(status) && !(await this.#installerAlive())) {
+        // The installer stopped before the new version was in place (the Mac restarted, or it was
+        // killed): this version is still installed and whole. Say so, drop the half-written copy the
+        // installer was making, and offer the update again. The build is not marked bad.
+        const removed = await removePartialCopies(this.app);
+        const where = status === 'ready' ? 'while waiting for Operator to quit' : 'while copying the new version';
+        await this.store.record({ event: 'interrupted', from: plan?.from, to: plan?.to, reason: `the installer stopped ${where}`, removed_partial_copies: removed });
+        this.notice = `The update to ${plan?.to?.version || 'a new version'} was interrupted before it was installed, so Operator kept ${this.bundle.version}. It will be offered again.`;
+        await archiveTxn(this.paths);
+      } else if (['rolled_back', 'rollback_failed', 'aborted'].includes(status)) {
         await this.store.record({ event: status, from: plan?.from, to: plan?.to, reason, database_restored: database === 'restored' });
         if (status !== 'aborted' && plan?.to?.build) await this.store.markBad(plan.to.build);
         this.notice = status === 'aborted'

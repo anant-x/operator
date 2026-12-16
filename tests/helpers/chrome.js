@@ -19,7 +19,7 @@ export function testSite() {
     const u = new URL(req.url, 'http://x');
     const signedIn = /(?:^|;\s*)sid=student-session/.test(req.headers.cookie || '');
     const html = (body, extra = {}) => { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', ...extra }); res.end(`<!doctype html><html><head><title>${body.title}</title></head><body>${body.html}</body></html>`); };
-    if (u.pathname === '/login') return html({ title: 'Signed in', html: '<h1>Welcome back, Student</h1>' }, { 'Set-Cookie': 'sid=student-session; Path=/; HttpOnly; SameSite=Lax' });
+    if (u.pathname === '/login') return html({ title: 'Signed in', html: '<h1>Welcome back, Student</h1>' }, { 'Set-Cookie': 'sid=student-session; Path=/; Max-Age=86400; HttpOnly; SameSite=Lax' });
     if (u.pathname === '/courses') {
       if (!signedIn) return html({ title: 'Log in', html: '<h1>Please log in</h1><form><label>Password <input type="password" name="pw"></label><button>Log in</button></form>' });
       return html({ title: 'Courses', html: `<h1>My courses</h1><ul><li>Assignment 1: Essay on rivers (due Friday)</li><li>Assignment 2: Lab report</li></ul>
@@ -46,7 +46,10 @@ export function testSite() {
 /** Starts Chromium the way a person's Chrome runs: its own profile folder, the unpacked extension. */
 export async function startChromium({ udd, extDir, downloads, url = 'about:blank' }) {
   mkdirSync(join(udd, 'Default'), { recursive: true });
-  writeFileSync(join(udd, 'Default', 'Preferences'), JSON.stringify({ download: { default_directory: downloads, prompt_for_download: false }, profile: { exit_type: 'Normal' } }));
+  // Developer mode is on, as in the owner's Chrome (loading the unpacked extension needs it); with it
+  // off, Chrome turns the unpacked extension off at its next reload (DISABLE_UNSUPPORTED_DEVELOPER_EXTENSION).
+  const prefsFile = join(udd, 'Default', 'Preferences');
+  if (!existsSync(prefsFile)) writeFileSync(prefsFile, JSON.stringify({ download: { default_directory: downloads, prompt_for_download: false }, profile: { exit_type: 'Normal' }, extensions: { ui: { developer_mode: true } } }));
   const bin = process.env.OPERATOR_CHROMIUM || chromium.executablePath();
   const args = ['--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-gpu', `--user-data-dir=${udd}`,
     `--disable-extensions-except=${extDir}`, `--load-extension=${extDir}`, '--remote-debugging-port=0', url];
@@ -61,7 +64,22 @@ export async function startChromium({ udd, extDir, downloads, url = 'about:blank
     if (f && !fatal) fatal = f.slice(0, 400);
   });
   // The first fatal line, if any, then the end of the output (a crash ends in a register dump).
-  return { child, get stderr() { return [fatal, child.exitCode !== null ? `(exited ${child.exitCode ?? child.signalCode})` : '', err.slice(-300)].filter(Boolean).join(' | '); }, async stop() { if (child.exitCode === null) { const gone = new Promise((r) => child.once('exit', r)); child.kill('SIGTERM'); await Promise.race([gone, new Promise((r) => setTimeout(r, 5000))]); if (child.exitCode === null) child.kill('SIGKILL'); } } };
+  // Quits as a person does (Chrome's own clean shutdown, which saves cookies and session), over the
+  // DevTools port this launch opened; falls back to stop().
+  const quit = async () => {
+    if (child.exitCode !== null) return;
+    const gone = new Promise((r) => child.once('exit', r));
+    try {
+      const [port, path] = readFileSync(join(udd, 'DevToolsActivePort'), 'utf8').split('\n');
+      const ws = new WebSocket(`ws://127.0.0.1:${port.trim()}${path.trim()}`);
+      await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
+      ws.send(JSON.stringify({ id: 1, method: 'Browser.close' }));
+      await Promise.race([gone, new Promise((r) => setTimeout(r, 10000))]);
+    } catch { /* no DevTools port: fall back below */ }
+    if (child.exitCode === null) await api.stop();
+  };
+  const api = { child, quit, get stderr() { return [fatal, child.exitCode !== null ? `(exited ${child.exitCode ?? child.signalCode})` : '', err.slice(-300)].filter(Boolean).join(' | '); }, async stop() { if (child.exitCode === null) { const gone = new Promise((r) => child.once('exit', r)); child.kill('SIGTERM'); await Promise.race([gone, new Promise((r) => setTimeout(r, 5000))]); if (child.exitCode === null) child.kill('SIGKILL'); } } };
+  return api;
 }
 
 

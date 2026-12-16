@@ -1,6 +1,6 @@
 // Google Gemini adapter (generateContent REST API).
 import { parts } from './messages.js';
-import { HttpError, retryAfter } from './openai.js';
+import { HttpError, retryAfter, readJson, malformedResponse } from './openai.js';
 
 // Gemini's function parameters accept an OpenAPI subset.
 function cleanSchema(s) {
@@ -90,8 +90,10 @@ export function geminiAdapter({ apiKey, baseURL = 'https://generativelanguage.go
         body: JSON.stringify(body),
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
-      const json = await res.json().catch(() => ({}));
+      const json = await readJson(res);
       if (!res.ok) throw new HttpError(res.status, json?.error?.message || `gemini returned ${res.status}`, 'gemini', { code: json?.error?.status || null, retryAfterMs: retryAfter(res.headers) });
+      // No candidates is an answer only when Google says why (a blocked prompt is a refusal below).
+      if (!json || typeof json !== 'object' || (!Array.isArray(json.candidates) && !json.promptFeedback?.blockReason)) throw malformedResponse('gemini', res.status, json);
       const cand = json.candidates?.[0] || {};
       const ps = cand.content?.parts || [];
       const text = ps.filter((p) => typeof p.text === 'string' && !p.thought).map((p) => p.text).join('\n').trim();

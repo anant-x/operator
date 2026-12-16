@@ -131,8 +131,9 @@ function compareVersion(a, b) {
 export const ADVICE = {
   not_set_up: { what: 'Chrome is not connected to Operator yet.', action: 'Click Connect Chrome and load the folder it shows in chrome://extensions (once).' },
   manifest_wrong: { what: 'Chrome\'s connection file for Operator is missing or points at an old copy.', action: 'Click Repair Chrome Connection.' },
-  waiting_for_extension: { what: 'The Operator extension has not connected yet.', action: 'In chrome://extensions, check that the Operator extension is loaded and turned on (Load unpacked → the folder Connect Chrome shows).' },
-  extension_disconnected: { what: 'The Operator extension is not connected right now.', action: 'Open Chrome. If it is open, check that the Operator extension is turned on in chrome://extensions, or click Repair Chrome Connection.' },
+  waiting_for_extension: { what: 'The Operator extension has not connected yet.', action: 'In chrome://extensions, check that Developer mode is on and the Operator extension is loaded and turned on (Load unpacked → the folder Connect Chrome shows).' },
+  // Chrome turns unpacked extensions off when Developer mode is switched off (at its next reload or restart).
+  extension_disconnected: { what: 'The Operator extension is not connected right now.', action: 'Open Chrome. If it is open, check in chrome://extensions that Developer mode is on and the Operator extension is turned on, or click Repair Chrome Connection.' },
   stale: { what: 'Chrome\'s connection stopped answering.', action: 'The extension reconnects by itself within a minute; if not, click Repair Chrome Connection.' },
   extension_outdated: { what: 'Chrome is running an older copy of the Operator extension.', action: 'Chrome reloads it by itself; if it stays, click the reload icon on the Operator extension in chrome://extensions.' },
   launcher_broken: { what: 'Chrome cannot start Operator\'s connection.', action: 'Move Operator to Applications (from Downloads or the disk image), open it from there, then click Repair Chrome Connection.' },

@@ -284,6 +284,62 @@ test('a new version that finds the core held by another process is kept: going b
   assert.match(report.status.notice, /could not check its background service/);
 });
 
+test('an install interrupted before the new version is in place (the Mac restarted): the old version runs, says so, and the update installs on the next try', { skip, timeout: 300000 }, async (t) => {
+  const s = await scenario(t, { publish: [101] });
+  if (!s) return;
+  await s.updater.init();
+  // Something keeps the installer waiting, so the interruption lands before the swap.
+  const blocker = spawn('sleep', ['600'], { stdio: 'ignore' });
+  t.after(() => blocker.kill('SIGKILL'));
+  s.updater.waitPids.push(blocker.pid);
+  const restarted = new Promise((r) => s.updater.once('restart', r));
+  await s.updater.check({ manual: true });
+  await restarted;
+  const pidFile = join(s.paths.txn, 'installer.pid');
+  const installerPid = await until(() => existsSync(pidFile) && Number(readFileSync(pidFile, 'utf8').trim()), { message: 'the installer to start' });
+  // The power goes: the installer dies in the middle of copying the new bundle (the state install.sh
+  // leaves at that point: status "installing" and a hidden, half-written copy beside the app).
+  process.kill(installerPid, 'SIGKILL');
+  blocker.kill('SIGKILL');
+  await until(() => { try { process.kill(installerPid, 0); return false; } catch { return true; } }, { message: 'the installer gone' });
+  writeFileSync(join(s.paths.txn, 'status'), 'installing\n');
+  const partial = join(s.root, 'Applications', `.Operator.app.new.${installerPid}`);
+  mkdirSync(join(partial, 'Contents'), { recursive: true });
+  writeFileSync(join(partial, 'Contents', 'Info.plist'), '<?xml version="1.0"');
+  // Something else in the folder that must be left alone.
+  const unrelated = join(s.root, 'Applications', '.Operator.app.old.notes');
+  writeFileSync(unrelated, 'not the installer\'s');
+
+  // The owner opens Operator again: the old version, still installed and whole.
+  assert.equal((await s.installed()).build, 100);
+  const core = await startCore({ env: s.appEnv, spec: s.spec });
+  t.after(() => core.close());
+  const again = new Updater({ app: s.app, env: s.appEnv, core: () => core, waitPids: [], launchCommand: JSON.parse(readFileSync(join(s.root, 'app.json'), 'utf8')).launch, healthTimeoutS: 40, profile: s.profile, idleMs: async () => null, minUserIdleMs: 0 });
+  again.extensionId = EXT;
+  const first = await again.init();
+  assert.equal(first.verify, undefined, 'the old version does not run the new version\'s checks');
+  assert.match(again.notice, /update to 14\.1\.0 was interrupted before it was installed, so Operator kept 14\.0\.0/);
+  assert.equal(s.txnStatus(), null, 'the transaction is settled, not left pending');
+  assert.equal(existsSync(partial), false, 'the half-written copy is gone');
+  assert.equal(existsSync(unrelated), true, 'nothing else in the folder was touched');
+  const event = (await s.history()).find((e) => e.event === 'interrupted');
+  assert.deepEqual(event.removed_partial_copies, [`.Operator.app.new.${installerPid}`]);
+  assert.match(event.reason, /while copying the new version/);
+  assert.ok(!existsSync(s.paths.bad) || !readFileSync(s.paths.bad, 'utf8').split('\n').includes('101'), 'an interruption does not mark the build bad');
+  const health = await core.owner.call('health');
+  assert.equal(health.build, '100', 'the old core runs');
+
+  // The update is offered again and this time goes through.
+  const restartedAgain = new Promise((r) => again.once('restart', r));
+  again.on('restart', () => core.close());
+  await again.check({ manual: true });
+  await restartedAgain;
+  const report = await s.report(101);
+  assert.equal(report.result.ok, true, JSON.stringify(report.result.checks));
+  await until(() => s.txnStatus() === 'committed', { message: 'committed' });
+  assert.equal((await s.installed()).build, 101);
+});
+
 test('low disk space: nothing is downloaded, nothing is stopped, and the update waits with the reason', { skip, timeout: 240000 }, async (t) => {
   let room = 50 * 2 ** 20;
   const s = await scenario(t, { publish: [101], freeSpace: async () => room });

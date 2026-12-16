@@ -56,12 +56,28 @@ async function machine(t, version) {
   const c = new DaemonClient({ socket: paths.socket, tokenFile: paths.ownerToken, client: { name: `operator ${version}` }, reconnect: false });
   await c.open();
   const { id } = await c.call('task.create', { kind: 'note', goal: `made by ${version}` });
+  // A memory and an objective the owner had, written by the old core itself.
+  const memory = await c.call('memory.put', { type: 'preference', content: `mira prefers morning meetings (${version})` });
+  const objective = await c.call('objective.upsert', { title: `Finish the thesis draft (${version})` });
   c.close();
-  return { env, paths, child, task: id, next, start: async () => { const core = await startCore({ env, spec: SPEC }); cores.push(core); return core; } };
+  return { env, paths, child, task: id, memory, objective, next, start: async () => { const core = await startCore({ env, spec: SPEC }); cores.push(core); return core; } };
+}
+
+/** The old version's memory, objective and pending task, read through v18's core. */
+async function keptData(core, m, version) {
+  const task = await core.owner.call('task.get', { id: m.task });
+  assert.equal(task.goal, `made by ${version}`);
+  assert.equal(task.status, 'queued', 'still pending');
+  const found = await core.owner.call('memory.search', { query: 'morning meetings' });
+  const hits = Array.isArray(found) ? found : found.results || found.items || [];
+  assert.ok(hits.some((h) => String(h.content || h.memory?.content || '').includes(`mira prefers morning meetings (${version})`)), JSON.stringify(found).slice(0, 400));
+  const objectives = await core.owner.call('objective.list', {});
+  const list = Array.isArray(objectives) ? objectives : objectives.objectives || [];
+  assert.ok(list.some((o) => o.title === `Finish the thesis draft (${version})`), JSON.stringify(objectives).slice(0, 400));
 }
 
 for (const { version } of RELEASED) {
-  test(`a running ${version} core is replaced when v18 starts, and its data is kept`, { skip: unavailable, timeout: 600000 }, async (t) => {
+  test(`a running ${version} core is replaced when v18 starts, and its tasks, memories and objectives are kept`, { skip: unavailable, timeout: 600000 }, async (t) => {
     const m = await machine(t, version);
     const core = await m.start();
     assert.equal(core.available, true, core.reason);
@@ -69,7 +85,7 @@ for (const { version } of RELEASED) {
     await until(() => !alive(m.child.pid), { timeoutMs: 20000, message: `the ${version} core to exit` });
     const health = await core.owner.call('health');
     assert.equal(health.version, '18.0.0');
-    assert.equal((await core.owner.call('task.get', { id: m.task })).goal, `made by ${version}`);
+    await keptData(core, m, version);
     const i = await inspectDaemon({ env: m.env, binary: m.next });
     assert.equal(i.verdict, 'healthy', JSON.stringify(i));
     assert.equal(i.lock.record.pid, health.pid);
@@ -85,7 +101,7 @@ test('a hung 17.1.0 core does not block v18: it is taken over within a bounded t
   assert.ok(Date.now() - t0 < 60000, `recovered in ${Date.now() - t0} ms`);
   await until(() => !alive(m.child.pid), { timeoutMs: 20000, message: 'the hung core to be stopped' });
   assert.equal((await core.owner.call('health')).version, '18.0.0');
-  assert.equal((await core.owner.call('task.get', { id: m.task })).goal, 'made by 17.1.0');
+  await keptData(core, m, '17.1.0');
 });
 
 test('the socket a crashed 17.1.0 core left behind does not block v18', { skip: unavailable, timeout: 600000 }, async (t) => {
@@ -95,5 +111,5 @@ test('the socket a crashed 17.1.0 core left behind does not block v18', { skip: 
   const core = await m.start();
   assert.equal(core.available, true, core.reason);
   assert.equal(core.started, true);
-  assert.equal((await core.owner.call('task.get', { id: m.task })).goal, 'made by 17.1.0');
+  await keptData(core, m, '17.1.0');
 });

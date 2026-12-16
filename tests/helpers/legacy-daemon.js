@@ -3,18 +3,19 @@
 // default ~/.cache/operator-legacy) and need git history with the commit and a Rust toolchain;
 // without them the caller skips (CI fetches the commits and requires the builds).
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 
-// The commits the released builds came from (operatord's sources only).
+// The commits the released builds came from, and the build numbers the release stamped into them
+// (OPERATOR_BUILD in release.yml; the feed's history.json lists them).
 export const RELEASED = [
-  { version: '16.0.0', ref: '9a5e79b' },
-  { version: '17.0.0', ref: '7682551' },
-  { version: '17.1.0', ref: 'fcddc2d' },
+  { version: '16.0.0', ref: '9a5e79b', build: 64 },
+  { version: '17.0.0', ref: '7682551', build: 86 },
+  { version: '17.1.0', ref: 'fcddc2d', build: 95 },
 ];
 
 const cacheDir = () => process.env.OPERATOR_LEGACY_DIR || join(homedir(), '.cache/operator-legacy');
@@ -23,7 +24,8 @@ const cacheDir = () => process.env.OPERATOR_LEGACY_DIR || join(homedir(), '.cach
 export function legacyDaemon(version) {
   const rel = RELEASED.find((r) => r.version === version);
   if (!rel) throw Error(`unknown release ${version}`);
-  const out = join(cacheDir(), version, 'operatord');
+  // Named operatord, as on an owner's Mac: v18 verifies a lock holder by that name before stopping it.
+  const out = join(cacheDir(), version, `build-${rel.build}`, 'operatord');
   if (existsSync(out)) return out;
   const has = spawnSync('git', ['-C', ROOT, 'cat-file', '-e', `${rel.ref}^{commit}`]);
   if (has.status !== 0) return null;
@@ -32,13 +34,31 @@ export function legacyDaemon(version) {
   try {
     execFileSync('sh', ['-c', `git -C "${ROOT}" archive ${rel.ref} native/operatord | tar -x -C "${src}"`]);
     const r = spawnSync('cargo', ['build', '--release', '--locked', '--manifest-path', join(src, 'native/operatord/Cargo.toml')], {
-      env: { ...process.env, CARGO_TARGET_DIR: join(cacheDir(), 'target') }, stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8', timeout: 1800000,
+      env: { ...process.env, CARGO_TARGET_DIR: join(cacheDir(), 'target'), OPERATOR_VERSION: version, OPERATOR_BUILD: String(rel.build) }, stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8', timeout: 1800000,
     });
     if (r.status !== 0) throw Error(`building operatord ${version} failed: ${String(r.stderr).slice(-2000)}`);
-    mkdirSync(join(cacheDir(), version), { recursive: true });
+    mkdirSync(join(cacheDir(), version, `build-${rel.build}`), { recursive: true });
     copyFileSync(join(cacheDir(), 'target/release/operatord'), out);
     return out;
   } finally { rmSync(src, { recursive: true, force: true }); }
+}
+
+/**
+ * The JavaScript of a released Operator (its apps/ and packages/, as released), to run that
+ * version's own updater, installer script and launcher. Null without git history for its commit.
+ */
+export function legacySource(version) {
+  const rel = RELEASED.find((r) => r.version === version);
+  if (!rel) throw Error(`unknown release ${version}`);
+  const dir = join(cacheDir(), version, 'src');
+  if (existsSync(join(dir, 'apps/desktop/update/updater.js'))) return dir;
+  if (spawnSync('git', ['-C', ROOT, 'cat-file', '-e', `${rel.ref}^{commit}`]).status !== 0) return null;
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  execFileSync('sh', ['-c', `git -C "${ROOT}" archive ${rel.ref} apps packages package.json | tar -x -C "${dir}"`]);
+  // Its few npm packages resolve from this checkout's node_modules.
+  if (existsSync(join(ROOT, 'node_modules'))) symlinkSync(join(ROOT, 'node_modules'), join(dir, 'node_modules'));
+  return dir;
 }
 
 /** Why the released builds are not available here, or null. */

@@ -241,12 +241,16 @@ export async function mount(view, ctx, opts = {}) {
     const sites = Object.entries(c.sites || {}).sort((a, b) => (b[1].granted_at || 0) - (a[1].granted_at || 0));
     // The detailed state from the Chrome link (not set up, files wrong, extension off, stale, outdated...).
     const healthy = c.connected && (!c.state || c.state === 'connected');
-    const state = healthy ? 'Connected' : c.pairing_until && !c.connected ? 'Waiting for Chrome' : c.what || (c.installed ? 'Not running' : 'Not connected');
+    // A short state for the title; the diagnosis and what to do go underneath.
+    const LABEL = { not_set_up: 'Not connected', manifest_missing: 'Needs repair', manifest_wrong: 'Needs repair', waiting_for_extension: 'Waiting for the extension',
+      extension_disconnected: 'Not running', stale: 'Not answering', extension_outdated: 'Extension out of date', launcher_broken: 'Needs repair', core_unreachable: 'Needs repair' };
+    const state = healthy ? 'Connected' : c.pairing_until && !c.connected ? 'Waiting for Chrome' : LABEL[c.state] || (c.installed ? 'Not running' : 'Not connected');
     const sub = healthy
       ? [ep?.info?.browser || 'Google Chrome', ep?.info?.version ? `extension ${ep.info.version}` : '', ep?.info?.profile ? `profile ${ep.info.profile}` : ''].filter(Boolean).join(', ')
       : c.pairing_until && !c.connected ? `Load the extension in Chrome; pairing stays open until ${new Date(c.pairing_until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`
       : c.chrome_found === false ? 'Google Chrome was not found on this computer.'
-      : c.action || (c.installed ? 'Chrome is closed, or the Operator extension is turned off in it. It reconnects by itself when Chrome opens.' : 'Agents use the tabs and sign-ins in your own Chrome, on sites you allow.');
+      : c.state === 'not_set_up' || (!c.state && !c.installed) ? 'Agents use the tabs and sign-ins in your own Chrome, on sites you allow.'
+      : [c.what, c.action].filter(Boolean).join(' ') || 'Chrome is closed, or the Operator extension is turned off in it. It reconnects by itself when Chrome opens.';
     const steps = !c.connected && (c.steps?.length || c.pairing_until) ? el('ol', { class: 'steps', style: { margin: '10px 0 0', paddingLeft: '20px' } }, (c.steps || []).map((s) => el('li', {}, s))) : null;
     const field = el('input', { class: 'field', type: 'text', placeholder: 'canvas.yourschool.edu', 'aria-label': 'Site to allow', dataset: { field: 'site' }, style: { maxWidth: '280px' } });
     const allow = async (value) => {

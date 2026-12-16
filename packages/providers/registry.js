@@ -10,19 +10,21 @@
 import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { HttpError, retryAfter } from './openai.js';
+import { HttpError, retryAfter, readJson, malformedResponse } from './openai.js';
 import { classifyError, normalizeModel } from './errors.js';
 
 const DAY = 86400000;
 
 async function getJson(fetchImpl, url, headers, provider, timeoutMs = 15000) {
   const res = await fetchImpl(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
-  const json = await res.json().catch(() => ({}));
+  const json = await readJson(res);
   if (!res.ok) {
     const err = json?.error;
     throw new HttpError(res.status, (typeof err === 'string' ? err : err?.message) || `${provider} returned ${res.status}`, provider,
       { code: (typeof err === 'object' && (err?.status || err?.code || err?.type)) || null, retryAfterMs: retryAfter(res.headers) });
   }
+  // A page that is not a model list must not read as "this account has no models".
+  if (!json || typeof json !== 'object') throw malformedResponse(provider, res.status, json);
   return json;
 }
 
@@ -63,6 +65,8 @@ export async function listAnthropic({ client }) {
 /** OpenAI and OpenAI-compatible /models (OpenRouter also reports context, prices and modalities). */
 export async function listCompatible({ key, baseURL, provider, fetchImpl = fetch }) {
   const json = await getJson(fetchImpl, `${baseURL.replace(/\/$/, '')}/models`, key ? { authorization: `Bearer ${key}` } : {}, provider);
+  // Ollama answers {"data": null} when nothing is pulled: an empty list. No list field at all is not a model list.
+  if (!('data' in json) && !('models' in json)) throw malformedResponse(provider, 200, json);
   const rows = Array.isArray(json.data) ? json.data : Array.isArray(json.models) ? json.models : [];
   return rows.map((m) => {
     const perM = (v) => (v == null || v === '' || Number.isNaN(Number(v)) ? null : Math.round(Number(v) * 1e6 * 1e4) / 1e4);

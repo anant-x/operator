@@ -61,6 +61,8 @@ export function classifyError(e) {
   const out = (kind, scope, retry, extra = {}) => ({ kind, scope, retry, status, code, message, replacement: null, retryAfterMs, cooldownMs: null, permanent: false, ...extra });
 
   if (e?.name === 'AbortError' || code === 'ABORT_ERR') return out('cancelled', 'request', 'never');
+  // An unreadable success (an HTML page from a proxy, a cut-off body): try another provider for a minute.
+  if (code === 'malformed_response') return out('server', 'provider', 'other', { cooldownMs: 60000 });
   if (e?.name === 'TimeoutError' || status === 408 || /timed? ?out|TimeoutError|ETIMEDOUT/i.test(text)) return out('timeout', 'provider', 'other');
   if (!status && NETWORK.test(text)) return out('network', 'provider', 'other');
   if ((status === 404 || status === 400 || status === 403 || status === 410) && MODEL_GONE.test(text) && /model|gemini|gpt|claude|grok|llama|mistral|deepseek|sonar/i.test(text)) {

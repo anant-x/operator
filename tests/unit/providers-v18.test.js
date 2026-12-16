@@ -333,3 +333,143 @@ test('price tiers come from whole name parts ("gemini" is not a "mini" model)', 
     'deepseek-reasoner': 3, 'deepseek-chat': 2, 'grok-4': 3, 'mistral-large-latest': 3, 'llama-3.1-8b-instant': 1 };
   for (const [m, t] of Object.entries(cases)) assert.equal(tierOf(m), t, m);
 });
+
+// A captive portal, a corporate proxy or a cut-off connection can answer 200 with something that is
+// not the provider's answer. v17 read such a body as {} and returned an empty "successful" answer,
+// and discovery took it as "this account offers no models".
+test('an unreadable 200 is a provider failure: the router moves on, and discovery keeps the models it knew', async () => {
+  const { createServer } = await import('node:http');
+  const { openaiAdapter, listCompatible } = await import('../../packages/providers/index.js');
+  const bodies = {
+    '/html/chat/completions': ['text/html', '<html><body>Sign in to the hotel Wi-Fi</body></html>'],
+    '/cut/chat/completions': ['application/json', '{"id":"chatcmpl-1","choices":[{"index":0,"message":{"role":"assis'],
+    '/empty/chat/completions': ['application/json', '{"id":"chatcmpl-2","object":"chat.completion"}'],
+    '/gemini/models/gemini-3.8-flash:generateContent': ['text/html', '<html>Proxy error</html>'],
+    '/html/models': ['text/html', '<html><body>Sign in to the hotel Wi-Fi</body></html>'],
+    '/ollama/models': ['application/json', '{"object":"list","data":null}'],
+    '/ok/models': ['application/json', JSON.stringify({ object: 'list', data: [{ id: 'gpt-5.2' }, { id: 'gpt-5.2-mini' }] })],
+  };
+  const server = createServer((req, res) => {
+    const [type, body] = bodies[req.url.split('?')[0]] || ['application/json', '{}'];
+    res.writeHead(200, { 'content-type': type });
+    res.end(body);
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const key = ['test', 'key', 'unreadable'].join('-');
+    for (const path of ['html', 'cut', 'empty']) {
+      const a = openaiAdapter({ apiKey: key, baseURL: `${base}/${path}`, name: 'openai' });
+      const err = await a.chat({ model: 'gpt-5.2', messages: [{ role: 'user', content: 'hi' }] }).then(() => null, (e) => e);
+      assert.ok(err, `${path}: an unreadable answer must not succeed`);
+      assert.equal(err.code, 'malformed_response', path);
+      const c = classifyError(err);
+      assert.deepEqual([c.kind, c.scope, c.retry], ['server', 'provider', 'other'], path);
+    }
+    const g = geminiAdapter({ apiKey: key, baseURL: `${base}/gemini`, fetchImpl: fetch });
+    const gerr = await g.chat({ model: 'gemini-3.8-flash', messages: [{ role: 'user', content: 'hi' }] }).then(() => null, (e) => e);
+    assert.equal(gerr?.code, 'malformed_response');
+
+    // Through the router: the proxy page is not the answer; the next provider gives it.
+    const broken = { trust: 'personal', prices: {}, adapter: openaiAdapter({ apiKey: key, baseURL: `${base}/html`, name: 'openai' }) };
+    const good = scripted('anthropic', [{ text: 'the real answer' }]);
+    const registry = new ModelRegistry({ file: null });
+    const r = new Router({ providers: { openai: broken, anthropic: good }, routes: { reasoning: [['openai', 'gpt-5.2'], ['anthropic', 'claude-sonnet-5-5']] }, registry, daemon: fakeDaemon() });
+    const out = await ask(r);
+    assert.equal(out.text, 'the real answer');
+    assert.equal(good.calls.length, 1);
+
+    // Discovery: a portal page leaves the known list alone; Ollama with nothing pulled is an empty list, not a failure.
+    await registry.discover('openai', () => listCompatible({ key, baseURL: `${base}/ok`, provider: 'openai' }));
+    assert.deepEqual(registry.listed('openai'), ['gpt-5.2', 'gpt-5.2-mini']);
+    const res = await registry.discover('openai', () => listCompatible({ key, baseURL: `${base}/html`, provider: 'openai' }));
+    assert.equal(res.ok, false);
+    assert.equal(registry.provider('openai').error.kind, 'server');
+    assert.match(registry.provider('openai').error.message, /could not read/);
+    assert.deepEqual(registry.listed('openai'), ['gpt-5.2', 'gpt-5.2-mini']);
+    assert.equal(registry.entry('openai', 'gpt-5.2').listed, true);
+    const none = await registry.discover('local', () => listCompatible({ baseURL: `${base}/ollama`, provider: 'local' }));
+    assert.deepEqual([none.ok, none.count], [true, 0]);
+  } finally { server.close(); }
+});
+
+// Real adapter, real HTTP: a model the provider no longer has (404) and a rate limit with Retry-After
+// (429). The resulting state is what matters: which servers were asked again, and when.
+test('404 model-not-found and 429 Retry-After through a real adapter: the gone model is not asked again, the limited one waits its time', async () => {
+  const { createServer } = await import('node:http');
+  const { openaiAdapter } = await import('../../packages/providers/index.js');
+  const hits = { gone: 0, busy: 0 };
+  let busyRecovered = false;
+  const server = createServer((req, res) => {
+    const which = req.url.split('/')[1];
+    hits[which] = (hits[which] || 0) + 1;
+    if (which === 'gone') {
+      res.writeHead(404, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ error: { message: 'The model `gpt-4-old` does not exist or you do not have access to it.', type: 'invalid_request_error', code: 'model_not_found' } }));
+    }
+    if (!busyRecovered) {
+      res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '30' });
+      return res.end(JSON.stringify({ error: { message: 'Rate limit reached for requests', type: 'requests', code: 'rate_limit_exceeded' } }));
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'from the limited provider' }, finish_reason: 'stop' }], usage: { prompt_tokens: 3, completion_tokens: 4 }, model: 'gpt-5.2' }));
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    let t = 1_800_000_000_000;
+    const now = () => t;
+    const key = ['test', 'key', 'limits'].join('-');
+    const daemon = fakeDaemon();
+    const fallback = scripted('anthropic', () => ({ text: 'from the fallback' }));
+    const registry = new ModelRegistry({ file: null, now });
+    const r = new Router({
+      now, registry, daemon,
+      providers: {
+        openai: { trust: 'personal', prices: {}, adapter: openaiAdapter({ apiKey: key, baseURL: `${base}/gone`, name: 'openai' }) },
+        openrouter: { trust: 'personal', prices: {}, adapter: openaiAdapter({ apiKey: key, baseURL: `${base}/busy`, name: 'openrouter' }) },
+        anthropic: fallback,
+      },
+      routes: { reasoning: [['openai', 'gpt-4-old'], ['openrouter', 'gpt-5.2'], ['anthropic', 'claude-sonnet-5-5']] },
+    });
+
+    assert.equal((await ask(r)).text, 'from the fallback');
+    assert.deepEqual(hits, { gone: 1, busy: 1 });
+    assert.equal(registry.blocked('openai', 'gpt-4-old')?.kind, 'model_unavailable');
+    const limited = registry.blocked('openrouter', 'gpt-5.2');
+    assert.equal(limited?.kind, 'rate_limit');
+    assert.equal(limited.until, t + 30000, 'the cooldown is the provider\'s Retry-After');
+    assert.ok(daemon.events.some((e) => e.type === 'provider.model_unavailable' && e.data.provider === 'openai' && e.data.model === 'gpt-4-old'), 'the owner is told');
+
+    // Ten seconds later: the gone model is skipped without a request; the limited one is not asked yet.
+    t += 10_000;
+    busyRecovered = true;
+    assert.equal((await ask(r)).text, 'from the fallback');
+    assert.deepEqual(hits, { gone: 1, busy: 1 });
+
+    // After Retry-After the limited provider is first again; the gone model is still never asked.
+    t += 25_000;
+    assert.equal((await ask(r)).text, 'from the limited provider');
+    assert.deepEqual(hits, { gone: 1, busy: 2 });
+    assert.equal(registry.blocked('openrouter', 'gpt-5.2'), null);
+  } finally { server.close(); }
+});
+
+// API keys are not in the app bundle or Operator's files: they are OS keychain entries. An update
+// keeps them as long as it reads them under the names 17.1 wrote: service "operator", account =
+// the provider's id. This pins that contract.
+test('credentials survive an upgrade: keys are read from the keychain entries 17.1 wrote', async () => {
+  const { readSecret, resolveKey } = await import('../../packages/providers/index.js');
+  const calls = [];
+  const exec = async (cmd, args) => { calls.push([cmd, ...args]); return { stdout: 'stored-value\n' }; };
+  assert.equal(await readSecret('gemini', { platform: 'darwin', exec }), 'stored-value');
+  assert.equal(await readSecret('openai', { platform: 'linux', exec }), 'stored-value');
+  assert.deepEqual(calls, [
+    ['/usr/bin/security', 'find-generic-password', '-s', 'operator', '-a', 'gemini', '-w'],
+    ['secret-tool', 'lookup', 'service', 'operator', 'account', 'openai'],
+  ]);
+  // The environment still wins, then the keychain entry named after the provider.
+  const asked = [];
+  assert.equal(await resolveKey('anthropic', { env: {}, read: async (a) => { asked.push(a); return 'k'; } }), 'k');
+  assert.deepEqual(asked, ['anthropic']);
+});
