@@ -94,7 +94,7 @@ Configure it in the `intelligence` section of `~/.operator/connectors.json` (all
 
 ## The persistent core (v14)
 
-Operator now runs on **operatord**, a local Rust daemon (Tokio, SQLite in WAL mode) that keeps working with the browser panel closed. The Mac app bundles it; from source, build it with `cargo build --release --manifest-path native/operatord/Cargo.toml` and `npm run desktop` starts it.
+Operator now runs on **operatord**, a local Rust daemon (Tokio, SQLite in WAL mode) that keeps working with the browser panel closed. The Mac app bundles it; from source, build it with `cargo build --release --manifest-path native/operatord/Cargo.toml`, and `npm run app` (or the older browser launcher, `npm run desktop`) starts it.
 
 - **One source of truth.** Tasks, dependency graphs, priorities, leases, resource locks, the action journal, approvals, standing rules, memory and the inbox live in one database. Every change and its event are written in the same transaction, so subscribers resume from a sequence number after a crash without gaps.
 - **Authenticated local IPC.** A Unix socket readable only by your user, a peer UID check and a per-run token. Agents get an agent token; only the owner token (the panel) can decide approvals, change rules or automations, or correct memory. Authorization is decided by the daemon from your rules, never by a model.
@@ -148,10 +148,10 @@ Autopilot is a full-screen computer agent built on Claude's computer-use tools (
 
 ### Run Autopilot
 
-1. Run `Launch Operator.command` (macOS) or `npm ci && npm run desktop` (macOS/Linux X11 with `xdotool` and ImageMagick installed).
+1. Open the Operator app. From source, run `npm ci && npm run app` (macOS, or Linux X11 with `xdotool` and ImageMagick installed).
 2. Add your Claude key: in **Settings** choose *Anthropic (Claude)* and paste it, or sign in with `ant auth login`, or export `ANTHROPIC_API_KEY` before launching.
-3. On macOS, allow **Screen Recording** and **Accessibility** for the launcher when asked.
-4. Open the **Autopilot** tab, describe the task, and press **Engage Autopilot**. With *Hide Operator while working* on, the Operator window minimises so Claude sees your desktop. It comes back when Claude needs you.
+3. On macOS, allow **Screen Recording** and **Accessibility** for Operator when asked (Settings → Permissions shows what is granted).
+4. Open **Autopilot** (Command+3), describe the task, and press **Start Autopilot**. With *Hide Operator while it works* on, the Operator window hides so Claude sees your desktop. It comes back when Claude needs you.
 
 Screenshots of your display go to the Anthropic API while a run is active. Close or hide private windows first.
 
@@ -187,7 +187,7 @@ To use a model that is not in the picker, set `OPERATOR_AUTOPILOT_MODELS` to a c
 | Screen tools | Mac launcher only | Run a local capture test, preview one selected window or watch for text without bringing it forward. A watch samples OCR roughly every ten seconds for up to ten minutes while the dialog stays open. Closing the dialog stops the watch. |
 | Vision fallback | Foreground app on the selected display | Sends screen images and recognized text to your configured vision provider. Each input and approved app switch needs a native review. Use this when you can give Operator the desktop. |
 
-**Pause all** blocks new jobs and pauses running browser work in this profile. The extension shortcut is Command+Shift+9 on Mac or Ctrl+Shift+9 on other platforms, subject to browser shortcut availability. The menu app also registers Option+Shift+Command+9 when available. Unlocking lets scheduled and queued work continue. Manually resume paused tasks. Input already sent cannot be recalled. A website can still open pop-ups, timers may slow in hidden tabs and a browser approval may need attention.
+**Pause all** blocks new jobs and pauses running browser work in this profile. The extension shortcut is Command+Shift+9 on Mac or Ctrl+Shift+9 on other platforms, subject to browser shortcut availability. The Operator app also registers Option+Shift+Command+9 (Stop Everything) when available. Unlocking lets scheduled and queued work continue. Manually resume paused tasks. Input already sent cannot be recalled. A website can still open pop-ups, timers may slow in hidden tabs and a browser approval may need attention.
 
 ## Install the Mac app
 
