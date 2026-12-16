@@ -1,6 +1,6 @@
 """Launch check and resource benchmark for the built Operator app.
 
-    python3 tests/native/app-smoke.py path/to/Operator.app/Contents/MacOS/Operator [--report out.json] [--idle 10] [--settle 15]
+    python3 tests/native/app-smoke.py path/to/Operator.app/Contents/MacOS/Operator [--report out.json] [--idle 10] [--settle 15] [--expect-installed]
     xvfb-run -a python3 tests/native/app-smoke.py native/app/target/release/operator-app   # Linux
 
 It checks, and measures:
@@ -12,6 +12,9 @@ It checks, and measures:
      appeared after the launch are counted with it;
   3. quit: the app and its host exit, and the core keeps running in the background;
   4. warm start: launched again, the app connects to the running core (time to "ready").
+With --expect-installed (an app in /Applications), it also checks that the copy knows it is the
+installed Operator: its location is Applications, it is the canonical copy, it may own the core, and
+it recorded itself where the Chrome launcher looks for it.
 Runs with a disposable home, so it never touches the owner's data, keys or login items.
 """
 import json, os, platform, re, selectors, signal, subprocess, sys, tempfile, time
@@ -22,6 +25,7 @@ exe = Path(args[0]).resolve()
 report = args[args.index("--report") + 1] if "--report" in args else None
 idle_s = float(args[args.index("--idle") + 1]) if "--idle" in args else 10.0
 settle_s = float(args[args.index("--settle") + 1]) if "--settle" in args else 15.0
+expect_installed = "--expect-installed" in args
 contents = exe.parent.parent
 daemon = contents / "Helpers/operatord"
 repo = Path(__file__).resolve().parents[2]
@@ -151,6 +155,16 @@ with tempfile.TemporaryDirectory(prefix="operator-smoke-", dir="/tmp" if os.path
         assert ready.get("core") is True, f"the host started without Operator's core: {ready}"
         result["cold_start_s"] = round(cold, 2)
         result["version"] = ready.get("version")
+        result["install"] = ready.get("install")
+        if expect_installed:
+            bundle = str(contents.parent)
+            inst = ready.get("install") or {}
+            assert inst.get("location") in ("applications", "user_applications"), f"the app does not see itself in Applications: {inst}"
+            assert inst.get("canonical") == bundle and inst.get("mayOwn") is True, f"the copy in Applications is not the installed Operator: {inst}"
+            rec_path = Path(home) / ".operator/install/current.json"
+            rec = json.loads(rec_path.read_text()) if rec_path.is_file() else {}
+            assert rec.get("app") == bundle, f"the installation record does not name this copy: {rec}"
+            print(f"app-smoke: launched from {bundle}: the installed copy, recorded for the Chrome launcher")
         print(f"app-smoke: cold start, host ready with the core in {cold:.2f}s")
 
         # 2. Idle cost of every Operator process.

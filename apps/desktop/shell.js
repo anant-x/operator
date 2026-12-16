@@ -726,7 +726,8 @@ export async function runShell({
   updates.updater.start();
   health.start({ intervalMs: Number(env.OPERATOR_HEALTH_INTERVAL_MS) || 60000 });
   sampleLoop();
-  out('ready', { version: updates.updater.bundle?.version || null, core: Boolean(core?.available), halted, browser: browser?.status() || null });
+  out('ready', { version: updates.updater.bundle?.version || null, core: Boolean(core?.available), halted, browser: browser?.status() || null,
+    install: installState ? { location: installState.self?.location ?? null, canonical: installState.canonical ?? null, mayOwn: installState.mayOwn ?? null } : null });
   trayState();
   // Installation problems and an outdated copy are shown in the window (the Health Center has the repairs).
   if (installState?.problems?.length || core?.relation === 'newer_running') {

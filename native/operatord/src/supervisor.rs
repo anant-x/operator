@@ -176,6 +176,8 @@ async fn keep_alive(state: Arc<State>, spec: ProcSpec, ctx: Arc<Context>, mut st
             .env("OPERATOR_DAEMON_SOCKET", &ctx.socket)
             .env("OPERATOR_DAEMON_TOKEN_FILE", &ctx.token_file)
             .env("OPERATOR_SUPERVISED", &spec.name)
+            // A daemon killed outright cannot stop its children: with this they can tell it is gone.
+            .env("OPERATOR_DAEMON_PID", std::process::id().to_string())
             .stdin(Stdio::null())
             .stdout(log.try_clone().map(Stdio::from).unwrap_or_else(|_| Stdio::null()))
             .stderr(Stdio::from(log))

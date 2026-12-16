@@ -4,7 +4,12 @@
 // not merely that an error was caught.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Worker } from '../../packages/daemon-client/index.js';
+import { startCore, HOST_NAME } from '../../apps/core/launch.js';
 import { startDaemon, skipWithoutDaemon, until } from '../helpers/daemon.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -103,10 +108,51 @@ test('the daemon is down longer than the lease: the retry cannot repeat the acti
   assert.equal(sent.length, 1, `the email went out once (attempts ${JSON.stringify(attempts)})`);
   assert.equal(done.result.duplicate, true, 'the second attempt found the first one\'s send');
   const journal = await owner.call('journal.list', { task_id: task.id });
-  if (process.env.FAULT_DEBUG) console.error('attempts', attempts, 'journal', JSON.stringify(journal), 'task', done.attempts, JSON.stringify(done.result));
   assert.equal(journal.length, 1, 'one action, not two');
   // Either the first attempt's outcome reached the journal after the restart, or the retry settled it
   // from the world; both end as one succeeded send.
   assert.equal(journal[0].status, 'succeeded', JSON.stringify(journal[0]));
   assert.ok(done.attempts >= 2, 'the expired lease was requeued');
+});
+
+// A daemon killed outright (SIGKILL, a crash) cannot stop the agent host it supervises. That host
+// must not outlive it: the restarted daemon starts its own, and a leftover one would keep taking
+// tasks with code nobody manages (after an update, the old version's).
+test('the daemon is killed: its agent host does not outlive it, and the restarted daemon runs exactly one', { timeout: 90000 }, async (t) => {
+  if (skipWithoutDaemon(t)) return;
+  const home = await mkdtemp(join(tmpdir(), 'op-orphan-'));
+  const env = { PATH: process.env.PATH, HOME: home, OPERATOR_HOME: join(home, '.operator'), ...(process.env.OPERATOR_DAEMON_BIN ? { OPERATOR_DAEMON_BIN: process.env.OPERATOR_DAEMON_BIN } : {}) };
+  // A process that exited but was not yet reaped (a zombie, re-parented to pid 1) is not running.
+  const alive = (pid) => {
+    try { process.kill(pid, 0); } catch { return false; }
+    const r = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' });
+    return r.status === 0 && !/^Z/.test(r.stdout.trim());
+  };
+  const leftovers = [];
+  t.after(async () => {
+    for (const pid of leftovers) if (alive(pid)) process.kill(pid, 'SIGKILL');
+    await rm(home, { recursive: true, force: true });
+  });
+  const core = await startCore({ env });
+  assert.equal(core.available, true, core.reason);
+  const host = await until(async () => (await core.owner.call('process.list')).find((p) => p.name === HOST_NAME && p.status === 'running'), { timeoutMs: 20000, message: 'agent host running' });
+  const daemonPid = (await core.owner.call('health')).pid;
+  leftovers.push(host.pid);
+  core.close();
+
+  process.kill(daemonPid, 'SIGKILL');
+  await until(() => !alive(daemonPid), { message: 'the daemon is gone' });
+  const again = await startCore({ env });
+  t.after(async () => { await again.owner?.call('daemon.shutdown').catch(() => {}); again.close?.(); await new Promise((r) => setTimeout(r, 300)); });
+  assert.equal(again.available, true, again.reason);
+  const next = await until(async () => (await again.owner.call('process.list')).find((p) => p.name === HOST_NAME && p.status === 'running'), { timeoutMs: 20000, message: 'a new agent host' });
+  leftovers.push(next.pid);
+  assert.notEqual(next.pid, host.pid);
+
+  await until(() => !alive(host.pid), { timeoutMs: 15000, message: 'the old agent host to exit' });
+  // Exactly one host's workers are online, and they are the new host's.
+  await until(async () => {
+    const online = (await again.owner.call('worker.list')).filter((w) => w.status === 'online');
+    return online.length > 0 && online.every((w) => w.pid === undefined || w.pid === next.pid || w.meta?.pid === next.pid);
+  }, { timeoutMs: 15000, message: 'only the new host\'s workers online' });
 });

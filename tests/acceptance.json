@@ -1,0 +1,1142 @@
+{
+  "about": "v18 acceptance: each criterion and fault case, and the tests that show it. scripts/acceptance.mjs checks this against CI's results; a test that is missing, skipped or failing fails the gate.",
+  "jobs": {
+    "linux": "Ubuntu: operatord's Rust tests, npm test, the end-to-end tests, the upgrade tests against the released 16.0, 17.0 and 17.1 builds",
+    "linux-app": "Ubuntu with a display: the native app, and v16 updating to v17 and back",
+    "macos": "macOS: the signed app bundle from /Applications, signed updates, the Chrome bridge and the 17.1 to v18 upgrade"
+  },
+  "criteria": [
+    {
+      "id": "A1",
+      "title": "Launches from the canonical Applications location",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/unit/install-manager.test.js",
+          "test": "the copy in Applications is canonical; a Downloads copy of the same or an older version may not own the core"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/install-manager.test.js",
+          "test": "locations, process roles and login item arguments are recognised"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/install-manager.test.js",
+          "test": "a translocated copy records its original in Downloads and is told to move"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/install-manager.test.js",
+          "test": "Open at login pointing at a moved or temporary copy is repaired to the installed copy"
+        },
+        {
+          "job": "linux",
+          "file": "tests/desktop/install.test.js",
+          "test": "the installed copy records itself and archives an extra copy only when confirmed"
+        },
+        {
+          "job": "macos",
+          "report": "app-benchmark-mac.json",
+          "field": "install.location",
+          "note": "the built app, run from /Applications, sees itself as the installed copy and records itself",
+          "equals": "applications"
+        }
+      ]
+    },
+    {
+      "id": "A2",
+      "title": "An old incompatible daemon is detected and recovered",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/integration/upgrade-legacy.test.js",
+          "match": "^a running (16\\.0\\.0|17\\.0\\.0|17\\.1\\.0) core is replaced when v18 starts, and its tasks, memories and objectives are kept$",
+          "min": 3
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/upgrade-legacy.test.js",
+          "test": "a hung 17.1.0 core does not block v18: it is taken over within a bounded time"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/upgrade-legacy.test.js",
+          "test": "the socket a crashed 17.1.0 core left behind does not block v18"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/launcher.test.js",
+          "test": "a newer copy replaces an older core gracefully and takes over its workers"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/lifecycle.test.js",
+          "test": "an older copy of Operator cannot stop or reload a daemon that a newer app manages"
+        }
+      ]
+    },
+    {
+      "id": "A3",
+      "title": "The correct daemon version starts",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/integration/launcher.test.js",
+          "test": "an outdated copy never downgrades a newer core and leaves its workers alone"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/launcher.test.js",
+          "test": "isNewer orders versions and builds"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/launch.test.js",
+          "test": "the launcher starts the daemon, which supervises the agent host and reloads its entry live"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/upgrade-legacy.test.js",
+          "match": "^a running (16\\.0\\.0|17\\.0\\.0|17\\.1\\.0) core is replaced when v18 starts, and its tasks, memories and objectives are kept$",
+          "min": 3
+        },
+        {
+          "job": "linux",
+          "rust": "compares_versions_and_builds"
+        }
+      ]
+    },
+    {
+      "id": "A4",
+      "title": "Chrome pairs and reconnects reliably",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/integration/chrome-host.test.js",
+          "test": "the host pairs an install, serves the chrome endpoint and forwards the extension's requests"
+        },
+        {
+          "job": "linux",
+          "file": "tests/e2e/chrome-bridge.test.js",
+          "test": "the app and the agents use the owner's Chrome through the native bridge"
+        },
+        {
+          "job": "linux",
+          "file": "tests/e2e/chrome-restart.test.js",
+          "test": "Chrome reconnects by itself after the extension reloads and after Chrome restarts, with its pairing, sites and session, and a browser task waiting for it finishes"
+        },
+        {
+          "job": "linux",
+          "file": "tests/extension/bridge-v18.test.js",
+          "test": "a host that stops answering heartbeats is replaced, and the shared configuration reaches the extension"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/chrome-v18.test.js",
+          "test": "probe and Repair Chrome Connection: before/after, each step, and the extension reconnecting"
+        },
+        {
+          "job": "macos",
+          "file": "tests/e2e/chrome-bridge.test.js",
+          "test": "the app and the agents use the owner's Chrome through the native bridge"
+        },
+        {
+          "job": "macos",
+          "file": "tests/e2e/chrome-restart.test.js",
+          "test": "Chrome reconnects by itself after the extension reloads and after Chrome restarts, with its pairing, sites and session, and a browser task waiting for it finishes"
+        }
+      ]
+    },
+    {
+      "id": "A5",
+      "title": "Existing Chrome sessions remain available",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/e2e/chrome-bridge.test.js",
+          "test": "the app and the agents use the owner's Chrome through the native bridge"
+        },
+        {
+          "job": "linux",
+          "file": "tests/e2e/app-chrome.test.js",
+          "test": "Connect Chrome from the app, then a command runs in the owner's signed-in Chrome"
+        },
+        {
+          "job": "linux",
+          "file": "tests/e2e/chrome-restart.test.js",
+          "test": "Chrome reconnects by itself after the extension reloads and after Chrome restarts, with its pairing, sites and session, and a browser task waiting for it finishes"
+        },
+        {
+          "job": "macos",
+          "file": "tests/e2e/app-chrome.test.js",
+          "test": "Connect Chrome from the app, then a command runs in the owner's signed-in Chrome"
+        },
+        {
+          "job": "macos",
+          "file": "tests/e2e/chrome-restart.test.js",
+          "test": "Chrome reconnects by itself after the extension reloads and after Chrome restarts, with its pairing, sites and session, and a browser task waiting for it finishes"
+        }
+      ]
+    },
+    {
+      "id": "A6",
+      "title": "A deprecated model is detected and a compatible model is selected under policy",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/unit/providers-v18.test.js",
+          "test": "a retired model is replaced by the model the provider names when it costs no more, and the owner is told once"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/providers-v18.test.js",
+          "test": "a replacement that costs more is not used silently: the owner is asked, and another configured model answers"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/providers-v18.test.js",
+          "test": "published prices decide a replacement before name tiers do"
+        },
+        {
+          "job": "linux",
+          "file": "tests/extension/bridge-v18.test.js",
+          "test": "a retired Gemini model is replaced once by the cheaper-or-equal model Google names, and remembered"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/providers-v18.test.js",
+          "test": "default models come from what the provider lists: the newest generation, stable first, never a blocked one"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/providers-v18.test.js",
+          "test": "over the monthly limit only models that cost nothing per call are used, and a paid-only setup stops with a budget error"
+        }
+      ]
+    },
+    {
+      "id": "A7",
+      "title": "Changing a model updates every relevant component",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/integration/config-sync.test.js",
+          "test": "model settings live in the daemon, apply to the agent host without a restart, and never hold keys"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/providers-v18.test.js",
+          "test": "a live configuration change applies to new tasks while a running task keeps its revision"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/providers-v18.test.js",
+          "test": "createRouter reads the daemon's versioned configuration: revision, mode, preferred model and limits"
+        },
+        {
+          "job": "linux",
+          "file": "tests/extension/bridge-v18.test.js",
+          "test": "models: the app's choice replaces built-in and old saved defaults, never the owner's own pick"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/providers-v18.test.js",
+          "test": "createRouter takes models from discovery, not a hard-coded gemini-2.5-pro, and falls back to the retirement notice when offline"
+        }
+      ]
+    },
+    {
+      "id": "A8",
+      "title": "Active tasks recover after a worker crash",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/integration/daemon.test.js",
+          "test": "a crashed worker's task is recovered quickly and its in-flight action must be reconciled"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/daemon.test.js",
+          "test": "supervised worker processes are restarted after a crash"
+        },
+        {
+          "job": "linux",
+          "rust": "crashed_worker_recovery_requeues_and_marks_actions_uncertain"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/faults.test.js",
+          "test": "the daemon is killed while an action is in flight: the action is recorded once and the task finishes on the same attempt"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/faults.test.js",
+          "test": "the daemon is down longer than the lease: the retry cannot repeat the action blindly, and it happens once"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/health-core.test.js",
+          "test": "a crashed background service is found, restarted, verified and journaled"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/faults.test.js",
+          "test": "the daemon is killed: its agent host does not outlive it, and the restarted daemon runs exactly one"
+        }
+      ]
+    },
+    {
+      "id": "A9",
+      "title": "Browser tasks resume after Chrome reconnects",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/e2e/chrome-restart.test.js",
+          "test": "Chrome reconnects by itself after the extension reloads and after Chrome restarts, with its pairing, sites and session, and a browser task waiting for it finishes"
+        },
+        {
+          "job": "linux",
+          "file": "tests/e2e/chrome-agents.test.js",
+          "test": "browser tasks wait for Chrome, then run in its background tabs with approvals, verification and downloads"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/recovery.test.js",
+          "test": "the core restarting or Chrome disconnecting is transient"
+        },
+        {
+          "job": "macos",
+          "file": "tests/e2e/chrome-restart.test.js",
+          "test": "Chrome reconnects by itself after the extension reloads and after Chrome restarts, with its pairing, sites and session, and a browser task waiting for it finishes"
+        },
+        {
+          "job": "macos",
+          "file": "tests/e2e/chrome-agents.test.js",
+          "test": "browser tasks wait for Chrome, then run in its background tabs with approvals, verification and downloads"
+        }
+      ]
+    },
+    {
+      "id": "A10",
+      "title": "Downloaded files are verified",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/unit/autopilot-safety.test.js",
+          "test": "downloads stream to disk, stop at the size limit and leave no partial file"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/autopilot-safety.test.js",
+          "test": "a downloaded file that disappears before completion fails verification without a model call"
+        },
+        {
+          "job": "linux",
+          "file": "tests/e2e/chrome-agents.test.js",
+          "test": "browser tasks wait for Chrome, then run in its background tabs with approvals, verification and downloads"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/update.test.js",
+          "test": "download: resumes after a cut, restarts when the server ignores ranges, deletes tampered bytes"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/update-install.test.js",
+          "test": "a tampered archive, a manifest signed by another key and a replayed manifest are refused"
+        }
+      ]
+    },
+    {
+      "id": "A11",
+      "title": "Consequential actions are not duplicated",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/integration/concurrency.test.js",
+          "test": "two hosts on one daemon fix a failing pull request and a calendar overlap once each: one push, one move, one task, one executed outcome"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/faults.test.js",
+          "test": "the daemon is killed while an action is in flight: the action is recorded once and the task finishes on the same attempt"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/faults.test.js",
+          "test": "the daemon is down longer than the lease: the retry cannot repeat the action blindly, and it happens once"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/task-recovery.test.js",
+          "test": "a send whose answer Chrome lost is recorded as uncertain, and the retry does not send it again"
+        },
+        {
+          "job": "linux",
+          "rust": "journal_deduplicates_and_requires_reconciliation"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/recovery.test.js",
+          "test": "an action whose outcome is unknown is never retried blindly"
+        },
+        {
+          "job": "linux",
+          "file": "tests/extension/workflows.test.js",
+          "test": "queued replies survive a worker restart, deduplicate concurrent delivery, and enforce tab and contact"
+        },
+        {
+          "job": "linux",
+          "file": "tests/extension/workflows.test.js",
+          "test": "recovery of an interrupted external submit keeps delivery uncertain"
+        }
+      ]
+    },
+    {
+      "id": "A12",
+      "title": "Health Center reports accurate status",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/unit/health.test.js",
+          "test": "checks: the background service, by what inspect found"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/health.test.js",
+          "test": "checks: agents, Chrome, providers, config, updates, disk, permissions"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/health.test.js",
+          "test": "checks: tasks — failures grouped by kind with the owner's fix, waiting tasks, memory pressure"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/health.test.js",
+          "test": "engine: an issue carries a diagnostic id and its next repair; a repair is verified by a fresh check"
+        },
+        {
+          "job": "linux",
+          "file": "tests/desktop/health.test.js",
+          "test": "Health Center: real report, Repair All, automatic restart of the background service, redacted export"
+        },
+        {
+          "job": "linux",
+          "file": "tests/e2e/workspace-health.test.js",
+          "test": "Overview checklist, Health Center and routing limits work in the real interface"
+        },
+        {
+          "job": "linux",
+          "file": "tests/desktop/app-restart.test.js",
+          "test": "reopening the app attaches to the running core: same daemon, same agent host, queued work intact"
+        }
+      ]
+    },
+    {
+      "id": "A13",
+      "title": "Diagnostic export contains no secrets",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/unit/health.test.js",
+          "test": "redaction: keys, tokens, emails, phone numbers, URL secrets, user names and home paths"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/health.test.js",
+          "test": "diagnostic export: redacted, private file, log tails, bounded history"
+        },
+        {
+          "job": "linux",
+          "file": "tests/desktop/health.test.js",
+          "test": "Health Center: real report, Repair All, automatic restart of the background service, redacted export"
+        }
+      ]
+    },
+    {
+      "id": "A14",
+      "title": "Repair All resolves supported recoverable failures",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/unit/health.test.js",
+          "test": "Repair All: dependency order, skips what an earlier repair fixed, leaves decisions to the owner"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/health.test.js",
+          "test": "engine: a repair that does not fix the issue is journaled as not fixed, even when it \"succeeded\""
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/health.test.js",
+          "test": "engine: automatic repairs are spaced out and stop after three an hour, then the ladder moves to the owner"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/health.test.js",
+          "test": "engine: consequential repairs need confirmation; a copy that is not the installed one does not repair the core"
+        },
+        {
+          "job": "linux",
+          "file": "tests/desktop/health.test.js",
+          "test": "Health Center: real report, Repair All, automatic restart of the background service, redacted export"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/health-core.test.js",
+          "test": "a crashed background service is found, restarted, verified and journaled"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/chrome-v18.test.js",
+          "test": "probe and Repair Chrome Connection: before/after, each step, and the extension reconnecting"
+        }
+      ]
+    },
+    {
+      "id": "A15",
+      "title": "v17.1 upgrades to v18 using the signed updater",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/integration/update-17_1.test.js",
+          "test": "an installed 17.1 updates itself to v18 with its own signed updater, v18 commits with the data kept, and the owner can go back to a working 17.1"
+        },
+        {
+          "job": "macos",
+          "file": "tests/integration/update-17_1.test.js",
+          "test": "an installed 17.1 updates itself to v18 with its own signed updater, v18 commits with the data kept, and the owner can go back to a working 17.1"
+        }
+      ]
+    },
+    {
+      "id": "A16",
+      "title": "Rollback restores a functional previous installation",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/integration/update-17_1.test.js",
+          "test": "an installed 17.1 updates itself to v18 with its own signed updater, v18 commits with the data kept, and the owner can go back to a working 17.1"
+        },
+        {
+          "job": "macos",
+          "file": "tests/integration/update-17_1.test.js",
+          "test": "an installed 17.1 updates itself to v18 with its own signed updater, v18 commits with the data kept, and the owner can go back to a working 17.1"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/update-install.test.js",
+          "test": "a new version that fails its health checks is rolled back and the database restored"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/update-install.test.js",
+          "test": "a new version that crashes on launch is rolled back when its checks never arrive"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/update-install.test.js",
+          "test": "a new version that finds the core held by another process is kept: going back would not help"
+        },
+        {
+          "job": "linux-app",
+          "file": "tests/integration/update-v17.test.js",
+          "test": "an installed v16 updates itself to v17, v17's own host commits it, and the owner can go back to v16"
+        },
+        {
+          "job": "macos",
+          "file": "tests/integration/update-v17.test.js",
+          "test": "an installed v16 updates itself to v17, v17's own host commits it, and the owner can go back to v16"
+        },
+        {
+          "job": "macos",
+          "file": "tests/integration/update-install.test.js",
+          "test": "a new version that fails its health checks is rolled back and the database restored"
+        }
+      ]
+    },
+    {
+      "id": "A17",
+      "title": "Memories, credentials, objectives and pending tasks survive upgrades",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/integration/upgrade-legacy.test.js",
+          "match": "^a running (16\\.0\\.0|17\\.0\\.0|17\\.1\\.0) core is replaced when v18 starts, and its tasks, memories and objectives are kept$",
+          "min": 3
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/update-17_1.test.js",
+          "test": "an installed 17.1 updates itself to v18 with its own signed updater, v18 commits with the data kept, and the owner can go back to a working 17.1"
+        },
+        {
+          "job": "macos",
+          "file": "tests/integration/update-17_1.test.js",
+          "test": "an installed 17.1 updates itself to v18 with its own signed updater, v18 commits with the data kept, and the owner can go back to a working 17.1"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/update-install.test.js",
+          "test": "an update installs when asked, hands a running task back with its checkpoint and keeps the data"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/providers-v18.test.js",
+          "test": "credentials survive an upgrade: keys are read from the keychain entries 17.1 wrote"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/providers-v18.test.js",
+          "test": "configuration documents: v17 providers.json migrates, unknown values normalise, modes map to router policies"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/recovery.test.js",
+          "test": "workspace recovery preserves paired device, pending research and its finished result"
+        }
+      ]
+    },
+    {
+      "id": "A18",
+      "title": "Resource usage remains reasonable",
+      "evidence": [
+        {
+          "job": "linux",
+          "report": "resources.json",
+          "field": "ok",
+          "note": "v18 against the released 17.1.0, measured on the same machine in the same run"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/task-recovery.test.js",
+          "test": "under memory pressure agents start nothing new (critical) or one task at a time (warning)"
+        },
+        {
+          "job": "linux-app",
+          "report": "app-benchmark-linux.json",
+          "field": "warm_start_s",
+          "note": "the native app starts, idles, quits (the core keeps running) and starts again"
+        },
+        {
+          "job": "macos",
+          "report": "app-benchmark-mac.json",
+          "field": "install.location",
+          "note": "the built app, run from /Applications, sees itself as the installed copy and records itself",
+          "equals": "applications"
+        }
+      ]
+    },
+    {
+      "id": "A19",
+      "title": "Existing features do not regress",
+      "evidence": [
+        {
+          "job": "*",
+          "suite": "all"
+        }
+      ]
+    }
+  ],
+  "faults": [
+    {
+      "id": "F1",
+      "title": "Killing the daemon during a task",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/integration/faults.test.js",
+          "test": "the daemon is killed while an action is in flight: the action is recorded once and the task finishes on the same attempt"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/faults.test.js",
+          "test": "the daemon is down longer than the lease: the retry cannot repeat the action blindly, and it happens once"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/daemon.test.js",
+          "test": "the daemon survives a crash: state persists and clients reconnect and resume their event stream"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/faults.test.js",
+          "test": "the daemon is killed: its agent host does not outlive it, and the restarted daemon runs exactly one"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/host-parent.test.js",
+          "test": "watchParent: fires once when the daemon is no longer the parent, and at once if it is already gone"
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "title": "Killing an agent worker",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/integration/daemon.test.js",
+          "test": "a crashed worker's task is recovered quickly and its in-flight action must be reconciled"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/daemon.test.js",
+          "test": "supervised worker processes are restarted after a crash"
+        },
+        {
+          "job": "linux",
+          "rust": "crashed_worker_recovery_requeues_and_marks_actions_uncertain"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/health-core.test.js",
+          "test": "a crashed background service is found, restarted, verified and journaled"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/faults.test.js",
+          "test": "the daemon is killed: its agent host does not outlive it, and the restarted daemon runs exactly one"
+        }
+      ]
+    },
+    {
+      "id": "F3",
+      "title": "Hanging an old daemon",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/integration/lifecycle.test.js",
+          "test": "a hung daemon is detected, refused without --takeover, and replaced with it"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/launcher.test.js",
+          "test": "the launcher recovers a hung core by verified takeover and journals the recovery"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/upgrade-legacy.test.js",
+          "test": "a hung 17.1.0 core does not block v18: it is taken over within a bounded time"
+        }
+      ]
+    },
+    {
+      "id": "F4",
+      "title": "Leaving a stale socket",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/integration/lifecycle.test.js",
+          "test": "a stale socket and a stale lock from a crashed daemon do not block a new start"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/launcher.test.js",
+          "test": "ensureDaemon starts after a crash (stale socket) and says what it found"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/upgrade-legacy.test.js",
+          "test": "the socket a crashed 17.1.0 core left behind does not block v18"
+        }
+      ]
+    },
+    {
+      "id": "F5",
+      "title": "Simulating duplicate installations",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/unit/install-manager.test.js",
+          "test": "duplicates are reported with the right repair; a running copy must be quit before it is archived"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/install-manager.test.js",
+          "test": "the copy in Applications is canonical; a Downloads copy of the same or an older version may not own the core"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/install-manager.test.js",
+          "test": "a newer copy in Downloads may own the core and offers to install itself, archiving the old copy"
+        },
+        {
+          "job": "linux",
+          "file": "tests/desktop/install.test.js",
+          "test": "a Downloads copy uses the core without taking it over while Operator is installed"
+        },
+        {
+          "job": "linux",
+          "file": "tests/desktop/install.test.js",
+          "test": "the installed copy records itself and archives an extra copy only when confirmed"
+        }
+      ]
+    },
+    {
+      "id": "F6",
+      "title": "Invalidating Chrome host registration",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/integration/chrome-v18.test.js",
+          "test": "probe and Repair Chrome Connection: before/after, each step, and the extension reconnecting"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/chrome-host.test.js",
+          "test": "Connect Chrome installs the extension copy, launcher and host manifest, and disconnect removes them"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/chrome-v18.test.js",
+          "test": "launcher output from the app writes atomically and keeps manifests stable"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/chrome-v18.test.js",
+          "test": "the launcher finds the installed app every time, survives a move, never uses a translocated copy, and explains a failure"
+        }
+      ]
+    },
+    {
+      "id": "F7",
+      "title": "Closing Chrome mid-task",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/e2e/chrome-restart.test.js",
+          "test": "Chrome reconnects by itself after the extension reloads and after Chrome restarts, with its pairing, sites and session, and a browser task waiting for it finishes"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/task-recovery.test.js",
+          "test": "a send whose answer Chrome lost is recorded as uncertain, and the retry does not send it again"
+        }
+      ]
+    },
+    {
+      "id": "F8",
+      "title": "Restarting Chrome",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/e2e/chrome-restart.test.js",
+          "test": "Chrome reconnects by itself after the extension reloads and after Chrome restarts, with its pairing, sites and session, and a browser task waiting for it finishes"
+        },
+        {
+          "job": "macos",
+          "file": "tests/e2e/chrome-restart.test.js",
+          "test": "Chrome reconnects by itself after the extension reloads and after Chrome restarts, with its pairing, sites and session, and a browser task waiting for it finishes"
+        }
+      ]
+    },
+    {
+      "id": "F9",
+      "title": "Reloading the extension",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/e2e/chrome-restart.test.js",
+          "test": "Chrome reconnects by itself after the extension reloads and after Chrome restarts, with its pairing, sites and session, and a browser task waiting for it finishes"
+        },
+        {
+          "job": "macos",
+          "file": "tests/e2e/chrome-restart.test.js",
+          "test": "Chrome reconnects by itself after the extension reloads and after Chrome restarts, with its pairing, sites and session, and a browser task waiting for it finishes"
+        },
+        {
+          "job": "linux",
+          "file": "tests/extension/bridge-v18.test.js",
+          "test": "a host that stops answering heartbeats is replaced, and the shared configuration reaches the extension"
+        }
+      ]
+    },
+    {
+      "id": "F10",
+      "title": "Restarting the native application",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/desktop/app-restart.test.js",
+          "test": "reopening the app attaches to the running core: same daemon, same agent host, queued work intact"
+        },
+        {
+          "job": "linux-app",
+          "report": "app-benchmark-linux.json",
+          "field": "warm_start_s",
+          "note": "the native app starts, idles, quits (the core keeps running) and starts again"
+        },
+        {
+          "job": "macos",
+          "report": "app-benchmark-mac.json",
+          "field": "warm_start_s",
+          "note": "quit and reopen: the app reattaches to the running core"
+        }
+      ]
+    },
+    {
+      "id": "F11",
+      "title": "Model-not-found errors",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/unit/providers-v18.test.js",
+          "test": "404 model-not-found and 429 Retry-After through a real adapter: the gone model is not asked again, the limited one waits its time"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/providers-v18.test.js",
+          "test": "failures are classified by what they mean, not just their status"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/providers-v18.test.js",
+          "test": "the registry keeps retired models and refused keys across restarts"
+        }
+      ]
+    },
+    {
+      "id": "F12",
+      "title": "Deprecated-model errors",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/unit/providers-v18.test.js",
+          "test": "a retired model is replaced by the model the provider names when it costs no more, and the owner is told once"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/providers-v18.test.js",
+          "test": "a replacement that costs more is not used silently: the owner is asked, and another configured model answers"
+        },
+        {
+          "job": "linux",
+          "file": "tests/extension/bridge-v18.test.js",
+          "test": "a retired Gemini model is replaced once by the cheaper-or-equal model Google names, and remembered"
+        }
+      ]
+    },
+    {
+      "id": "F13",
+      "title": "Rate-limit errors",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/unit/providers-v18.test.js",
+          "test": "404 model-not-found and 429 Retry-After through a real adapter: the gone model is not asked again, the limited one waits its time"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/providers-v18.test.js",
+          "test": "Gemini errors carry the API status and Retry-After for classification"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/providers-v18.test.js",
+          "test": "failures are classified by what they mean, not just their status"
+        }
+      ]
+    },
+    {
+      "id": "F14",
+      "title": "Expiring API credentials",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/unit/providers-v18.test.js",
+          "test": "a refused key blocks only that provider until the key changes, and the final error says what to do"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/providers-v18.test.js",
+          "test": "the registry keeps retired models and refused keys across restarts"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/task-recovery.test.js",
+          "test": "a failure while the Mac slept is retried; one the owner must fix fails at once and says why"
+        }
+      ]
+    },
+    {
+      "id": "F15",
+      "title": "Malformed model responses",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/unit/providers-v18.test.js",
+          "test": "an unreadable 200 is a provider failure: the router moves on, and discovery keeps the models it knew"
+        },
+        {
+          "job": "linux",
+          "file": "tests/extension/workflows.test.js",
+          "test": "network errors and malformed verification never become success"
+        }
+      ]
+    },
+    {
+      "id": "F16",
+      "title": "Interrupted updates",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/integration/update-install.test.js",
+          "test": "an install interrupted before the new version is in place (the Mac restarted): the old version runs, says so, and the update installs on the next try"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/update.test.js",
+          "test": "download: resumes after a cut, restarts when the server ignores ranges, deletes tampered bytes"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/update-install.test.js",
+          "test": "a new version that crashes on launch is rolled back when its checks never arrive"
+        }
+      ]
+    },
+    {
+      "id": "F17",
+      "title": "Corrupt update downloads",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/integration/update-install.test.js",
+          "test": "a tampered archive, a manifest signed by another key and a replayed manifest are refused"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/update.test.js",
+          "test": "download: resumes after a cut, restarts when the server ignores ranges, deletes tampered bytes"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/update.test.js",
+          "test": "the manifest: verified as signed bytes, replays and foreign keys refused"
+        },
+        {
+          "job": "macos",
+          "file": "tests/integration/update-install.test.js",
+          "test": "macOS: an update signed by another identity, or changed after signing, is refused"
+        },
+        {
+          "job": "macos",
+          "file": "tests/integration/update-install.test.js",
+          "test": "a tampered archive, a manifest signed by another key and a replayed manifest are refused"
+        }
+      ]
+    },
+    {
+      "id": "F18",
+      "title": "Insufficient disk space",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/integration/update-install.test.js",
+          "test": "low disk space: nothing is downloaded, nothing is stopped, and the update waits with the reason"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/health.test.js",
+          "test": "checks: agents, Chrome, providers, config, updates, disk, permissions"
+        }
+      ]
+    },
+    {
+      "id": "F19",
+      "title": "Database migration failure",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/integration/update-install.test.js",
+          "test": "an update whose migration fails on a copy of the data is never installed"
+        },
+        {
+          "job": "linux",
+          "rust": "a_newer_schema_is_refused_and_a_failed_migration_keeps_the_last_good_version"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/update-install.test.js",
+          "test": "a new version that fails its health checks is rolled back and the database restored"
+        }
+      ]
+    },
+    {
+      "id": "F20",
+      "title": "Duplicate external actions",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/integration/faults.test.js",
+          "test": "the daemon is down longer than the lease: the retry cannot repeat the action blindly, and it happens once"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/concurrency.test.js",
+          "test": "two hosts on one daemon fix a failing pull request and a calendar overlap once each: one push, one move, one task, one executed outcome"
+        },
+        {
+          "job": "linux",
+          "rust": "journal_deduplicates_and_requires_reconciliation"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/task-recovery.test.js",
+          "test": "a send whose answer Chrome lost is recorded as uncertain, and the retry does not send it again"
+        },
+        {
+          "job": "linux",
+          "file": "tests/extension/workflows.test.js",
+          "test": "recovery of an interrupted external submit keeps delivery uncertain"
+        }
+      ]
+    },
+    {
+      "id": "F21",
+      "title": "Network disconnection",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/integration/task-recovery.test.js",
+          "test": "a task that runs while the network is down waits and finishes, without using its one attempt"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/recovery.test.js",
+          "test": "network, timeouts and provider outages are transient: they wait without using an attempt"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/providers-v18.test.js",
+          "test": "an unreadable 200 is a provider failure: the router moves on, and discovery keeps the models it knew"
+        }
+      ]
+    },
+    {
+      "id": "F22",
+      "title": "Sleep and wake recovery",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/integration/task-recovery.test.js",
+          "test": "a failure while the Mac slept is retried; one the owner must fix fails at once and says why"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/health.test.js",
+          "test": "the supervisor checks deeply after the Mac sleeps"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/recovery.test.js",
+          "test": "a failure while the Mac slept is retried soon, but a permanent one is not"
+        }
+      ]
+    }
+  ]
+}

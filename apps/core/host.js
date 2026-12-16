@@ -28,6 +28,28 @@ import { Scheduler } from './scheduler.js';
 const int = (v, d) => (Number.isFinite(Number(v)) && v !== undefined && v !== '' ? Number(v) : d);
 
 /**
+ * Calls `onGone` once when `parent` (the daemon that started this process) is no longer its
+ * parent. A daemon killed outright (SIGKILL, a crash) cannot stop its children, and the daemon that
+ * replaces it starts its own agent host: a leftover one would keep taking tasks, unmanaged, with
+ * whatever code it started with. macOS has no parent-death signal, so the parent is polled
+ * (process.ppid is read fresh each time). It is also checked straight away: the daemon may already
+ * be gone by the time this process runs.
+ */
+export function watchParent(onGone, { parent, everyMs = 2000, ppid = () => process.ppid } = {}) {
+  let done = false;
+  const check = () => {
+    if (done || ppid() === parent) return;
+    done = true;
+    clearInterval(timer);
+    onGone(parent);
+  };
+  const timer = setInterval(check, everyMs);
+  timer.unref();
+  queueMicrotask(check);
+  return () => { done = true; clearInterval(timer); };
+}
+
+/**
  * @param {object} o
  * @param {Record<string,string|undefined>} [o.env]
  * @param {string} [o.home]
@@ -224,6 +246,16 @@ export async function startHost({ env = process.env, home = env.HOME || homedir(
 
 async function main() {
   const env = process.env;
+  // Supervised: this host's life is its daemon's. If the daemon dies, running tasks go back to the
+  // queue (the daemon that replaces it takes them, or their leases expire) and this host exits;
+  // during start-up there is nothing to hand back yet.
+  let shutdown = null;
+  if (env.OPERATOR_SUPERVISED) {
+    watchParent((parent) => {
+      console.log(`Operator agent host: the core that started it (pid ${parent}) is gone; ${shutdown ? 'handing tasks back and exiting' : 'exiting'}.`);
+      if (shutdown) shutdown(); else process.exit(0);
+    }, { parent: Number(env.OPERATOR_DAEMON_PID) || process.ppid, everyMs: int(env.OPERATOR_PARENT_CHECK_MS, 2000) });
+  }
   if (!env.OPERATOR_SUPERVISED) await ensureDaemon({ env });
   let invoke;
   if (process.platform === 'darwin') {
@@ -238,7 +270,14 @@ async function main() {
   const lost = () => process.exit(1);
   // Running tasks get a short grace period, then go back to the queue with their checkpoints
   // (inside the daemon's stop window for this process).
-  const shutdown = async () => { host.client.off('closed', lost); await host.stop({ graceMs: int(env.OPERATOR_STOP_GRACE_MS, 3000) }); process.exit(0); };
+  let stopping = false;
+  shutdown = async () => {
+    if (stopping) return;
+    stopping = true;
+    host.client.off('closed', lost);
+    await host.stop({ graceMs: int(env.OPERATOR_STOP_GRACE_MS, 3000) });
+    process.exit(0);
+  };
   process.once('SIGTERM', shutdown);
   process.once('SIGINT', shutdown);
   host.client.on('closed', lost);
