@@ -325,3 +325,11 @@ test('Gemini errors carry the API status and Retry-After for classification', as
   assert.equal(err.retryAfterMs, 12000);
   assert.equal(classifyError(err).cooldownMs, 12000);
 });
+
+test('price tiers come from whole name parts ("gemini" is not a "mini" model)', async () => {
+  const { tierOf } = await import('../../packages/providers/registry.js');
+  const cases = { 'gemini-3.8-flash': 2, 'gemini-3.8-flash-lite': 1, 'gemini-2.5-pro': 3, 'models/gemini-4-pro-preview': 3, 'gemini-2.5-flash-8b': 1,
+    'gpt-4o-mini': 1, 'o3': 3, 'o4-mini': 1, 'gpt-5': null, 'claude-haiku-5-5': 1, 'claude-sonnet-5-5': 2, 'claude-opus-5-5': 3,
+    'deepseek-reasoner': 3, 'deepseek-chat': 2, 'grok-4': 3, 'mistral-large-latest': 3, 'llama-3.1-8b-instant': 1 };
+  for (const [m, t] of Object.entries(cases)) assert.equal(tierOf(m), t, m);
+});

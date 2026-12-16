@@ -84,11 +84,14 @@ function versionOf(id) {
 const newer = (a, b) => { const x = versionOf(a), y = versionOf(b); for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0; };
 
 /** Relative price tier from a model's name when the provider publishes no price (lower is cheaper). */
+// Whole name parts only: "gemini" contains "mini", which once put every Gemini model in the
+// cheapest tier and let a retirement move to a more expensive one.
 export function tierOf(model) {
-  const m = String(model).toLowerCase();
-  if (/lite|nano|tiny|mini|haiku|small|flash-8b|8b\b/.test(m)) return 1;
-  if (/flash|sonnet|medium|turbo|chat\b|-chat|fast/.test(m)) return 2;
-  if (/pro|opus|large|ultra|fable|mythos|grok-\d|reasoner|o\d\b/.test(m)) return 3;
+  const parts = String(model).toLowerCase().replace(/^models\//, '').split(/[-_.:/@\s]+/).filter(Boolean);
+  const has = (...words) => parts.some((p) => words.includes(p));
+  if (has('lite', 'nano', 'tiny', 'mini', 'haiku', 'small', '8b')) return 1;
+  if (has('flash', 'sonnet', 'medium', 'turbo', 'chat', 'fast')) return 2;
+  if (has('pro', 'opus', 'large', 'ultra', 'fable', 'mythos', 'reasoner') || parts.some((p) => /^o\d$/.test(p)) || (parts[0] === 'grok' && /^\d/.test(parts[1] || ''))) return 3;
   return null;
 }
 

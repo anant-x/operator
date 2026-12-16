@@ -14,6 +14,25 @@
 import { pickFrames, frameSnapshot } from '../shared/frames.js';
 
 export const HOST_NAME = 'dev.anant_x.operator';
+export const PROTOCOL = 2;
+const HEARTBEAT_MS = 25000;   // a ping while connected (also keeps the service worker's port busy)
+const PONG_TIMEOUT_MS = 10000; // no pong by then: the host is stuck; reconnect
+
+/**
+ * What Chrome's disconnect message means, as a state the owner can act on.
+ *   host_missing    Chrome has no host manifest: Operator's Connect Chrome was never run, or removed
+ *   host_forbidden  the manifest does not allow this extension's ID (a different copy of the extension)
+ *   app_missing     the launcher could not find Operator (moved, deleted, or only in Downloads)
+ *   host_failed     the host started but died (Chrome: "Native host has exited")
+ */
+export function disconnectState(error, launchFailure = null) {
+  const e = String(error || '');
+  if (launchFailure) return launchFailure.code === 'app_missing' ? 'app_missing' : 'host_failed';
+  if (/not found/i.test(e)) return 'host_missing';
+  if (/forbidden/i.test(e)) return 'host_forbidden';
+  if (/exited|failed to start|communicating/i.test(e)) return 'host_failed';
+  return 'disconnected';
+}
 const ID_KEY = 'operator_bridge_identity';
 const SITES_KEY = 'operator_bridge_sites';
 const OWNED_KEY = 'operator_bridge_owned';
@@ -134,13 +153,23 @@ export function verifyAction(action, before, after, expect = {}) {
 }
 
 export class NativeBridge {
-  /** @param {{ chrome?: any, log?: (m: string) => void }} [o] */
-  constructor({ chrome: c = globalThis.chrome, log = (m) => console.info(`[Operator bridge] ${m}`) } = {}) {
+  /** @param {{ chrome?: any, log?: (m: string) => void, heartbeatMs?: number, pongTimeoutMs?: number }} [o] */
+  constructor({ chrome: c = globalThis.chrome, log = (m) => console.info(`[Operator bridge] ${m}`), heartbeatMs = HEARTBEAT_MS, pongTimeoutMs = PONG_TIMEOUT_MS } = {}) {
     this.c = c;
     this.log = log;
+    this.heartbeatMs = heartbeatMs;
+    this.pongTimeoutMs = pongTimeoutMs;
     this.port = null;
-    this.state = 'disconnected'; // disconnected | connecting | not_installed | unpaired | refused | connected
+    // disconnected | connecting | host_missing | host_forbidden | app_missing | host_failed | unpaired | refused | stale | connected
+    this.state = 'disconnected';
     this.core = 'waiting';
+    this.coreDetail = null;     // why the app's core cannot be reached, from the host
+    this.coreConfig = null;     // the shared model configuration, from the app
+    this.hostProtocol = null;
+    this.launchFailure = null;  // the launcher's own explanation when it could not start the host
+    this.heartbeat = null;
+    this.lastPong = 0;
+    this.onConfig = null;
     this.halted = null;
     this.replaced = false;
     this.error = '';
@@ -181,13 +210,14 @@ export class NativeBridge {
     clearTimeout(this.timer);
     this.timer = null;
     this.state = 'connecting';
+    this.launchFailure = null;
     let port;
     try { port = this.c.runtime.connectNative(HOST_NAME); } catch (e) { this.#closed(String(e?.message || e)); return; }
     this.port = port;
     port.onMessage.addListener((m) => this.#onMessage(m).catch((e) => this.log(`message failed: ${e.message}`)));
     port.onDisconnect.addListener(() => { if (this.port === port) this.#closed(this.c.runtime.lastError?.message || ''); });
     this.identity().then((id) => this.#post({
-      type: 'hello', id: this.c.runtime.id, version: this.c.runtime.getManifest().version,
+      type: 'hello', id: this.c.runtime.id, version: this.c.runtime.getManifest().version, protocol: PROTOCOL,
       instance: id.instance, secret: id.secret || undefined,
       browser: browserName(navigator.userAgentData?.brands) || navigator.userAgent.slice(0, 120),
     })).catch((e) => this.log(`hello failed: ${e.message}`));
@@ -195,18 +225,40 @@ export class NativeBridge {
 
   #closed(error) {
     this.port = null;
+    this.#stopHeartbeat();
     for (const p of this.pending.values()) p.reject(fail('unavailable', 'The Operator app disconnected.'));
     this.pending.clear();
-    if (/not found|forbidden/i.test(error)) { this.state = 'not_installed'; this.delay = 30000; }
+    const next = disconnectState(error, this.launchFailure);
+    if (['host_missing', 'host_forbidden', 'app_missing'].includes(next)) { this.state = next; this.delay = 30000; }
     else if (this.state === 'refused') this.delay = 60000;
-    else { this.state = 'disconnected'; }
-    this.error = error;
+    else if (this.state !== 'stale') this.state = next;
+    this.error = this.launchFailure?.message || error;
     this.core = 'waiting';
     this.#emit();
     const wait = this.delay;
     this.delay = Math.min(this.delay * 2, 30000);
     this.timer = setTimeout(() => this.connect(), wait);
   }
+
+  // Heartbeat: a host that stops answering (stuck, or its process suspended) is replaced by a
+  // fresh one instead of leaving the bridge looking connected.
+  #startHeartbeat() {
+    this.#stopHeartbeat();
+    this.lastPong = Date.now();
+    this.heartbeat = setInterval(() => {
+      if (!this.port) return this.#stopHeartbeat();
+      if (Date.now() - this.lastPong > this.heartbeatMs + this.pongTimeoutMs) {
+        this.log('the Operator host stopped answering; reconnecting');
+        const port = this.port;
+        this.state = 'stale';
+        try { port.disconnect(); } catch { /* already gone */ }
+        if (this.port === port) this.#closed('The Operator host stopped answering.');
+        return;
+      }
+      try { this.#post({ type: 'ping', t: Date.now() }); } catch { /* closed */ }
+    }, this.heartbeatMs);
+  }
+  #stopHeartbeat() { clearInterval(this.heartbeat); this.heartbeat = null; }
 
   #post(msg) {
     if (!this.port) throw fail('unavailable', 'The Operator app is not connected.');
@@ -229,6 +281,14 @@ export class NativeBridge {
   async #onMessage(m) {
     if (!m || typeof m !== 'object') return;
     switch (m.type) {
+      case 'launch_failed': this.launchFailure = { code: String(m.code || 'failed'), message: String(m.message || '').slice(0, 300) }; return;
+      case 'pong': this.lastPong = Date.now(); if (m.core && m.core !== this.core) { this.core = m.core; this.#emit(); } return;
+      case 'config': {
+        this.coreConfig = { revision: m.revision, mode: m.mode || null, providers: m.providers && typeof m.providers === 'object' ? m.providers : {} };
+        try { this.onConfig?.(this.coreConfig); } catch (e) { this.log(`config: ${e.message}`); }
+        this.#emit();
+        return;
+      }
       case 'unpaired': this.state = 'unpaired'; this.error = m.message || ''; this.#emit(); return;
       case 'refused': this.state = 'refused'; this.error = m.message || ''; this.#emit(); return;
       case 'paired': {
@@ -240,6 +300,8 @@ export class NativeBridge {
         this.state = 'connected';
         this.error = '';
         this.delay = 1000;
+        this.hostProtocol = Number(m.protocol) || 1;
+        if (this.hostProtocol >= 2) this.#startHeartbeat();
         this.#emit();
         const mine = this.c.runtime.getManifest().version;
         if (m.extension_on_disk && compareVersions(m.extension_on_disk, mine) > 0) {
@@ -255,7 +317,7 @@ export class NativeBridge {
         this.syncMemories().catch((e) => this.log(`memory sync: ${e.message}`));
         return;
       }
-      case 'status': this.core = m.core; this.halted = m.halted || null; this.replaced = Boolean(m.replaced); this.#emit(); return;
+      case 'status': this.core = m.core; this.coreDetail = m.core_detail || null; this.halted = m.halted || null; this.replaced = Boolean(m.replaced); this.#emit(); return;
       case 'control': this.halted = m.halted || null; this.#emit(); return;
       case 'response': {
         const p = this.pending.get(m.id);
@@ -277,7 +339,10 @@ export class NativeBridge {
 
   onChange(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
   #emit() { for (const fn of this.listeners) { try { fn(this.snapshot()); } catch { /* listener gone */ } } }
-  snapshot() { return { state: this.state, core: this.core, halted: this.halted, replaced: this.replaced, error: this.error }; }
+  snapshot() {
+    return { state: this.state, core: this.core, core_detail: this.coreDetail, halted: this.halted, replaced: this.replaced, error: this.error,
+      protocol: this.hostProtocol, config_revision: this.coreConfig?.revision ?? null, last_pong: this.lastPong || null };
+  }
 
   // ---- what the bridge may touch ----
 

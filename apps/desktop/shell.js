@@ -38,7 +38,7 @@ import { ChromeConnector } from '../chrome/install.js';
 import { InstallManager, openApp, reveal } from './install/manager.js';
 import { readFileSync } from 'node:fs';
 import { resolveKey, writeSecret, deleteSecret, keySource, ENV_KEYS, PROVIDER_LABELS, COMPATIBLE, CLI_PROVIDERS, findCli } from '../../packages/providers/index.js';
-import { daemonPaths } from '../../packages/daemon-client/index.js';
+import { daemonPaths, journalRecovery } from '../../packages/daemon-client/index.js';
 
 const run = promisify(execFile);
 export const line = (type, data = {}) => '@operator ' + JSON.stringify({ type, ...data });
@@ -267,7 +267,15 @@ export async function runShell({
     'chrome.status': async () => {
       const st = await chromeLink.status();
       if (st.connected) st.sites = (await chromeCall('sites.list').catch(() => ({ sites: {} }))).sites;
-      return { ...st, fallback: settings.value.browserFallback };
+      return { ...st, ...(await chromeLink.state(st)), fallback: settings.value.browserFallback };
+    },
+    // Everything Repair looks at (starts the launcher once, the way Chrome does).
+    'chrome.diagnose': () => chromeLink.diagnose(),
+    // Repair Chrome Connection: before/after, each step, and what still needs the owner.
+    'chrome.repair': async ({ waitMs } = {}) => {
+      const r = await chromeLink.repair({ waitMs: Number.isFinite(waitMs) ? Math.min(Math.max(waitMs, 0), 60000) : 35000 });
+      await journalRecovery({ component: 'chrome', failure: { kind: r.before.state }, step: 'repair', action: r.steps.filter((x) => x.changed).map((x) => x.id).join(',') || 'checked', ok: r.fixed, detail: r.after.what }, { env }).catch(() => {});
+      return r;
     },
     'chrome.connect': () => chromeLink.connect(),
     'chrome.disconnect': () => chromeLink.disconnect(),
