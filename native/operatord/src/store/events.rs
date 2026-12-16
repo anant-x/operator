@@ -4,7 +4,7 @@
 use crate::db::{Event, Tx};
 use crate::error::{RpcError, R};
 use crate::params::{parse_json, P};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
 /// Event namespaces only the daemon itself may emit, so clients cannot forge task or approval state.
@@ -72,6 +72,15 @@ pub fn list(c: &Connection, since: i64, types: &[String], task_id: Option<&str>,
         if done {
             return Ok(out);
         }
+    }
+}
+
+/// The sequence number just before the first event at or after `at` (ms); the latest when none is.
+pub fn seq_before(c: &Connection, at: i64) -> R<i64> {
+    let first: Option<i64> = c.query_row("SELECT seq FROM events WHERE at >= ?1 ORDER BY seq LIMIT 1", params![at], |r| r.get(0)).optional()?;
+    match first {
+        Some(s) => Ok(s - 1),
+        None => latest_seq(c),
     }
 }
 

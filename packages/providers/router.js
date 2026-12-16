@@ -17,7 +17,7 @@ export function isRetryable(e) {
 }
 
 // Which failure explains an exhausted request best, for the message the owner sees.
-const KIND_RANK = ['budget', 'model_unavailable', 'auth', 'quota', 'content_policy', 'context_length', 'network', 'timeout', 'rate_limit', 'overloaded', 'server', 'bad_request', 'unknown'];
+const KIND_RANK = ['budget', 'no_model', 'model_unavailable', 'auth', 'quota', 'content_policy', 'context_length', 'network', 'timeout', 'rate_limit', 'overloaded', 'server', 'bad_request', 'unknown'];
 
 /** The error thrown when no model could answer: what, why, the evidence, and what the owner can do. */
 export function exhaustedError(tried, lastError) {
@@ -223,7 +223,16 @@ export class Router {
         throw exhaustedError(tried, new Error(`The monthly limit of $${this.limits.monthly_usd} for paid models is reached.`));
       }
     }
-    if (!queue.length) throw exhaustedError(tried, new Error('Every configured model is unavailable (retired, refused or cooling down).'));
+    if (!queue.length) {
+      // Say why: each configured model's block (retired, key refused, quota spent), so the task's
+      // failure names the owner's fix instead of reading like a passing outage.
+      for (const [p, m] of this.routes[route] || this.routes.reasoning || []) {
+        const b = this.providers[p] ? this.registry.blocked(p, m) : null;
+        if (b) tried.push({ provider: p, model: m, kind: b.kind, error: String(b.reason || '').slice(0, 200) });
+      }
+      if (!tried.length) tried.push({ provider: '-', model: '-', kind: 'no_model' });
+      throw exhaustedError(tried, new Error('No configured model can take this request (retired, refused, or without a capability it needs).'));
+    }
     for (let qi = 0; qi < queue.length; qi++) {
       const [provider, model, note] = queue[qi];
       const cfg = this.providers[provider];

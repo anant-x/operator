@@ -39,6 +39,7 @@ import { InstallManager, openApp, reveal } from './install/manager.js';
 import { readFileSync, existsSync } from 'node:fs';
 import { resolveKey, writeSecret, deleteSecret, keySource, ENV_KEYS, PROVIDER_LABELS, COMPATIBLE, CLI_PROVIDERS, findCli } from '../../packages/providers/index.js';
 import { daemonPaths, journalRecovery, ensureDaemon, stopDaemon, inspectDaemon } from '../../packages/daemon-client/index.js';
+import { memoryPressure } from '../../packages/daemon-client/pressure.js';
 import { HealthEngine, REPAIRS, readJournal } from './health/engine.js';
 import { exportDiagnostics, logFiles, tail } from './health/diagnostics.js';
 
@@ -504,6 +505,14 @@ export async function runShell({
       },
       chrome: ({ deep } = {}) => (deep ? chromeLink.diagnose() : chromeLink.status().then((st) => chromeLink.state(st))),
       providers: () => providerStatus({ env, operatorHome, owner: liveOwner() }),
+      // The last day's task outcomes (failure knowledge) and the Mac's memory pressure.
+      tasks: async () => {
+        const o = liveOwner();
+        if (!o) return { error: 'The background service is not connected.' };
+        const day = 86400000;
+        const events = await o.call('event.list', { types: ['task.failed', 'task.retry_scheduled', 'task.completed'], since_at: Date.now() - day, limit: 5000 }, { timeoutMs: 5000 });
+        return { events, pressure: await memoryPressure({ platform }), windowMs: day };
+      },
       config: async () => {
         if (!liveOwner()) return { error: 'The background service is not connected.' };
         try {
@@ -607,11 +616,12 @@ export async function runShell({
           app: () => methods['app.info'](),
           installation: async () => (install.self ? install.assess() : { self: null, copies: await install.copies() }),
           daemon: () => inspectDaemon({ env, timeoutMs: 2000 }),
-          core: async () => (core?.available ? { health: await core.owner.call('health'), processes: await core.owner.call('process.list'), workers: await core.owner.call('worker.list', {}).catch(() => null) } : { available: false, reason: core?.reason || null }),
-          tasks: async () => (core?.available ? ((await core.owner.call('task.list', { status: ['failed'], limit: 20 })) || []).map((t) => ({ id: t.id, kind: t.kind, status: t.status, attempts: t.attempts, error: String(t.error || '').slice(0, 300), updated_at: t.updated_at })) : null),
+          // Connected-only, with short timeouts: the report is most wanted when the core is down.
+          core: async () => { const o = liveOwner(); return o ? { health: await o.call('health', {}, { timeoutMs: 5000 }), processes: await o.call('process.list', {}, { timeoutMs: 5000 }), workers: await o.call('worker.list', {}, { timeoutMs: 5000 }).catch(() => null) } : { available: false, reason: core?.reason || 'not connected' }; },
+          tasks: async () => { const o = liveOwner(); return o ? ((await o.call('task.list', { status: ['failed'], limit: 20 }, { timeoutMs: 5000 })) || []).map((t) => ({ id: t.id, kind: t.kind, status: t.status, attempts: t.attempts, error: String(t.error || '').slice(0, 300), updated_at: t.updated_at })) : null; },
           chrome: () => chromeLink.diagnose(),
           providers: () => providerStatus({ env, operatorHome, owner: liveOwner() }),
-          config: async () => (core?.available ? { ...(await core.owner.call('config.get', {})), host: lastHostConfig } : null),
+          config: async () => { const o = liveOwner(); return o ? { ...(await o.call('config.get', {}, { timeoutMs: 5000 })), host: lastHostConfig } : null; },
           updates: () => updates.request({ kind: 'status' }),
           settings: () => settings.value,
         },

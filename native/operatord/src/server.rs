@@ -836,7 +836,17 @@ pub async fn dispatch(state: &Arc<State>, source: &str, method: &str, params: Va
         "event.list" => {
             let p = P(&params);
             let (since, types, task, limit) = (p.i64_or("since", 0), p.strs("types"), p.opt_str("task_id").map(str::to_string), p.i64_or("limit", 500).clamp(1, 5000));
-            let list = state.read(move |c| events::list(c, since, &types, task.as_deref(), limit)).await?;
+            // since_at: only events at or after this time (ms), e.g. the last day's task outcomes.
+            let since_at = p.opt_i64("since_at");
+            let list = state
+                .read(move |c| {
+                    let since = match since_at {
+                        Some(at) => since.max(events::seq_before(c, at)?),
+                        None => since,
+                    };
+                    events::list(c, since, &types, task.as_deref(), limit)
+                })
+                .await?;
             Ok(json!(list))
         }
         // journal

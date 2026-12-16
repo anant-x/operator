@@ -96,6 +96,7 @@ export const KIND_ADVICE = {
   context_length: { what: 'The conversation is too long for this model.', action: 'Operator tries a model with a longer context; very long tasks can be split.' },
   bad_request: { what: 'The provider refused the request as malformed.', action: 'Export a diagnostic report from Health: this is a defect in Operator, not in your setup.' },
   content_policy: { what: 'The provider declined the request on safety grounds.', action: 'Rephrase the task. Operator does not route around a refusal.' },
+  no_model: { what: 'No configured model can take this request.', action: 'Add a provider key, or choose a model that can see images and use tools, in Connections.' },
   budget: { what: 'Your spending limit for paid models is reached.', action: 'Raise the limit in Settings, or use a local model until it resets.' },
   cancelled: { what: 'The task was cancelled.', action: '' },
   unknown: { what: 'The provider returned an unexpected error.', action: 'Export a diagnostic report if it keeps happening.' },

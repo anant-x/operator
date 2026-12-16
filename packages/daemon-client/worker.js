@@ -5,9 +5,14 @@
 // consequential actions, asks the daemon's authorization policy before acting, and delegates
 // subtasks to other agents.
 import { randomBytes } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
+import { taskRecovery } from './recovery.js';
+import { memoryPressure } from './pressure.js';
 import { hostname } from 'node:os';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Wall-clock time keeps running while the Mac sleeps; the process's monotonic clock does not.
+const SYSTEM_CLOCK = { wall: () => Date.now(), mono: () => performance.now() };
 
 export class TaskCancelled extends Error {
   constructor(reason = 'Cancelled.') { super(reason); this.name = 'TaskCancelled'; this.cancelled = true; }
@@ -38,6 +43,15 @@ export class TaskContext {
     this.blocked = false;
     this.lost = false;            // lease taken away (expired and re-leased elsewhere)
     this.checkpoint = task.checkpoint ?? null;
+    this.clock = worker.clock || SYSTEM_CLOCK;
+    this.started = { wall: this.clock.wall(), mono: this.clock.mono() };
+  }
+
+  /** How long the computer slept (or the process was suspended) while this attempt ran. */
+  sleptMs() {
+    const wall = this.clock.wall() - this.started.wall;
+    const mono = this.clock.mono() - this.started.mono;
+    return Math.max(0, Math.round(wall - mono));
   }
 
   get holder() { return `${this.worker.id}/${this.id}`; }
@@ -236,9 +250,13 @@ export class Worker {
   /**
    * @param {import('./index.js').DaemonClient} client
    * @param {{name:string, kinds:string[], capabilities?:string[], capacity?:number, leaseMs?:number,
-   *          handler:(ctx:TaskContext)=>Promise<any>, id?:string, meta?:object}} o
+   *          handler:(ctx:TaskContext)=>Promise<any>, id?:string, meta?:object,
+   *          clock?:{wall:()=>number, mono:()=>number}, pressure?:(()=>Promise<{level:string}>)|null,
+   *          pressureMs?:number, retryDelay?:((r:object)=>number)|null}} o
+   *   pressure: the memory-pressure reader (pressure.js); null, or OPERATOR_MEMORY_GUARD=off, turns
+   *   the guard off. retryDelay overrides the first wait before a retry (tests).
    */
-  constructor(client, { name, kinds, capabilities = [], capacity = 1, leaseMs = 15000, handler, id, meta = {} }) {
+  constructor(client, { name, kinds, capabilities = [], capacity = 1, leaseMs = 15000, handler, id, meta = {}, clock = null, pressure = process.env.OPERATOR_MEMORY_GUARD === 'off' ? null : memoryPressure, pressureMs = 10000, retryDelay = null }) {
     if (!handler) throw Error('A worker needs a handler.');
     this.client = client;
     this.name = name;
@@ -246,10 +264,11 @@ export class Worker {
     const ns = client.namespace || '';
     const base = id || `${name}-${hostname().split('.')[0]}-${process.pid}-${randomBytes(3).toString('hex')}`;
     this.id = ns && !base.startsWith(ns) ? ns + base : base;
-    Object.assign(this, { kinds, capabilities, capacity, leaseMs, handler, meta });
+    Object.assign(this, { kinds, capabilities, capacity, leaseMs, handler, meta, clock, pressure, pressureMs, retryDelay });
     this.running = new Map();
     this.stopping = false;
-    this.stats = { completed: 0, failed: 0, cancelled: 0, released: 0 };
+    this.stats = { completed: 0, failed: 0, cancelled: 0, released: 0, retried: 0 };
+    this.memory = { level: 'unknown', at: -Infinity, detail: '' };
   }
 
   async register() {
@@ -286,8 +305,12 @@ export class Worker {
       // A task blocked on the owner or on subtasks does not use a slot (its locks are freed too),
       // so blocked work never starves the rest. A hard ceiling keeps memory bounded.
       const active = [...this.running.values()].filter((c) => !c.blocked).length;
-      const free = Math.min(this.capacity - active, this.capacity * 4 - this.running.size);
-      if (free <= 0) { await this.#slotFree(); continue; }
+      // Under memory pressure new work waits: one task at a time when macOS warns, none when it is
+      // critical (running tasks continue). The Mac's own apps come first.
+      const level = await this.#memoryLevel();
+      const limit = level === 'critical' ? 0 : level === 'warn' ? Math.min(1, this.capacity) : this.capacity;
+      const free = Math.min(limit - active, this.capacity * 4 - this.running.size);
+      if (free <= 0) { await this.#slotFree(level === 'critical' ? this.pressureMs : 1000); continue; }
       let tasks;
       try {
         tasks = await this.client.call('task.lease', {
@@ -307,8 +330,22 @@ export class Worker {
     }
   }
 
-  #slotFree() {
-    return new Promise((r) => { this.freed = r; setTimeout(r, 1000).unref?.(); });
+  #slotFree(ms = 1000) {
+    return new Promise((r) => { this.freed = r; setTimeout(r, ms).unref?.(); });
+  }
+
+  async #memoryLevel() {
+    if (!this.pressure) return 'normal';
+    const now = (this.clock || SYSTEM_CLOCK).mono();
+    if (now - this.memory.at < this.pressureMs) return this.memory.level;
+    const r = await Promise.resolve(this.pressure()).catch((e) => ({ level: 'unknown', detail: e.message }));
+    const was = this.memory.level;
+    this.memory = { level: r?.level || 'unknown', detail: r?.detail || '', at: now };
+    if (was !== this.memory.level && (this.memory.level === 'warn' || this.memory.level === 'critical' || was === 'warn' || was === 'critical')) {
+      // Visible in Health and the activity log; not a reserved namespace, so any worker may say it.
+      this.client.call('event.publish', { type: 'resources.pressure', data: { level: this.memory.level, was, worker: this.name, detail: this.memory.detail } }).catch(() => {});
+    }
+    return this.memory.level;
   }
 
   async #run(task) {
@@ -337,11 +374,15 @@ export class Worker {
           await this.client.call('task.cancelled', { id: task.id, worker_id: this.id, reason: String(ctx.signal.reason?.message || e.message || 'Cancelled.') }, { retry: true });
           outcome = 'cancelled';
         } else {
-          await this.client.call('task.fail', {
+          // Transient failures (network, sleep, outages) are retried without using an attempt;
+          // those the owner must fix are final and say what to do (recovery.js).
+          const r = taskRecovery(e, { sleptMs: ctx.sleptMs() });
+          const wait = this.retryDelay ? this.retryDelay(r) : r.retryInMs;
+          const t = await this.client.call('task.fail', {
             id: task.id, worker_id: this.id, error: String(e?.message || e).slice(0, 4000),
-            retryable: Boolean(e?.retryable), ...(e?.retryInMs ? { retry_in_ms: e.retryInMs } : {}),
+            retryable: r.retryable, transient: r.transient, kind: r.kind, ...(wait ? { retry_in_ms: wait } : {}),
           }, { retry: true });
-          outcome = 'failed';
+          outcome = t?.status === 'queued' ? 'retried' : 'failed';
         }
       } catch { outcome = 'lost'; }
     } finally {

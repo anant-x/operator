@@ -137,6 +137,25 @@ a second instance on purpose. v18: the installer opens the canonical path withou
 copies are unregistered (`lsregister -u`) and the canonical one re-registered (`lsregister -f`);
 the diagnostic report lists LaunchServices registrations for the bundle id.
 
+### C9. A task that runs while the network drops or the Mac sleeps fails for good (confirmed during stage 8, added after the plan)
+
+`Worker.#run` passed `retryable: Boolean(e?.retryable)` to `task.fail`, and only handlers that
+threw `Retryable` set it. The router's "no provider could answer" error does not, so a task that
+ran while the Wi-Fi dropped, while the Mac slept or while every provider was overloaded failed at
+once, and a retry would have used one of its attempts. An action that reached Chrome before
+Chrome disconnected was recorded as failed (the relay answered `unavailable` either way), so an
+automatic retry could have repeated a send.
+Fix: `packages/daemon-client/recovery.js` classifies each failure (transient, retryable, final);
+transient ones are retried without using an attempt, waiting twice as long each time up to 15
+minutes, at most `MAX_TRANSIENT_RETRIES` (12, about two hours) times (`tasks::fail`). Sleep is
+detected from the wall clock running ahead of the monotonic clock. The relay answers
+`interrupted` for a call that reached the browser, and the Chrome agent records such an action
+as uncertain, so the retry stops at reconciliation instead of sending again. Agents start nothing
+new under critical memory pressure and one task at a time under a warning. Health groups the
+last day's failures by kind with the owner's fix.
+Tests: `tests/unit/recovery.test.js`, `tests/integration/task-recovery.test.js`, the Rust test
+`transient_failures_keep_the_tasks_attempts_and_have_their_own_bound`.
+
 ## 2. What v18 reuses
 
 The daemon (tasks, leases, checkpoints, journal, idempotency, endpoints, halt), the supervisor's

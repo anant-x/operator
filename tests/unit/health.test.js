@@ -92,6 +92,47 @@ function world(t, over = {}) {
   return { w, engine, journal, calls, tick: (ms) => { clock += ms; }, now: () => clock };
 }
 
+test('checks: tasks — failures grouped by kind with the owner\'s fix, waiting tasks, memory pressure', () => {
+  const now = Date.now();
+  const ev = (type, task_id, data, ago = 60000) => ({ type, task_id, at: now - ago, data });
+  const facts = {
+    windowMs: 86400000,
+    pressure: { level: 'warn', detail: 'macOS memory pressure level 2' },
+    events: [
+      ev('task.completed', 't1', {}),
+      ev('task.failed', 't2', { failure_kind: 'auth', error: 'No model provider could answer: The provider rejected the API key.' }),
+      ev('task.failed', 't3', { failure_kind: 'auth', error: 'API key not valid' }, 30000),
+      ev('task.retry_scheduled', 't4', { kind: 'network', transient: true, transient_retries: 2, retry_in_ms: 60000 }),
+      ev('task.failed', 't5', { failure_kind: 'network', error: 'fetch failed ENOTFOUND', transient_retries: 12 }),
+      ev('task.retry_scheduled', 't6', { kind: 'network', transient: true, transient_retries: 1 }, 120000),
+      ev('task.completed', 't6', {}, 1000), // retried and finished: no longer waiting
+      ev('task.failed', 'old', { failure_kind: 'quota', error: 'quota' }, 3 * 86400000), // outside the window
+      ev('task.failed', 'u1', { failure_kind: 'uncertain_action', error: 'Reconcile first' }),
+    ],
+  };
+  const r = C.checkTasks(facts, { now });
+  const by = Object.fromEntries(r.issues.map((i) => [i.code, i]));
+  assert.ok(by['tasks.failed_auth'], JSON.stringify(r.issues.map((i) => i.code)));
+  assert.match(by['tasks.failed_auth'].what, /^2 tasks failed: The provider rejected the API key\.$/);
+  assert.match(by['tasks.failed_auth'].owner_action, /Connections/);
+  assert.equal(by['tasks.failed_auth'].severity, 'warning');
+  assert.deepEqual(by['tasks.failed_auth'].data.tasks.sort(), ['t2', 't3']);
+  assert.match(by['tasks.gave_up_network'].what, /gave up after waiting through 12 retries/);
+  assert.match(by['tasks.failed_uncertain_action'].owner_action, /Check the result in the application/);
+  assert.match(by['tasks.waiting'].what, /^1 task waiting to retry automatically/);
+  assert.deepEqual(by['tasks.waiting'].data.tasks, ['t4']);
+  assert.equal(by['tasks.memory_pressure'].severity, 'info');
+  assert.ok(!by['tasks.failed_quota'], 'a failure outside the window is not reported');
+  assert.equal(r.summary, '2 completed, 4 failed, 1 waiting to retry in the last 24 h');
+  assert.equal(r.status, 'degraded');
+
+  assert.equal(C.checkTasks({ events: [], pressure: { level: 'critical', detail: 'x' } }, { now }).issues[0].code, 'tasks.memory_critical');
+  const quiet = C.checkTasks({ events: [ev('task.completed', 'a', {})], pressure: { level: 'normal' } }, { now });
+  assert.deepEqual([quiet.status, quiet.issues.length, quiet.summary], ['ok', 0, '1 completed, 0 failed in the last 24 h']);
+  assert.equal(C.checkTasks({ error: 'not connected' }).status, 'unknown', 'unknown, never ok, when the history cannot be read');
+  assert.equal(C.checkTasks(null).status, 'unknown');
+});
+
 test('engine: an issue carries a diagnostic id and its next repair; a repair is verified by a fresh check', async (t) => {
   const { w, engine, journal, calls } = world(t, { chrome: { state: 'manifest_missing', what: 'Chrome cannot start Operator.' } });
   w.fix = { 'chrome.repair': (x) => { x.chrome = { state: 'connected' }; } };

@@ -103,8 +103,16 @@ export class ChromeAgent extends ToolAgent {
     this.downloads = [];
   }
 
-  call(method, params = {}) {
-    return this.ctx.client.callEndpoint(CHROME, method, params, { effect: READS.has(method) ? 'read' : 'act', timeoutMs: 120000 });
+  async call(method, params = {}) {
+    const effect = READS.has(method) ? 'read' : 'act';
+    try {
+      return await this.ctx.client.callEndpoint(CHROME, method, params, { effect, timeoutMs: 120000 });
+    } catch (e) {
+      // An action that reached Chrome before its answer was lost may have happened: it is recorded
+      // as uncertain, never as failed, so a retry of the task cannot repeat a send or a submit.
+      if (effect === 'act' && mayHaveHappened(e)) e.uncertain = true;
+      throw e;
+    }
   }
 
   /** One agent at a time acts in a tab (another task waits for it). Held until the task ends. */
@@ -281,6 +289,11 @@ export class ChromeAgent extends ToolAgent {
     const summary = `Did ${steps.length} step${steps.length === 1 ? '' : 's'} in Chrome.`;
     return { result: { summary, steps: out, downloads: this.downloads, evidence: out.map((o) => `${o.step}. ${o.output.split('\n')[0]}`).join('\n') }, verified: true };
   }
+}
+
+/** Whether a failed call to Chrome may still have done its work (it reached Chrome first). */
+export function mayHaveHappened(e) {
+  return e?.code === 'interrupted' || e?.code === 'timeout' || e?.inFlight === true;
 }
 
 /** Is the owner's Chrome connected to Operator now? */

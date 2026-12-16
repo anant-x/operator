@@ -178,7 +178,8 @@ export class DaemonClient extends EventEmitter {
     if (sock !== this.sock) return;
     const was = this.connected;
     this.connected = false;
-    for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(new DaemonError('disconnected', 'The Operator core disconnected.')); }
+    // In flight: the core may have acted on these requests before the connection dropped.
+    for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(Object.assign(new DaemonError('disconnected', 'The Operator core disconnected.'), { inFlight: true })); }
     this.pending.clear();
     this.remoteToLocal.clear();
     if (was) this.emit('disconnected');
@@ -207,7 +208,7 @@ export class DaemonClient extends EventEmitter {
       const id = this.nextId++;
       const timer = timeoutMs > 0 ? setTimeout(() => {
         this.pending.delete(id);
-        reject(new DaemonError('timeout', `${method} timed out after ${timeoutMs} ms`));
+        reject(Object.assign(new DaemonError('timeout', `${method} timed out after ${timeoutMs} ms`), { inFlight: true }));
       }, timeoutMs) : null;
       this.pending.set(id, { resolve, reject, timer });
       this.sock.write(JSON.stringify({ id, method, params }) + '\n');

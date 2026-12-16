@@ -584,6 +584,10 @@ export const DAEMON_CONTRACT = {
      "type": "number",
      "required": false
     },
+    "since_at": {
+     "type": "number",
+     "required": false
+    },
     "task_id": {
      "type": "string",
      "required": false
@@ -1897,11 +1901,19 @@ export const DAEMON_CONTRACT = {
      "type": "string",
      "required": true
     },
+    "kind": {
+     "type": "string",
+     "required": false
+    },
     "retry_in_ms": {
      "type": "number",
      "required": false
     },
     "retryable": {
+     "type": "boolean",
+     "required": false
+    },
+    "transient": {
      "type": "boolean",
      "required": false
     },

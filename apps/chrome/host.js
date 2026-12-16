@@ -273,7 +273,8 @@ export async function runHost({
     if (closed) return;
     closed = true;
     clearInterval(pairingWatch);
-    for (const c of calls.values()) { clearTimeout(c.timer); c.reject(Object.assign(Error('Chrome closed the connection.'), { code: 'unavailable' })); }
+    // These calls reached Chrome: whatever they did is unknown, not undone.
+    for (const c of calls.values()) { clearTimeout(c.timer); c.reject(Object.assign(Error('Chrome closed the connection before answering.'), { code: 'interrupted' })); }
     calls.clear();
     client?.close();
     log('Chrome closed the connection');

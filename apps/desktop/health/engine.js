@@ -41,8 +41,8 @@ export const REPAIRS = Object.freeze({
 });
 
 // Repairs run in this order, and a component waits for those it depends on.
-const ORDER = ['installation', 'core', 'agents', 'config', 'chrome', 'providers', 'updates', 'storage', 'permissions'];
-const NEEDS_CORE = new Set(['agents', 'config']);
+const ORDER = ['installation', 'core', 'agents', 'config', 'chrome', 'providers', 'tasks', 'updates', 'storage', 'permissions'];
+const NEEDS_CORE = new Set(['agents', 'config', 'tasks']);
 const TIMEOUT = { chrome: 20000, providers: 15000, installation: 20000, core: 12000 };
 
 const withTimeout = (p, ms, what) => Promise.race([Promise.resolve().then(p), new Promise((_, rej) => setTimeout(() => rej(Error(`${what} did not answer within ${Math.round(ms / 1000)} s`)), ms).unref?.())]);
@@ -61,7 +61,7 @@ export async function readJournal({ env = process.env, limit = 200 } = {}) {
 export class HealthEngine extends EventEmitter {
   /**
    * @param {object} o
-   * @param {Record<string, Function>} o.sources  install, core, chrome({deep}), providers, config, updates, disk, permissions, agentLog
+   * @param {Record<string, Function>} o.sources  install, core, tasks, chrome({deep}), providers, config, updates, disk, permissions, agentLog
    * @param {Record<string, Function>} o.actions  repair id → async (issue, {source}) → {detail?}
    * @param {() => boolean} [o.mayRepair]  false in a copy that is not the installed Operator
    */
@@ -91,7 +91,7 @@ export class HealthEngine extends EventEmitter {
   /** Runs the checks of `only` (all by default). */
   async #check({ deep = false, only = null } = {}) {
     const want = (c) => !only || only.includes(c);
-    const needCore = ['core', 'agents', 'config'].some(want);
+    const needCore = ['core', 'agents', 'config', 'tasks'].some(want);
     const core = needCore ? await this.#fact('core') : undefined;
     const results = {};
     const tasks = {
@@ -102,6 +102,7 @@ export class HealthEngine extends EventEmitter {
         const logTail = failed ? (await this.#fact('agentLog')) || [] : [];
         return C.checkAgents(core, { now: this.now(), logTail: Array.isArray(logTail) ? logTail : [] });
       },
+      tasks: async () => C.checkTasks(core?.available ? await this.#fact('tasks') : null, { now: this.now() }),
       chrome: async () => C.checkChrome(await this.#fact('chrome', { deep })),
       providers: async () => C.checkProviders(await this.#fact('providers'), { now: this.now() }),
       config: async () => C.checkConfig(core?.available ? await this.#fact('config') : null),
@@ -316,7 +317,7 @@ export class HealthEngine extends EventEmitter {
 }
 
 function sourceOf(component) {
-  return { installation: 'install', storage: 'disk', core: 'core', agents: 'core', config: 'config', chrome: 'chrome', providers: 'providers', updates: 'updates', permissions: 'permissions' }[component];
+  return { installation: 'install', storage: 'disk', core: 'core', agents: 'core', tasks: 'tasks', config: 'config', chrome: 'chrome', providers: 'providers', updates: 'updates', permissions: 'permissions' }[component];
 }
 
 function summary(rep) {

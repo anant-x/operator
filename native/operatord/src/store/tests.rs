@@ -194,6 +194,45 @@ fn retryable_failures_back_off_and_permanent_ones_cascade() {
 }
 
 #[test]
+fn transient_failures_keep_the_tasks_attempts_and_have_their_own_bound() {
+    let mut c = conn();
+    let t = ok(&mut c, tasks::create, json!({ "kind": "api", "goal": "x", "max_attempts": 2 }));
+    let id = t["id"].as_str().unwrap().to_string();
+    // The network is down for a while: each failure is retried and none uses one of the 2 attempts.
+    for n in 1..=tasks::MAX_TRANSIENT_RETRIES {
+        c.execute("UPDATE tasks SET not_before = 0 WHERE id = ?1", params![id]).unwrap();
+        assert_eq!(lease(&mut c, "w", json!({})).len(), 1);
+        let r = ok(&mut c, tasks::fail, json!({ "id": id, "worker_id": "w", "error": "getaddrinfo ENOTFOUND", "retryable": true, "transient": true, "kind": "network", "retry_in_ms": 1000 }));
+        assert_eq!(r["status"], "queued", "transient retry {n}");
+        assert_eq!(r["attempts"], 0, "attempt {n} not counted");
+    }
+    let ev = crate::store::events::list(&c, 0, &["task.retry_scheduled".to_string()], Some(id.as_str()), 100).unwrap();
+    let last = ev.last().unwrap();
+    assert_eq!(last.data["kind"], "network");
+    assert_eq!(last.data["transient_retries"], tasks::MAX_TRANSIENT_RETRIES);
+    // Each repeat waits twice as long as the one before, up to 15 minutes.
+    assert_eq!((ev[0].data["retry_in_ms"].as_i64(), ev[1].data["retry_in_ms"].as_i64(), ev[2].data["retry_in_ms"].as_i64()), (Some(1000), Some(2000), Some(4000)));
+    assert_eq!(last.data["retry_in_ms"], 15 * 60_000);
+    // The bound is reached: the next transient failure fails the task, saying why.
+    c.execute("UPDATE tasks SET not_before = 0 WHERE id = ?1", params![id]).unwrap();
+    lease(&mut c, "w", json!({}));
+    let r = ok(&mut c, tasks::fail, json!({ "id": id, "worker_id": "w", "error": "getaddrinfo ENOTFOUND", "retryable": true, "transient": true, "kind": "network" }));
+    assert_eq!(r["status"], "failed");
+    let failed = crate::store::events::list(&c, 0, &["task.failed".to_string()], Some(id.as_str()), 10).unwrap();
+    assert_eq!(failed[0].data["failure_kind"], "network");
+    assert!(failed[0].data["error"].as_str().unwrap().contains("ENOTFOUND"));
+
+    // Ordinary retryable failures still use the task's attempts.
+    let t = ok(&mut c, tasks::create, json!({ "kind": "api", "goal": "y", "max_attempts": 2 }));
+    let id = t["id"].as_str().unwrap().to_string();
+    lease(&mut c, "w", json!({}));
+    assert_eq!(ok(&mut c, tasks::fail, json!({ "id": id, "worker_id": "w", "error": "flaky", "retryable": true }))["status"], "queued");
+    c.execute("UPDATE tasks SET not_before = 0 WHERE id = ?1", params![id]).unwrap();
+    lease(&mut c, "w", json!({}));
+    assert_eq!(ok(&mut c, tasks::fail, json!({ "id": id, "worker_id": "w", "error": "flaky", "retryable": true }))["status"], "failed");
+}
+
+#[test]
 fn cancellation_cascades_and_interrupts_running_workers() {
     let mut c = conn();
     let parent = ok(&mut c, tasks::create, json!({ "kind": "api", "goal": "plan trip" }));
@@ -1154,4 +1193,17 @@ fn outcomes_separate_estimates_from_confirmed_savings_and_count_interventions() 
     assert_eq!(s["interruptions_avoided"], 3, "rule_1's two outcomes have no problem; rule_2's problem counts once");
     assert_eq!(s["autonomous_executions"], json!({ "attempted": 3, "verified": 2, "rate": 0.667 }));
     assert_eq!(s["money_saved"], 30.0, "the v15 field keeps its meaning");
+}
+
+#[test]
+fn events_can_be_listed_from_a_time() {
+    let c = conn();
+    for (at, kind) in [(1_000, "task.failed"), (2_000, "task.completed"), (3_000, "task.failed"), (4_000, "task.failed")] {
+        c.execute("INSERT INTO events (at, type, task_id, source, data) VALUES (?1, ?2, NULL, 'test', '{}')", params![at, kind]).unwrap();
+    }
+    let from = |at| crate::store::events::seq_before(&c, at).unwrap();
+    let ats = |since| crate::store::events::list(&c, since, &["task.failed".to_string()], None, 100).unwrap().iter().map(|e| e.at).collect::<Vec<_>>();
+    assert_eq!(ats(from(2_500)), vec![3_000, 4_000]);
+    assert_eq!(ats(from(0)), vec![1_000, 3_000, 4_000]);
+    assert!(ats(from(9_000)).is_empty(), "nothing after the last event");
 }

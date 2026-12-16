@@ -7,9 +7,11 @@
 //   automatic (Operator can repair it without asking), owner_action, ladder: [repair ids] }.
 // The engine adds the diagnostic id, the next repair and the recovery history.
 
-export const COMPONENTS = Object.freeze(['installation', 'core', 'agents', 'chrome', 'providers', 'config', 'updates', 'storage', 'permissions']);
+import { TASK_ADVICE } from '../../../packages/daemon-client/recovery.js';
+
+export const COMPONENTS = Object.freeze(['installation', 'core', 'agents', 'tasks', 'chrome', 'providers', 'config', 'updates', 'storage', 'permissions']);
 export const COMPONENT_LABELS = Object.freeze({
-  installation: 'Installation', core: 'Background service', agents: 'Agents', chrome: 'Chrome connection', providers: 'AI providers',
+  installation: 'Installation', core: 'Background service', agents: 'Agents', tasks: 'Tasks', chrome: 'Chrome connection', providers: 'AI providers',
   config: 'Shared settings', updates: 'Updates', storage: 'Disk space', permissions: 'macOS permissions',
 });
 
@@ -132,6 +134,77 @@ export function checkAgents(core, { now = Date.now(), logTail = [] } = {}) {
   const running = host?.status === 'running';
   const uptime = running && host.started_at ? now - host.started_at : 0;
   return { status: statusOf(issues), summary: running ? `Agent host running${uptime ? ` for ${Math.round(uptime / 60000)} min` : ''}` : issues[0]?.what || 'Not running', issues };
+}
+
+// ---- tasks: failure knowledge and resources ---------------------------------------------------
+
+// Failures a retry cannot fix, grouped by kind from the core's task.failed events (the worker
+// classifies each one, packages/daemon-client/recovery.js). Transient kinds that end up here
+// waited through every retry (about two hours) first.
+const OWNER_KINDS = new Set(['auth', 'quota', 'model_unavailable', 'budget', 'no_model', 'uncertain_action', 'not_authorized', 'context_length', 'content_policy', 'bad_request']);
+const WAIT_KINDS = new Set(['network', 'timeout', 'rate_limit', 'overloaded', 'server', 'sleep', 'chrome_disconnected', 'core_restarted']);
+
+/**
+ * @param {{events?: Array<{type:string, at:number, task_id:string, data:any}>, pressure?: {level:string, detail?:string}, windowMs?: number, error?: string}} facts
+ */
+export function checkTasks(facts, { now = Date.now() } = {}) {
+  if (!facts || facts.error) return { status: 'unknown', summary: facts?.error ? `Task history unavailable: ${facts.error}` : 'Waiting for the background service.', issues: [] };
+  const windowMs = facts.windowMs || 86400000;
+  const recent = (facts.events || []).filter((e) => e.at >= now - windowMs);
+  const issues = [];
+  // The latest event of each task says where it stands.
+  const latest = new Map();
+  for (const e of recent) if (e.task_id) latest.set(e.task_id, e);
+  const failed = [...latest.values()].filter((e) => e.type === 'task.failed');
+  const completed = [...latest.values()].filter((e) => e.type === 'task.completed').length;
+  const waiting = [...latest.values()].filter((e) => e.type === 'task.retry_scheduled' && e.data?.transient);
+  const groups = new Map();
+  for (const e of failed) {
+    const kind = e.data?.failure_kind || 'unknown';
+    const g = groups.get(kind) || { kind, tasks: [], last: e };
+    g.tasks.push(e.task_id);
+    if (e.at >= g.last.at) g.last = e;
+    groups.set(kind, g);
+  }
+  const hours = Math.round(windowMs / 3600000);
+  const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  for (const g of [...groups.values()].sort((a, b) => b.tasks.length - a.tasks.length)) {
+    const advice = TASK_ADVICE[g.kind] || TASK_ADVICE.unknown;
+    const evidence = [`${plural(g.tasks.length, 'task')} in the last ${hours} h: ${g.tasks.slice(0, 5).join(', ')}${g.tasks.length > 5 ? ', …' : ''}`, `latest: ${String(g.last.data?.error || '').slice(0, 240)}`];
+    const data = { kind: g.kind, tasks: g.tasks.slice(0, 20) };
+    if (OWNER_KINDS.has(g.kind)) {
+      issues.push(issue('tasks', `failed_${g.kind}`, ['auth', 'quota', 'budget', 'no_model', 'uncertain_action'].includes(g.kind) ? 'warning' : 'info',
+        `${plural(g.tasks.length, 'task')} failed: ${advice.what.replace(/\.$/, '')}.`, { cause: advice.what, evidence, owner_action: advice.action, automatic: false, data }));
+    } else if (WAIT_KINDS.has(g.kind)) {
+      const retries = g.last.data?.transient_retries;
+      issues.push(issue('tasks', `gave_up_${g.kind}`, 'warning', `${plural(g.tasks.length, 'task')} gave up after waiting${retries ? ` through ${retries} retries` : ''}: ${advice.what.replace(/\.$/, '').toLowerCase()}.`, {
+        cause: 'Operator retried automatically, waiting longer each time, and stopped at its limit so a task cannot wait forever.', evidence, owner_action: `${advice.action} Then retry the task${g.tasks.length === 1 ? '' : 's'} from Tasks.`, automatic: false, data,
+      }));
+    } else if (g.tasks.length >= 3) {
+      issues.push(issue('tasks', `failed_${g.kind}`, 'info', `${plural(g.tasks.length, 'task')} failed with errors Operator could not classify.`, {
+        cause: 'The same kind of failure repeated.', evidence, owner_action: TASK_ADVICE.unknown.action, automatic: false, data,
+      }));
+    }
+  }
+  if (waiting.length) {
+    const kinds = [...new Set(waiting.map((e) => e.data?.kind).filter(Boolean))];
+    issues.push(issue('tasks', 'waiting', 'info', `${plural(waiting.length, 'task')} waiting to retry automatically (${kinds.map((k) => (TASK_ADVICE[k]?.what || k).replace(/\.$/, '').toLowerCase()).join('; ')}).`, {
+      cause: 'A temporary problem interrupted them; they do not use up their attempts while they wait.', evidence: waiting.slice(0, 5).map((e) => `${e.task_id}: retry ${e.data?.transient_retries ?? '?'} in ${Math.round((e.data?.retry_in_ms || 0) / 1000)} s`), owner_action: '', automatic: true,
+      data: { tasks: waiting.map((e) => e.task_id).slice(0, 20), kinds },
+    }));
+  }
+  const p = facts.pressure;
+  if (p?.level === 'critical') {
+    issues.push(issue('tasks', 'memory_critical', 'warning', 'The Mac is critically low on memory: agents start no new tasks until it eases.', {
+      cause: 'macOS reports critical memory pressure. Running tasks continue.', evidence: [p.detail], owner_action: 'Quit apps or close Chrome tabs you do not need.', automatic: true,
+    }));
+  } else if (p?.level === 'warn') {
+    issues.push(issue('tasks', 'memory_pressure', 'info', 'The Mac is under memory pressure: agents run one task at a time until it eases.', {
+      cause: 'macOS reports memory pressure (yellow in Activity Monitor).', evidence: [p.detail], owner_action: '', automatic: true,
+    }));
+  }
+  const summary = `${completed} completed, ${failed.length} failed${waiting.length ? `, ${waiting.length} waiting to retry` : ''} in the last ${hours} h`;
+  return { status: statusOf(issues), summary, issues };
 }
 
 // ---- Chrome ----------------------------------------------------------------------------------
