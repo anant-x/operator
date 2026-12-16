@@ -7,63 +7,13 @@
 // agents working in the browser's own session without logging in again.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { createServer } from 'node:http';
-import { createHash, randomBytes } from 'node:crypto';
-import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { chromium } from 'playwright-core';
 import { startDaemon, skipWithoutDaemon, until } from '../helpers/daemon.js';
+import { PDF, sha, testSite, startChromium } from '../helpers/chrome.js';
 import { ChromeConnector } from '../../apps/chrome/install.js';
 import { EXTENSION_ID } from '../../apps/chrome/identity.js';
-
-const PDF = randomBytes(300 * 1024);
-const sha = (b) => createHash('sha256').update(b).digest('hex');
-
-export function testSite() {
-  const submitted = [];
-  const server = createServer((req, res) => {
-    const u = new URL(req.url, 'http://x');
-    const signedIn = /(?:^|;\s*)sid=student-session/.test(req.headers.cookie || '');
-    const html = (body, extra = {}) => { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', ...extra }); res.end(`<!doctype html><html><head><title>${body.title}</title></head><body>${body.html}</body></html>`); };
-    if (u.pathname === '/login') return html({ title: 'Signed in', html: '<h1>Welcome back, Student</h1>' }, { 'Set-Cookie': 'sid=student-session; Path=/; HttpOnly; SameSite=Lax' });
-    if (u.pathname === '/courses') {
-      if (!signedIn) return html({ title: 'Log in', html: '<h1>Please log in</h1><form><label>Password <input type="password" name="pw"></label><button>Log in</button></form>' });
-      return html({ title: 'Courses', html: `<h1>My courses</h1><ul><li>Assignment 1: Essay on rivers (due Friday)</li><li>Assignment 2: Lab report</li></ul>
-        <form id="f"><label for="ans">Answer</label> <input id="ans" name="answer" type="text"> <button id="go" type="submit">Submit answer</button></form><p id="out"></p>
-        <a href="/files/report.pdf">Course report</a>
-        <script>document.getElementById('f').addEventListener('submit', async (e) => { e.preventDefault();
-          const v = document.getElementById('ans').value; const r = await fetch('/submit', { method: 'POST', body: v }); document.getElementById('out').textContent = await r.text(); });</script>` });
-    }
-    if (u.pathname === '/submit' && req.method === 'POST') {
-      let body = ''; req.on('data', (c) => { body += c; }); req.on('end', () => { submitted.push({ body, signedIn }); res.end(signedIn ? `Submitted: ${body}` : 'Not signed in'); });
-      return;
-    }
-    if (u.pathname === '/files/report.pdf') {
-      if (!signedIn) { res.writeHead(403); return res.end('sign in first'); }
-      res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Length': PDF.length, 'Content-Disposition': 'attachment; filename="report.pdf"' });
-      return res.end(PDF);
-    }
-    if (u.pathname.startsWith('/page/')) return html({ title: `Page ${u.pathname.slice(6)}`, html: `<h1>Page ${u.pathname.slice(6)}</h1><button onclick="this.textContent='Done ${u.pathname.slice(6)}'">Go</button>` });
-    res.writeHead(404); res.end();
-  });
-  return { server, submitted };
-}
-
-/** Starts Chromium the way a person's Chrome runs: its own profile folder, the unpacked extension. */
-export async function startChromium({ udd, extDir, downloads }) {
-  mkdirSync(join(udd, 'Default'), { recursive: true });
-  writeFileSync(join(udd, 'Default', 'Preferences'), JSON.stringify({ download: { default_directory: downloads, prompt_for_download: false }, profile: { exit_type: 'Normal' } }));
-  const bin = process.env.OPERATOR_CHROMIUM || chromium.executablePath();
-  const args = ['--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-gpu', `--user-data-dir=${udd}`,
-    `--disable-extensions-except=${extDir}`, `--load-extension=${extDir}`, '--remote-debugging-port=0', 'about:blank'];
-  if (process.getuid?.() === 0) args.unshift('--no-sandbox');
-  const child = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
-  let err = '';
-  child.stderr.on('data', (d) => { err = (err + d).slice(-4000); });
-  return { child, get stderr() { return err; }, async stop() { if (child.exitCode === null) { const gone = new Promise((r) => child.once('exit', r)); child.kill('SIGTERM'); await Promise.race([gone, new Promise((r) => setTimeout(r, 5000))]); if (child.exitCode === null) child.kill('SIGKILL'); } } };
-}
 
 test('the app and the agents use the owner\'s Chrome through the native bridge', { timeout: 180000 }, async (t) => {
   if (skipWithoutDaemon(t)) return;

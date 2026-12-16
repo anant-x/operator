@@ -82,8 +82,10 @@ export async function startHost({ env = process.env, home = env.HOME || homedir(
     if (Object.keys(router.providers).length) workers.push(toolWorker(client, { router, home, capacity: toolCapacity, actions }));
     else notes.push('Tool agents (api, research, communication, development) need a model provider key.');
   }
+  // Browser tasks run in the owner's Chrome with any model provider (or scripted steps with none);
+  // the isolated browser and desktop agents use computer use, which needs an Anthropic key.
+  if (browser && browserCapacity > 0) workers.push(browserWorker(client, { anthropic, router, home, capacity: browserCapacity, launch, settings }));
   if (anthropic) {
-    if (browser && browserCapacity > 0) workers.push(browserWorker(client, { anthropic, router, home, capacity: browserCapacity, launch, settings }));
     if (desktop) {
       if (virtualDisplays > 0) {
         if (canRunVirtualDisplays()) pool = await DisplayPool.start(virtualDisplays);
@@ -93,8 +95,8 @@ export async function startHost({ env = process.env, home = env.HOME || homedir(
       if (pool || phys) workers.push(desktopWorker(client, { anthropic, router, home, pool, physical: phys, settings }));
       else notes.push('No display available for desktop agents.');
     }
-  } else if (browser || desktop) {
-    notes.push('Browser and desktop agents use computer use, which needs an Anthropic key.');
+  } else if (desktop) {
+    notes.push('Desktop agents and the isolated browser use computer use, which needs an Anthropic key.');
   }
 
   // Desktop awareness: local-only monitoring of the selected display (observer null disables it).
