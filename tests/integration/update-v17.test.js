@@ -8,8 +8,9 @@
 // (macOS, or xvfb-run on Linux). CI runs it in both; set OPERATOR_REQUIRE_APP=1 to fail, not skip.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startCore } from '../../apps/core/launch.js';
@@ -103,7 +104,32 @@ test('an installed v16 updates itself to v17, v17\'s own host commits it, and th
     try { return { status: readFileSync(join(paths.archive, a, 'status'), 'utf8').trim(), dir: join(paths.archive, a) }; } catch { return null; }
   };
   const launchLog = (dir) => { try { return readFileSync(join(dir, 'app.log'), 'utf8').slice(-3000); } catch { return '(no launch log)'; } };
-  const hostLog = () => { for (const f of [join(home, '.operator/logs/app.log'), join(home, 'Library/Logs/Operator/host.log')]) if (existsSync(f)) return readFileSync(f, 'utf8').slice(-4000); return '(no host log)'; };
+  const tail = (f, n = 3000) => { try { const t = readFileSync(f, 'utf8'); return `${f} (${t.length} bytes)\n${t.slice(-n)}`; } catch { return `${f}: none`; } };
+  const hostLog = () => [join(home, '.operator/logs/app.log'), join(home, 'Library/Logs/Operator/host.log')].map((f) => tail(f, 4000)).join('\n');
+  // What a failed launch looked like while it was still running (the installer stops it on rollback).
+  const run = (cmd, args, timeout = 20000) => {
+    const r = spawnSync(cmd, args, { encoding: 'utf8', timeout, env: { ...env, PATH: process.env.PATH } });
+    return `$ ${cmd} ${args.join(' ')}  [exit ${r.status}${r.signal ? ` signal ${r.signal}` : ''}${r.error ? ` ${r.error.message}` : ''}]\n${(r.stdout || '').slice(-2500)}${(r.stderr || '').slice(-1500)}`;
+  };
+  const snapshot = () => {
+    const parts = [];
+    const dirs = [paths.txn, ...(existsSync(paths.archive) ? readdirSync(paths.archive).sort().slice(-2).map((a) => join(paths.archive, a)) : [])];
+    for (const d of dirs) {
+      if (!existsSync(d)) continue;
+      parts.push(`${d}: ${readdirSync(d).map((n) => { try { return `${n}(${statSync(join(d, n)).size})`; } catch { return n; } }).join(' ')}`);
+      for (const n of ['status', 'app.log', 'app.pids']) if (existsSync(join(d, n))) parts.push(tail(join(d, n)));
+    }
+    parts.push(hostLog(), tail(join(home, '.operator/daemon/operatord.log')));
+    parts.push(run('ps', ['-axo', 'pid,ppid,stat,etime,command']).split('\n').filter((l, i) => i === 0 || /\bPID\b|opu17|Operator|shell\.js|operatord|host\.js/.test(l)).join('\n'));
+    parts.push(run(join(app, 'Contents/Helpers/node'), ['-e', 'console.log("bundled node runs", process.version)']));
+    if (MAC) {
+      parts.push(run('codesign', ['-dvv', join(app, 'Contents/Helpers/node')]), run('codesign', ['--verify', '--deep', '--strict', '-v', app]));
+      const reports = join(homedir(), 'Library/Logs/DiagnosticReports');
+      if (existsSync(reports)) for (const n of readdirSync(reports).filter((n) => /Operator|operator|node/.test(n)).slice(-3)) parts.push(tail(join(reports, n), 2500));
+      parts.push(run('log', ['show', '--last', '4m', '--style', 'compact', '--predicate', 'eventMessage CONTAINS[c] "opu17" OR eventMessage CONTAINS "Code Signature" OR eventMessage CONTAINS "CODE SIGNING"'], 60000).slice(-4000));
+    }
+    return parts.join('\n\n');
+  };
   const history = () => JSON.parse(readFileSync(paths.history, 'utf8'));
 
   // Work in flight on v16: a pending task that must still be there on v17.
@@ -118,8 +144,14 @@ test('an installed v16 updates itself to v17, v17\'s own host commits it, and th
   await restarted;
 
   // v17's native app starts, runs its host from the bundle, and the host commits the update.
-  const first = await until(() => settled(), { timeoutMs: 240000, everyMs: 500, message: 'v17 to settle the update' });
-  assert.equal(first.status, 'committed', `launch log:\n${launchLog(first.dir)}\nhost log:\n${hostLog()}`);
+  let early = null;
+  const waitStart = Date.now();
+  const first = await until(() => {
+    const s = settled();
+    if (!s && !early && Date.now() - waitStart > 60000) early = snapshot();
+    return s;
+  }, { timeoutMs: 240000, everyMs: 500, message: 'v17 to settle the update' });
+  assert.equal(first.status, 'committed', `launch log:\n${launchLog(first.dir)}\nhost log:\n${hostLog()}\n\n--- 60 s after the install, still unsettled ---\n${early || '(settled sooner)'}\n\n--- after it settled ---\n${snapshot()}`);
   v17Pids = readFileSync(join(first.dir, 'app.pids'), 'utf8').trim().split(/\s+/).map(Number).filter(Boolean);
   assert.equal(v17Pids.length, 2, 'the native app and its host recorded themselves for the installer');
   const installed = await readBundle(app);
