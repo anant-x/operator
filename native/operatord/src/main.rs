@@ -4,6 +4,7 @@
 //! paired agents on other machines over TLS.
 
 mod db;
+mod endpoints;
 mod error;
 mod params;
 mod remote;

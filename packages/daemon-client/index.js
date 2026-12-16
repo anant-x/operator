@@ -69,6 +69,7 @@ export class DaemonClient extends EventEmitter {
     this.pending = new Map();
     this.subs = new Map();      // local id -> {params, handler, remoteId, lastSeq}
     this.remoteToLocal = new Map();
+    this.endpoints = new Map(); // name -> {info, handler}: calls this client serves for others
     this.closed = false;
     this.connected = false;
     this.info = null;
@@ -136,6 +137,7 @@ export class DaemonClient extends EventEmitter {
     this.connected = true;
     // Re-establish subscriptions from the last delivered event.
     for (const [localId, s] of this.subs) await this.#subscribeRemote(localId, s);
+    for (const [name, e] of this.endpoints) await this.#send('endpoint.register', { name, info: e.info }, 10000);
     this.emit('connected', hello);
   }
 
@@ -148,6 +150,14 @@ export class DaemonClient extends EventEmitter {
       if (!s || msg.event.seq <= s.lastSeq) return;
       s.lastSeq = msg.event.seq;
       try { s.handler(msg.event); } catch (e) { this.emit('handler-error', e); }
+      return;
+    }
+    if (msg.endpoint_call) { this.#serveCall(msg.endpoint_call); return; }
+    if (msg.endpoint_notice) {
+      // Another connection registered the same endpoint (another browser profile): stop serving
+      // it here, and do not take it back on the next reconnect.
+      if (msg.endpoint_notice.state === 'replaced') this.endpoints.delete(msg.endpoint_notice.name);
+      this.emit('endpoint-notice', msg.endpoint_notice);
       return;
     }
     if (msg.id === null && msg.error) {
@@ -268,6 +278,50 @@ export class DaemonClient extends EventEmitter {
         }
       },
     };
+  }
+
+  /**
+   * Serves the calls other clients make with `endpoint.call({ name, method, params })`.
+   * `handler(method, params, { effect, role, source })` returns the result, or throws an error
+   * whose `code` (e.g. 'not_authorized') reaches the caller. Registration is renewed after every
+   * reconnect, so the endpoint comes back with the connection.
+   */
+  async serveEndpoint(name, info, handler) {
+    this.endpoints.set(name, { info, handler });
+    if (this.connected) await this.#send('endpoint.register', { name, info }, 10000);
+    return {
+      update: async (next) => {
+        const e = this.endpoints.get(name);
+        if (!e) return;
+        e.info = next;
+        if (this.connected) await this.#send('endpoint.register', { name, info: next }, 10000);
+      },
+      close: async () => {
+        this.endpoints.delete(name);
+        if (this.connected) await this.#send('endpoint.unregister', { name }, 5000).catch(() => {});
+      },
+    };
+  }
+
+  async #serveCall(c) {
+    const e = this.endpoints.get(c.name);
+    let reply;
+    try {
+      if (!e) throw Object.assign(Error('This endpoint is no longer served here.'), { code: 'unavailable' });
+      const result = await e.handler(c.method, c.params || {}, { effect: c.effect, role: c.role, source: c.source, call_id: c.call_id });
+      reply = { call_id: c.call_id, result: result ?? null };
+    } catch (err) {
+      reply = { call_id: c.call_id, error: { code: err?.code || 'failed', message: String(err?.message || err).slice(0, 2000) } };
+    }
+    await this.#send('endpoint.reply', reply, 10000).catch(() => {});
+  }
+
+  /**
+   * Calls a connected endpoint through the daemon. `effect: 'read'` for calls that only look;
+   * anything else is refused while the owner's stop is on.
+   */
+  callEndpoint(name, method, params = {}, { effect = 'act', timeoutMs = 30000 } = {}) {
+    return this.call('endpoint.call', { name, method, params, effect, timeout_ms: timeoutMs }, { timeoutMs: timeoutMs + 5000 });
   }
 
   close() {

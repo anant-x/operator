@@ -17,7 +17,9 @@ export const DAEMON_CONTRACT = {
   "objective.",
   "skill.",
   "world.",
-  "outcome."
+  "outcome.",
+  "control.",
+  "endpoint."
  ],
  "memory_types": [
   "episodic",
@@ -439,6 +441,74 @@ export const DAEMON_CONTRACT = {
   "daemon.shutdown": {
    "owner": true,
    "params": {}
+  },
+  "endpoint.call": {
+   "owner": false,
+   "params": {
+    "effect": {
+     "type": "string",
+     "required": false
+    },
+    "method": {
+     "type": "string",
+     "required": true
+    },
+    "name": {
+     "type": "string",
+     "required": true
+    },
+    "params": {
+     "type": "any",
+     "required": false
+    },
+    "timeout_ms": {
+     "type": "number",
+     "required": false
+    }
+   }
+  },
+  "endpoint.list": {
+   "owner": false,
+   "params": {}
+  },
+  "endpoint.register": {
+   "owner": false,
+   "params": {
+    "info": {
+     "type": "any",
+     "required": false
+    },
+    "name": {
+     "type": "string",
+     "required": true
+    }
+   }
+  },
+  "endpoint.reply": {
+   "owner": false,
+   "params": {
+    "call_id": {
+     "type": "number",
+     "required": false
+    },
+    "error": {
+     "type": "any",
+     "required": false
+    },
+    "result": {
+     "type": "any",
+     "required": false
+    }
+   }
+  },
+  "endpoint.unregister": {
+   "owner": false,
+   "params": {
+    "name": {
+     "type": "string",
+     "required": true
+    }
+   }
   },
   "event.list": {
    "owner": false,

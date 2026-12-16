@@ -120,6 +120,9 @@ pub struct State {
     /// The owner's global stop. While set, no task is leased, every authorization check is
     /// refused and no lock is granted, whatever an agent or model asks for. It survives restarts.
     pub halted: AtomicBool,
+    /// Clients that serve calls for others (the Chrome bridge), and the calls waiting on them.
+    pub endpoints: crate::endpoints::Endpoints,
+    pub conn_seq: AtomicU64,
 }
 
 impl State {
@@ -147,6 +150,8 @@ impl State {
             remote: Mutex::new(None),
             revoked: broadcast::channel(64).0,
             halted: AtomicBool::new(false),
+            endpoints: crate::endpoints::Endpoints::default(),
+            conn_seq: AtomicU64::new(1),
         })
     }
 
@@ -257,6 +262,7 @@ where
         let _ = write.shutdown().await;
     });
     let mut lines = Lines::new(BufReader::with_capacity(64 * 1024, read));
+    let conn = state.conn_seq.fetch_add(1, Ordering::Relaxed);
     let mut subs: HashMap<String, tokio::task::JoinHandle<()>> = HashMap::new();
     let workers_here: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let deny = |msg: &str| json!({ "id": null, "error": { "code": "unauthorized", "message": msg } }).to_string();
@@ -362,6 +368,14 @@ where
         let params = req.get("params").cloned().unwrap_or(json!({}));
         state.requests.fetch_add(1, Ordering::Relaxed);
         match method.as_str() {
+            "endpoint.register" | "endpoint.reply" | "endpoint.unregister" => {
+                let result = if device.is_some() {
+                    Err(RpcError::forbidden("a remote device cannot serve calls"))
+                } else {
+                    endpoint_session(&state, conn, &out, &source, &method, &params).await
+                };
+                let _ = out.send(reply(&id, result)).await;
+            }
             "event.subscribe" => {
                 let sub_id = format!("sub_{}", state.sub_seq.fetch_add(1, Ordering::Relaxed));
                 let p = P(&params);
@@ -422,6 +436,9 @@ where
     }
     for (_, h) in subs {
         h.abort();
+    }
+    for name in state.endpoints.connection_closed(conn) {
+        let _ = state.write("daemon", move |tx| tx.emit("endpoint.disconnected", None, json!({ "name": name }))).await;
     }
     if let Some(d) = &device {
         let (id, name) = (d.id.clone(), d.name.clone());
@@ -610,7 +627,85 @@ pub async fn dispatch_as(state: &Arc<State>, role: Role, source: &str, method: &
     if role != Role::Owner && method == "memory.merge" {
         return Err(RpcError::forbidden("memory.merge needs the owner's credentials"));
     }
+    // Calls to the owner's browser carry the caller's role, so they are answered here.
+    if method == "endpoint.call" {
+        return endpoint_call(state, role, source, params).await;
+    }
+    if method == "endpoint.list" {
+        return Ok(state.endpoints.list());
+    }
     dispatch(state, source, method, params).await
+}
+
+/// Registration and answers come from the endpoint's own connection, so they are handled with it.
+async fn endpoint_session(state: &Arc<State>, conn: u64, out: &mpsc::Sender<String>, source: &str, method: &str, params: &Value) -> R<Value> {
+    match method {
+        "endpoint.register" => endpoint_register(state, conn, out, source, params).await,
+        "endpoint.unregister" => endpoint_unregister(state, conn, source, params).await,
+        _ => endpoint_reply(state, conn, params),
+    }
+}
+
+async fn endpoint_register(state: &Arc<State>, conn: u64, out: &mpsc::Sender<String>, source: &str, params: &Value) -> R<Value> {
+    let p = P(params);
+    let name = p.str("name")?.to_string();
+    if !crate::endpoints::valid_name(&name) {
+        return Err(RpcError::bad("an endpoint name uses lowercase letters, digits, '.', '_' and '-'"));
+    }
+    let info = p.get("info").cloned().unwrap_or(json!({}));
+    if !info.is_object() || info.to_string().len() > 8192 {
+        return Err(RpcError::bad("info must be an object of at most 8 KB"));
+    }
+    let now = now_ms();
+    if let Some(old) = state.endpoints.register(&name, conn, out.clone(), info.clone(), source, now) {
+        let _ = old.send(json!({ "endpoint_notice": { "name": name, "state": "replaced" } }).to_string()).await;
+    }
+    let (n, i) = (name.clone(), info);
+    state.write(source, move |tx| tx.emit("endpoint.connected", None, json!({ "name": n, "info": i }))).await?;
+    Ok(json!({ "ok": true, "name": name, "since": now }))
+}
+
+async fn endpoint_unregister(state: &Arc<State>, conn: u64, source: &str, params: &Value) -> R<Value> {
+    let p = P(params);
+    let name = p.str("name")?.to_string();
+    let removed = state.endpoints.unregister(&name, conn);
+    if removed {
+        let n = name.clone();
+        state.write(source, move |tx| tx.emit("endpoint.disconnected", None, json!({ "name": n }))).await?;
+    }
+    Ok(json!({ "ok": removed }))
+}
+
+fn endpoint_reply(state: &Arc<State>, conn: u64, params: &Value) -> R<Value> {
+    let p = P(params);
+    let call_id = p.opt_i64("call_id").filter(|v| *v > 0).ok_or_else(|| RpcError::bad("call_id is required"))? as u64;
+    let ok = state.endpoints.reply(conn, call_id, p.get("result").cloned(), p.get("error"));
+    Ok(json!({ "ok": ok }))
+}
+
+/// A call to an endpoint (the owner's browser). While the owner's stop is on, only calls that
+/// read (`effect: "read"`) go through; anything that may change something is refused here, before
+/// it reaches the browser.
+async fn endpoint_call(state: &Arc<State>, role: Role, source: &str, params: Value) -> R<Value> {
+    let p = P(&params);
+    let name = p.str("name")?.to_string();
+    let method = p.str("method")?.to_string();
+    if !crate::endpoints::valid_method(&method) {
+        return Err(RpcError::bad("invalid endpoint method"));
+    }
+    let effect = match p.opt_str("effect").unwrap_or("act") {
+        "read" => "read",
+        _ => "act",
+    };
+    if effect == "act" && state.halted.load(Ordering::SeqCst) {
+        return Err(RpcError::new("halted", "Operator is stopped. Resume it before Operator acts in your browser."));
+    }
+    let args = p.get("params").cloned().unwrap_or(json!({}));
+    if !args.is_object() {
+        return Err(RpcError::bad("params must be an object"));
+    }
+    let timeout_ms = p.i64_or("timeout_ms", crate::endpoints::DEFAULT_TIMEOUT_MS);
+    state.endpoints.call(&name, &method, args, effect, role.name(), source, timeout_ms).await
 }
 
 pub async fn dispatch(state: &Arc<State>, source: &str, method: &str, params: Value) -> R<Value> {
@@ -828,6 +923,7 @@ async fn health(state: &Arc<State>) -> R<Value> {
         "tasks": counts, "workers": { "online": online, "list": workers }, "locks": locks, "event_seq": seq,
         "pending_approvals": approvals.as_array().map_or(0, |a| a.len()),
         "halted": state.halted.load(Ordering::SeqCst),
+        "endpoints": state.endpoints.list(),
         "processes": state.processes.lock().unwrap().values().cloned().collect::<Vec<_>>(),
         "data_dir": state.data_dir.display().to_string()
     }))
