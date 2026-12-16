@@ -4,16 +4,36 @@
 // did not write with.
 import { applyBoundary } from './boundary.js';
 import { assistantMessage, forStorage, parseJsonAnswer, parts, textOf } from './messages.js';
+import { classifyError, normalizeModel, KIND_ADVICE } from './errors.js';
+import { ModelRegistry, tierOf } from './registry.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** Errors worth trying another provider for: rate limits, overload, outages, network, timeouts. */
+/** Whether trying another provider or model can help (see errors.js for the classification). */
+const TRANSIENT = new Set(['rate_limit', 'overloaded', 'server', 'timeout', 'network']);
+
 export function isRetryable(e) {
-  const s = e?.status;
-  if (s === 408 || s === 409 || s === 425 || s === 429 || (s >= 500 && s < 600)) return true;
-  if (s === 401 || s === 403) return true; // this provider is unusable; another may work
-  const msg = String(e?.message || e?.code || e?.name || '');
-  return /fetch failed|ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|socket hang up|network|timeout|TimeoutError|overloaded/i.test(msg);
+  return classifyError(e).retry === 'other';
+}
+
+// Which failure explains an exhausted request best, for the message the owner sees.
+const KIND_RANK = ['budget', 'model_unavailable', 'auth', 'quota', 'content_policy', 'context_length', 'network', 'timeout', 'rate_limit', 'overloaded', 'server', 'bad_request', 'unknown'];
+
+/** The error thrown when no model could answer: what, why, the evidence, and what the owner can do. */
+export function exhaustedError(tried, lastError) {
+  const kinds = tried.map((t) => t.kind).filter(Boolean);
+  const kind = KIND_RANK.find((k) => kinds.includes(k)) || (lastError ? classifyError(lastError).kind : 'unknown');
+  const advice = KIND_ADVICE[kind] || KIND_ADVICE.unknown;
+  const err = new Error(`No model provider could answer: ${advice.what}${lastError ? ` (${String(lastError.message || lastError).slice(0, 200)})` : ''}`);
+  err.kind = kind;
+  err.attempts = tried;
+  err.cause = lastError;
+  err.actionable = {
+    what: advice.what, cause: lastError ? String(lastError.message || lastError).slice(0, 300) : null,
+    evidence: tried.map((t) => `${t.provider}/${t.model}: ${t.kind || 'error'}${t.status ? ` (HTTP ${t.status})` : ''}${t.error ? ` ${t.error.slice(0, 160)}` : ''}`),
+    automatic: ['rate_limit', 'overloaded', 'server', 'network', 'timeout'].includes(kind), owner_action: advice.action,
+  };
+  return err;
 }
 
 export class Router {
@@ -22,8 +42,15 @@ export class Router {
    *          prices?:Record<string,{input:number,output:number,cacheRead?:number}>}>,
    *          routes: Record<string, Array<[string,string]>>, daemon?: any, now?: ()=>number}} o
    */
-  constructor({ providers, routes, daemon = null, now = Date.now, breakerThreshold = 3, breakerMs = 60000, policy = 'quality', stats = null }) {
+  constructor({ providers, routes, daemon = null, now = Date.now, breakerThreshold = 3, breakerMs = 60000, policy = 'quality', stats = null,
+    registry = null, limits = {}, revision = null, mode = null }) {
     this.providers = providers;
+    // Per-model state that survives restarts: retired models, cool-downs, provider blocks (auth, quota).
+    this.registry = registry || new ModelRegistry({ file: null, now });
+    this.limits = limits || {};
+    this.revision = revision;   // the configuration revision these providers and routes came from
+    this.mode = mode;
+    this.announced = new Set(); // provider/model pairs whose retirement the owner was told about
     // Routing policy: 'quality' keeps each route's order (best model first); 'balanced', 'fast'
     // and 'cheap' re-rank by measured success rate, latency and cost from the daemon's metrics.
     this.policy = policy;
@@ -88,15 +115,92 @@ export class Router {
     return list.map((c, i) => [c, score(c, i)]).sort((a, b) => b[1] - a[1]).map(([c]) => c);
   }
 
+  /**
+   * Whether the provider's suggested replacement for a retired model may be used without asking:
+   * it must be offered to this account (when the list is known), and not cost more than the
+   * retired model (by published prices, else by model tier), unless the owner allowed paid
+   * fallbacks. Never silently moves to a more expensive model.
+   */
+  replacementFor(provider, model, replacement) {
+    const repl = normalizeModel(replacement || '');
+    if (!repl || repl === normalizeModel(model)) return { use: false, reason: 'no replacement named' };
+    if (this.registry.blocked(provider, repl)) return { use: false, model: repl, reason: 'the replacement is unavailable too' };
+    const listed = this.registry.listed(provider);
+    if (listed && !listed.includes(repl)) return { use: false, model: repl, reason: 'the replacement is not offered to this account' };
+    if (this.providers[provider]?.trust === 'local') return { use: true, model: repl, reason: 'local model' };
+    const a = this.price(provider, model), b = this.price(provider, repl);
+    let cheaper = null;
+    if (a?.input != null && b?.input != null) cheaper = b.input <= a.input && (b.output ?? 0) <= (a.output ?? Infinity);
+    else { const ta = tierOf(model), tb = tierOf(repl); if (ta != null && tb != null) cheaper = tb <= ta; }
+    if (cheaper === true) return { use: true, model: repl, reason: 'not more expensive than the retired model' };
+    if (this.limits.paid_fallback === 'allow') return { use: true, model: repl, reason: 'paid fallbacks are allowed' };
+    return { use: false, model: repl, ask: this.limits.paid_fallback !== 'never', reason: cheaper === false ? 'the replacement costs more' : 'the replacement\'s price is unknown' };
+  }
+
+  /** A route entry as it can be used now: itself, its accepted replacement, or null (blocked). */
+  usable(provider, model) {
+    const b = this.registry.blocked(provider, model);
+    if (!b) return [provider, model];
+    if (b.kind === 'model_unavailable' && b.replacement) {
+      const r = this.replacementFor(provider, model, b.replacement);
+      if (r.use && !this.registry.blocked(provider, r.model)) return [provider, r.model, { replaced: model }];
+    }
+    // A short transient cooldown (rate limit, overload, timeout) only moves the model to the back
+    // of the queue: with one provider configured, waiting out a blip beats failing the task.
+    // A retired model, a refused key and a spent quota are skipped.
+    if (TRANSIENT.has(b.kind) && b.until) return [provider, model, { cooling: b.until }];
+    return null;
+  }
+
   /** Candidate [provider, model] pairs for a request, in order. */
   candidates({ route = 'reasoning', prefer, exclude = [], needsVision = false, needsTools = false } = {}) {
     let list = this.rank([...(this.routes[route] || this.routes.reasoning || [])]);
     if (prefer) list.sort((a, b) => (b[0] === prefer) - (a[0] === prefer));
     list = list.filter(([p]) => this.providers[p] && !exclude.includes(p));
-    if (needsVision) list = list.filter(([p, m]) => this.providers[p].images !== false && (this.price(p, m)?.vision ?? true));
-    if (needsTools) list = list.filter(([p]) => this.providers[p].tools !== false);
+    if (needsVision) list = list.filter(([p, m]) => this.providers[p].images !== false && (this.price(p, m)?.vision ?? true) && this.registry.entry(p, m)?.capabilities?.vision !== false);
+    if (needsTools) list = list.filter(([p, m]) => this.providers[p].tools !== false && this.registry.entry(p, m)?.capabilities?.tools !== false);
+    // Retired models, providers whose key was refused or whose quota is spent, and models cooling
+    // down are skipped (a retired model with an acceptable replacement is swapped for it).
+    const seen = new Set();
+    list = list.map(([p, m]) => this.usable(p, m)).filter((c) => c && !seen.has(`${c[0]}/${c[1]}`) && seen.add(`${c[0]}/${c[1]}`));
+    list = [...list.filter((c) => !c[2]?.cooling), ...list.filter((c) => c[2]?.cooling).sort((a, b) => a[2].cooling - b[2].cooling)];
     const open = list.filter(([p]) => this.available(p));
-    return open.length ? open : list; // when every breaker is open, still try rather than fail outright
+    return open.length ? open : list; // when every transient breaker is open, still try rather than fail outright
+  }
+
+  /** Spend this month from the daemon's metrics (cached for five minutes). */
+  async monthSpend() {
+    if (!this.daemon) return 0;
+    if (this.spend && this.now() - this.spend.at < 300000) return this.spend.usd;
+    const d = new Date(this.now());
+    const since = new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+    const s = await this.daemon.call('metrics.summary', { since }).catch(() => null);
+    const usd = Object.values(s?.providers || {}).reduce((sum, x) => sum + (Number(x.cost_usd) || 0), 0);
+    this.spend = { at: this.now(), usd };
+    return usd;
+  }
+
+  /** Applies a rebuilt router's providers, routes and settings in place (live configuration reload). */
+  adopt(next) {
+    for (const k of ['providers', 'routes', 'policy', 'limits', 'revision', 'mode']) this[k] = next[k];
+    if (next.registry && next.registry !== this.registry) this.registry = next.registry;
+    this.health.clear(); // a new key or setting deserves a fresh chance
+    this.stats = next.stats ?? this.stats;
+    return this;
+  }
+
+  /** A router frozen at the current configuration revision, for one task (shares model state). */
+  pin() {
+    const r = new Router({ providers: this.providers, routes: this.routes, daemon: this.daemon, now: this.now, breakerThreshold: this.breakerThreshold,
+      breakerMs: this.breakerMs, policy: this.policy, stats: this.stats, registry: this.registry, limits: this.limits, revision: this.revision, mode: this.mode });
+    r.health = this.health;
+    r.announced = this.announced;
+    return r;
+  }
+
+  async #announce(type, data) {
+    if (!this.daemon) return;
+    await this.daemon.call('event.publish', { type, data }).catch(() => {});
   }
 
   /**
@@ -110,7 +214,18 @@ export class Router {
     const tried = [];
     let lastError;
     if (this.policy !== 'quality') this.refreshStats().catch(() => {});
-    for (const [provider, model] of this.candidates({ route, prefer, exclude, needsVision, needsTools: Boolean(tools?.length) })) {
+    let queue = this.candidates({ route, prefer, exclude, needsVision, needsTools: Boolean(tools?.length) });
+    // Over the monthly limit, only models that cost nothing per call remain (local, the owner's own CLI tools).
+    if (this.limits.monthly_usd && await this.monthSpend() >= this.limits.monthly_usd) {
+      queue = queue.filter(([p]) => this.providers[p].trust === 'local' || this.providers[p].vendor);
+      if (!queue.length) {
+        tried.push({ provider: '-', model: '-', kind: 'budget', error: `$${(this.spend?.usd ?? 0).toFixed(2)} of $${this.limits.monthly_usd} spent this month` });
+        throw exhaustedError(tried, new Error(`The monthly limit of $${this.limits.monthly_usd} for paid models is reached.`));
+      }
+    }
+    if (!queue.length) throw exhaustedError(tried, new Error('Every configured model is unavailable (retired, refused or cooling down).'));
+    for (let qi = 0; qi < queue.length; qi++) {
+      const [provider, model, note] = queue[qi];
       const cfg = this.providers[provider];
       let safe;
       try { safe = applyBoundary(messages, { trust: cfg.trust || 'public', sensitivity, images: cfg.images !== false }); }
@@ -119,10 +234,15 @@ export class Router {
       try {
         const response = await cfg.adapter.chat({ model, system, messages: safe.messages, tools, maxTokens, effort, signal });
         const latencyMs = this.now() - started;
+        // Which provider made each tool call, so a later fallback to another provider can tell its
+        // own calls (sent back natively) from foreign ones.
+        for (const c of response.toolCalls || []) c.origin ??= provider;
         const costUsd = this.cost(provider, response.model || model, response.usage || {});
         this.#ok(provider);
-        await this.#record({ provider, model: response.model || model, latencyMs, costUsd, usage: response.usage, ok: true, taskId, route });
-        const out = { ...response, provider, model: response.model || model, latencyMs, costUsd, attempts: [...tried, { provider, model, ok: true }], redacted: safe.report };
+        this.registry.noteSuccess(provider, model, latencyMs);
+        await this.#record({ provider, model: response.model || model, latencyMs, costUsd, usage: response.usage, ok: true, taskId, route, replaced: note?.replaced });
+        const out = { ...response, provider, model: response.model || model, latencyMs, costUsd, attempts: [...tried, { provider, model, ok: true }], redacted: safe.report,
+          revision: this.revision, ...(note?.replaced ? { replacedFrom: note.replaced } : {}) };
         if (conversationId !== undefined && persist && this.daemon) {
           const last = messages.at(-1);
           const r = await this.daemon.call('conversation.append', {
@@ -138,25 +258,37 @@ export class Router {
       } catch (e) {
         if (signal?.aborted) throw e;
         const latencyMs = this.now() - started;
-        tried.push({ provider, model, error: String(e.message || e).slice(0, 300), status: e.status });
-        await this.#record({ provider, model, latencyMs, costUsd: null, ok: false, taskId, route, error: e.message });
+        const c = this.registry.noteFailure(provider, model, classifyError(e));
+        tried.push({ provider, model, error: String(e.message || e).slice(0, 300), status: e.status, kind: c.kind });
+        await this.#record({ provider, model, latencyMs, costUsd: null, ok: false, taskId, route, error: e.message, kind: c.kind });
         lastError = e;
-        if (!isRetryable(e)) throw Object.assign(e, { attempts: tried });
-        this.#fail(provider);
+        if (c.retry === 'never') throw Object.assign(e, { attempts: tried, kind: c.kind });
+        if (c.kind === 'model_unavailable') {
+          // Never asked again until the provider lists it again; its own suggested replacement
+          // is tried right away when it is acceptable, otherwise the owner is asked.
+          const r = this.replacementFor(provider, model, c.replacement);
+          if (r.use && !queue.some(([p, m]) => p === provider && m === r.model)) queue.splice(qi + 1, 0, [provider, r.model, { replaced: model }]);
+          const key = `${provider}/${normalizeModel(model)}`;
+          if (!this.announced.has(key)) {
+            this.announced.add(key);
+            await this.#announce('provider.model_unavailable', { provider, model: normalizeModel(model), replacement: r.model || c.replacement || null, used: Boolean(r.use),
+              ask: Boolean(r.ask), reason: r.reason, message: c.message.slice(0, 300), revision: this.revision });
+          }
+        } else if (c.kind === 'auth' || c.kind === 'quota') {
+          await this.#announce('provider.unusable', { provider, kind: c.kind, message: c.message.slice(0, 300) });
+        } else if (TRANSIENT.has(c.kind)) this.#fail(provider); // the provider's circuit breaker counts every transient failure
         await sleep(50);
       }
     }
-    const err = new Error(`No model provider could answer${lastError ? ': ' + lastError.message : ''}.`);
-    err.attempts = tried;
-    err.cause = lastError;
-    throw err;
+    throw exhaustedError(tried, lastError);
   }
 
-  async #record({ provider, model, latencyMs, costUsd, usage = {}, ok, taskId, route, error }) {
+  async #record({ provider, model, latencyMs, costUsd, usage = {}, ok, taskId, route, error, kind, replaced }) {
     if (!this.daemon) return;
     await this.daemon.call('metrics.record', {
       kind: 'model_call', provider, model, task_id: taskId, latency_ms: latencyMs, cost_usd: costUsd,
-      input_tokens: usage.inputTokens, output_tokens: usage.outputTokens, ok, data: { route, ...(error ? { error: String(error).slice(0, 300) } : {}) },
+      input_tokens: usage.inputTokens, output_tokens: usage.outputTokens, ok,
+      data: { route, revision: this.revision, ...(error ? { error: String(error).slice(0, 300), kind } : {}), ...(replaced ? { replaced_from: replaced } : {}) },
     }).catch(() => {});
   }
 

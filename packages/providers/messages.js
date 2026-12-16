@@ -3,7 +3,9 @@
 //   { role: 'user' | 'assistant' | 'tool', content: string | Part[], native?: {provider, content} }
 //   Part = {type:'text', text}
 //        | {type:'image', mediaType, data}                 (base64)
-//        | {type:'tool_call', id, name, input}             (assistant)
+//        | {type:'tool_call', id, name, input, origin?, providerId?, signature?}  (assistant)
+//          origin: the provider that made the call; providerId: the id came from the provider;
+//          signature: Gemini's thoughtSignature, which must go back with the call
 //        | {type:'tool_result', id, name, content, isError} (tool / user)
 //
 // `native` keeps a provider's exact response blocks (for example thinking blocks), so a
@@ -46,7 +48,10 @@ export function forStorage(message, maxText = 20000) {
 export function assistantMessage(response) {
   const content = [];
   if (response.text) content.push({ type: 'text', text: response.text });
-  for (const c of response.toolCalls || []) content.push({ type: 'tool_call', id: c.id, name: c.name, input: c.input });
+  for (const c of response.toolCalls || []) {
+    content.push({ type: 'tool_call', id: c.id, name: c.name, input: c.input,
+      ...(c.origin ? { origin: c.origin } : {}), ...(c.providerId ? { providerId: true } : {}), ...(c.signature ? { signature: c.signature } : {}) });
+  }
   return { role: 'assistant', content, ...(response.native ? { native: response.native } : {}) };
 }
 

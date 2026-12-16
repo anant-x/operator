@@ -3,7 +3,21 @@
 import { alternate, parts } from './messages.js';
 
 export class HttpError extends Error {
-  constructor(status, message, provider) { super(message); this.status = status; this.provider = provider; this.name = 'HttpError'; }
+  /** `code` is the provider's own error code (insufficient_quota, NOT_FOUND…); `retryAfterMs` from Retry-After. */
+  constructor(status, message, provider, { code = null, retryAfterMs = null } = {}) {
+    super(message);
+    Object.assign(this, { status, provider, code, retryAfterMs, name: 'HttpError' });
+  }
+}
+
+/** Retry-After as milliseconds (seconds or an HTTP date), or null. */
+export function retryAfter(headers) {
+  const v = headers?.get?.('retry-after');
+  if (!v) return null;
+  const n = Number(v);
+  if (Number.isFinite(n)) return Math.max(0, n * 1000);
+  const t = Date.parse(v);
+  return Number.isFinite(t) ? Math.max(0, t - Date.now()) : null;
 }
 
 function toOpenAI(messages, system) {
@@ -55,7 +69,11 @@ export function openaiAdapter({ apiKey, baseURL = 'https://api.openai.com/v1', n
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
       const json = await res.json().catch(() => ({}));
-      if (!res.ok) throw new HttpError(res.status, json?.error?.message || `${name} returned ${res.status}`, name);
+      if (!res.ok) {
+        const err = json?.error;
+        const message = typeof err === 'string' ? err : err?.message || json?.message || `${name} returned ${res.status}`;
+        throw new HttpError(res.status, message, name, { code: (typeof err === 'object' && (err?.code || err?.type)) || null, retryAfterMs: retryAfter(res.headers) });
+      }
       const choice = json.choices?.[0] || {};
       const msg = choice.message || {};
       const toolCalls = (msg.tool_calls || []).map((c) => {

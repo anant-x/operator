@@ -29,7 +29,8 @@ import { ResourceSampler, onBattery } from './shell/resources.js';
 import { buildReceipt } from './shell/receipts.js';
 import { classify, submit, ROUTES } from './shell/command.js';
 import { AppSettings, modeEnv } from './shell/settings.js';
-import { readProviderConfig, configureProviders } from './shell/providers.js';
+import { readProviderConfig, configureProviders, migrateProviderConfig } from './shell/providers.js';
+import { providerStatus, discoverProviders, probeProvider, MODEL_PROVIDERS } from './shell/providerStatus.js';
 import { servers as mcpServers, mcp } from './core/mcp.js';
 import { transcribe, speak } from './shell/voice.js';
 import { BrowserProfiles } from './shell/profiles.js';
@@ -110,6 +111,12 @@ export async function runShell({
   try {
     core = coreRef.current = await startCore({ env: coreEnv(), spec: hostSpec({ env: coreEnv() }), log, mayOwn: installState?.mayOwn ?? true }).catch((e) => ({ available: false, reason: e.message }));
     if (!core.available) log('Operator core not started: ' + core.reason);
+    else if (core.mayOwn !== false) {
+      // v18: providers.json becomes the daemon's versioned configuration (once; the file stays as a mirror).
+      await migrateProviderConfig(core.owner, join(operatorHome, 'providers.json'))
+        .then((m) => { if (m.migrated) log(`Model settings moved into the shared configuration (revision ${m.revision}).`); })
+        .catch((e) => log('Model settings migration: ' + e.message));
+    }
   } catch (e) {
     if (verify) await updates.updater.failLaunch(verify, e);
     throw e;
@@ -203,8 +210,16 @@ export async function runShell({
   };
   let subscription = null;
   if (core?.available) {
-    subscription = await core.owner.subscribe({ types: ['task.', 'approval.', 'control.', 'problem.', 'item.', 'host.', 'automation.', 'intel.answer', 'notification.requested', 'worker.', 'outcome.', 'endpoint.', 'chrome.'] }, (e) => {
+    subscription = await core.owner.subscribe({ types: ['task.', 'approval.', 'control.', 'problem.', 'item.', 'host.', 'automation.', 'intel.answer', 'notification.requested', 'worker.', 'outcome.', 'endpoint.', 'chrome.', 'provider.', 'providers.', 'config.'] }, (e) => {
       event('core', e);
+      // A retired model or a refused key: the owner hears it once, with what to do.
+      if (e.type === 'provider.model_unavailable' && !e.data?.used) {
+        shell('notify', { title: `${e.data?.model || 'A model'} is no longer available`, focus: 'connections',
+          body: e.data?.replacement ? `${e.data.provider} suggests ${e.data.replacement}${e.data.ask ? ', which may cost more. Choose it in Connections to use it.' : '.'}` : 'Choose another model in Connections.' });
+      } else if (e.type === 'provider.unusable') {
+        shell('notify', { title: `${PROVIDER_LABELS[e.data?.provider] || e.data?.provider || 'A provider'} refused the request`, focus: 'connections',
+          body: e.data?.kind === 'auth' ? 'The API key was refused. Replace it in Connections.' : 'The account has no quota or credit left. Check billing with the provider.' });
+      }
       if (e.type === 'notification.requested') shell('notify', { title: e.data?.title || 'Operator', body: e.data?.body || '' });
       else if (e.type === 'approval.requested' && settings.value.notifyApprovals) shell('notify', { title: 'Operator needs your approval', body: String(e.data?.summary || '').slice(0, 200), focus: 'approvals' });
       else if (e.type === 'task.failed' && settings.value.notifyFailures && e.data?.final !== false) shell('notify', { title: 'A task failed', body: String(e.data?.error || e.data?.goal || '').slice(0, 200) });
@@ -357,20 +372,33 @@ export async function runShell({
       if (k.length < 16 || k.length > 400 || /\s/.test(k)) throw Error('That does not look like an API key.');
       if (KEY_SHAPE[provider] && !KEY_SHAPE[provider].test(k)) throw Error(`That does not look like a ${PROVIDER_LABELS[provider] || provider} key.`);
       await writeSecret(provider, k, { platform });
-      await restartAgents();
+      await keysChanged(provider);
       return { ok: true, source: 'keychain' };
     },
     'providers.removeKey': async ({ provider } = {}) => {
       if (!KEY_PROVIDERS.includes(provider)) throw Error('Unknown provider.');
       await deleteSecret(provider, { platform });
-      await restartAgents();
+      await keysChanged(provider);
       return { ok: true, source: await keySource(provider, { env }) };
     },
-    'providers.config': () => readProviderConfig(join(operatorHome, 'providers.json')),
+    'providers.config': () => readProviderConfig(join(operatorHome, 'providers.json'), { owner: ownerOrNull() }),
     'providers.configure': async (patch = {}) => {
-      const next = await configureProviders(join(operatorHome, 'providers.json'), patch);
-      await restartAgents();
+      const next = await configureProviders(join(operatorHome, 'providers.json'), patch, { owner: ownerOrNull() });
+      // The agent host reloads on config.changed; only the file-only path (no daemon) needs a restart.
+      if (next.source !== 'daemon') await restartAgents();
       return next;
+    },
+    // Provider cards: key / reachable / authenticated / model available / model capable, kept apart.
+    'providers.status': () => providerStatus({ env, operatorHome, owner: ownerOrNull() }),
+    // Fresh model lists (free list requests, no model calls).
+    'providers.discover': ({ provider } = {}) => {
+      if (provider && !MODEL_PROVIDERS.includes(provider) && provider !== 'local') throw Error('Unknown provider.');
+      return discoverProviders({ env, operatorHome, owner: ownerOrNull(), only: provider ? [provider] : null });
+    },
+    // One tiny real request (a fraction of a cent on paid providers), only when the owner presses Test.
+    'providers.test': ({ provider, model } = {}) => {
+      if (!MODEL_PROVIDERS.includes(provider) && provider !== 'local') throw Error('Unknown provider.');
+      return probeProvider({ env, operatorHome, owner: ownerOrNull(), provider, model: model ? String(model).slice(0, 120) : null });
     },
     // Local MCP servers the owner configured in ~/.operator/mcp.json (AI Council, for one, can be
     // added there). Listing a server's tools starts it once with no keys in its environment.
@@ -429,6 +457,17 @@ export async function runShell({
       }
     },
   };
+
+  function ownerOrNull() { return core?.available ? core.owner : null; }
+
+  // A key was added or removed: the agent host rebuilds its router (no restart) and gives the
+  // provider a fresh chance. Computer-use agents hold an Anthropic client made at start, so an
+  // Anthropic key change still restarts the agents (running tasks resume from their checkpoints).
+  async function keysChanged(provider) {
+    if (!core?.available) return;
+    await core.owner.call('event.publish', { type: 'providers.keys_changed', data: { provider } }).catch(() => {});
+    if (provider === 'anthropic') await restartAgents();
+  }
 
   async function restartAgents() {
     if (!core?.available) return;

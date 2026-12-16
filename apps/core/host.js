@@ -13,7 +13,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { homedir } from 'node:os';
 import { isMain } from './entry.js';
 import { connect, ensureDaemon } from '../../packages/daemon-client/index.js';
-import { createRouter, redactText, resolveKey } from '../../packages/providers/index.js';
+import { createRouter, redactText, resolveKey, resolveKeys, discoverModels, readDaemonConfig, toRouterConfig } from '../../packages/providers/index.js';
 import { canRunVirtualDisplays, DisplayPool } from './displays.js';
 import { migrateDesktopMemory } from './knowledge.js';
 import { browserWorker, desktopWorker, physicalDisplay, toolWorker } from './workers.js';
@@ -57,6 +57,7 @@ export async function startHost({ env = process.env, home = env.HOME || homedir(
     } finally { owner.close(); }
   } catch (e) { log('Memory migration skipped: ' + e.message); }
 
+  const ownRouter = !router;
   router ??= await createRouter({ daemon: client, env });
   if (anthropic === undefined) {
     const key = await resolveKey('anthropic', { env });
@@ -146,16 +147,68 @@ export async function startHost({ env = process.env, home = env.HOME || homedir(
   setPaused(Boolean((await client.call('control.status').catch(() => null))?.halted));
   const controlSub = await client.subscribe({ types: ['control.'] }, (e) => setPaused(e.type === 'control.halted')).catch(() => null);
 
+  // Live configuration: a changed model, routing mode, limit or key applies to the next task
+  // without restarting anything. Rebuilt from the daemon's configuration (the same source the app
+  // and the Chrome extension use); model state (retired models, refused keys) carries over.
+  let reloading = null, again = false;
+  const reload = (why) => {
+    if (reloading) { again = true; return reloading; }
+    reloading = (async () => {
+      do {
+        again = false;
+        try {
+          const next = await createRouter({ daemon: client, env, registry: router.registry });
+          router.adopt(next);
+          if (tool && !workers.some((w) => w.name === 'tool-agents') && Object.keys(router.providers).length) {
+            const w = toolWorker(client, { router, home, capacity: toolCapacity, actions });
+            workers.push(w);
+            await w.start();
+          }
+          await client.call('event.publish', { type: 'host.config_applied', data: { why, revision: router.revision, mode: router.mode, providers: Object.keys(router.providers) } }).catch(() => {});
+          log(`Configuration applied (${why}${router.revision != null ? `, revision ${router.revision}` : ''}).`);
+        } catch (e) {
+          log('Configuration reload failed: ' + e.message);
+          await client.call('event.publish', { type: 'host.config_failed', data: { why, error: String(e.message).slice(0, 300) } }).catch(() => {});
+        }
+      } while (again);
+    })().finally(() => { reloading = null; });
+    return reloading;
+  };
+  // The app asks for fresh model lists and reports probes here: this process owns the registry file.
+  const discoverFor = async (data) => {
+    const doc = await readDaemonConfig(client);
+    const results = await discoverModels({ registry: router.registry, keys: await resolveKeys({ env }), cfg: doc ? toRouterConfig(doc.config) : {}, env, force: true, only: Array.isArray(data?.only) ? data.only : null, ...(fetchImpl ? { fetchImpl } : {}) });
+    await client.call('event.publish', { type: 'providers.discovered', data: { id: data?.id || null, results } }).catch(() => {});
+    reload('providers.discovered');
+  };
+  const onProviderEvent = (e) => {
+    const d = e.data || {};
+    if (e.type === 'config.changed') return reload(e.type);
+    if (e.type === 'providers.keys_changed') { if (d.provider) router.registry.clearProvider(String(d.provider)); return reload(e.type); }
+    if (e.type === 'providers.discover_requested') return discoverFor(d).catch((err) => log('Model discovery failed: ' + err.message));
+    if (e.type === 'providers.probed' && d.provider && d.model) {
+      if (d.ok) router.registry.noteSuccess(d.provider, d.model, d.latency_ms ?? null);
+      else if (d.kind) router.registry.noteFailure(d.provider, d.model, { kind: d.kind, status: d.status ?? null, message: String(d.message || ''), replacement: d.replacement || null,
+        scope: d.kind === 'model_unavailable' ? 'model' : ['auth', 'quota'].includes(d.kind) ? 'provider' : 'request', cooldownMs: d.kind === 'auth' ? 6 * 3600000 : d.kind === 'quota' ? 3600000 : null });
+    }
+    return null;
+  };
+  const configSub = ownRouter && typeof router.adopt === 'function'
+    ? await client.subscribe({ types: ['config.changed', 'providers.keys_changed', 'providers.discover_requested', 'providers.probed'] }, onProviderEvent).catch(() => null)
+    : null;
+
   const summary = workers.map((w) => ({ name: w.name, kinds: w.kinds, capacity: w.capacity, capabilities: w.capabilities }));
   await client.call('event.publish', { type: 'host.started', data: { pid: process.pid, workers: summary, providers: Object.keys(router.providers), notes, connectors: engine ? engine.connectors.map((c) => c.name) : null, intelligence: intel ? intel.modules.map((m) => m.name) : null, awareness: monitor ? { interval_ms: monitor.intervalMs, ...(monitor.observer.capabilities || {}) } : null } }).catch(() => {});
 
   let stopped = false;
   return {
-    client, router, workers, pool, notes, anthropic, monitor, engine, intelligence: intel, actions, scheduler,
+    client, router, workers, pool, notes, anthropic, monitor, engine, intelligence: intel, actions, scheduler, reload,
     async stop({ graceMs = 10000 } = {}) {
       if (stopped) return;
       stopped = true;
       controlSub?.close().catch(() => {});
+      configSub?.close().catch(() => {});
+      await reloading?.catch(() => {});
       scheduler?.stop();
       monitor?.stop();
       await intel?.stop();

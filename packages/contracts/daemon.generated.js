@@ -19,7 +19,8 @@ export const DAEMON_CONTRACT = {
   "world.",
   "outcome.",
   "control.",
-  "endpoint."
+  "endpoint.",
+  "config."
  ],
  "memory_types": [
   "episodic",
@@ -313,6 +314,31 @@ export const DAEMON_CONTRACT = {
    "params": {
     "now": {
      "type": "number",
+     "required": false
+    }
+   }
+  },
+  "config.get": {
+   "owner": false,
+   "params": {}
+  },
+  "config.history": {
+   "owner": true,
+   "params": {}
+  },
+  "config.set": {
+   "owner": true,
+   "params": {
+    "base_revision": {
+     "type": "number",
+     "required": false
+    },
+    "by": {
+     "type": "string",
+     "required": false
+    },
+    "patch": {
+     "type": "any",
      "required": false
     }
    }

@@ -9,7 +9,7 @@ use crate::db::{Db, Event, Tx};
 use crate::error::{RpcError, R};
 use crate::params::P;
 use crate::store::remote::{self, Device};
-use crate::store::{authz, automation, connectors, events, intel, items, journal, locks, memory, misc, tasks, workers, world};
+use crate::store::{authz, automation, config, connectors, events, intel, items, journal, locks, memory, misc, tasks, workers, world};
 use crate::util::{ct_eq, now_ms, PROTOCOL, VERSION};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -639,6 +639,8 @@ pub const OWNER_ONLY: &[&str] = &[
     "control.resume",
     "app.register",
     "daemon.safe_mode",
+    "config.set",
+    "config.history",
 ];
 
 pub async fn dispatch_as(state: &Arc<State>, role: Role, source: &str, method: &str, mut params: Value) -> R<Value> {
@@ -935,6 +937,9 @@ pub async fn dispatch(state: &Arc<State>, source: &str, method: &str, params: Va
         "conversation.list" => read!(state, params, misc::conversation_list),
         "kv.get" => read!(state, params, misc::kv_read),
         "kv.set" => write!(state, source, params, misc::kv_write),
+        "config.get" => read!(state, params, config::get),
+        "config.set" => write!(state, source, params, config::set),
+        "config.history" => read!(state, params, config::history),
         // remote devices
         "remote.pair" => {
             let info = state.remote.lock().unwrap().clone();
