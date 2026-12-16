@@ -8,7 +8,7 @@ import { startHarness } from './harness.mjs';
 
 const out = process.argv[2] || '/tmp/operator-screens';
 mkdirSync(out, { recursive: true });
-const SECTIONS = ['overview', 'command', 'autopilot', 'agents', 'automations', 'life', 'knowledge', 'skills', 'connections', 'activity', 'settings'];
+const SECTIONS = ['overview', 'command', 'autopilot', 'agents', 'automations', 'life', 'knowledge', 'skills', 'connections', 'health', 'activity', 'settings'];
 const SIZES = (process.env.SIZES || '1440x900,1100x720,880x600').split(',').map((s) => s.split('x').map(Number));
 
 const h = await startHarness();

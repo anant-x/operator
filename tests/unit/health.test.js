@@ -55,6 +55,12 @@ test('checks: agents, Chrome, providers, config, updates, disk, permissions', ()
   assert.equal(C.checkProviders({ providers: [{ id: 'gemini', label: 'Gemini', key: 'missing' }] }).issues[0].code, 'providers.none');
   const auth = C.checkProviders({ providers: [{ id: 'gemini', label: 'Gemini', key: 'configured', key_source: 'keychain', discovered_at: Date.now(), problem: { kind: 'auth', what: 'The key was refused.', action: 'Replace it.' } }] });
   assert.deepEqual(auth.issues.map((i) => i.code), ['providers.none_usable', 'providers.gemini.auth']);
+  // A failed model-list read is an object in the registry; the issue's cause must be text (it showed "[object Object]").
+  const unreachable = C.checkProviders({ providers: [{ id: 'openai', label: 'OpenAI', key: 'configured', reachable: 'failed', discovery_error: { kind: 'network', message: 'fetch failed', status: null, at: 1 }, problem: { kind: 'network', what: 'Operator could not reach the provider.' } }] });
+  const net = unreachable.issues.find((i) => i.code === 'providers.openai.network');
+  assert.equal(net.cause, 'fetch failed');
+  const refused = C.checkProviders({ providers: [{ id: 'openai', label: 'OpenAI', key: 'configured', discovery_error: { kind: 'auth', message: 'invalid key', status: 401 }, problem: { kind: 'auth', what: 'The key was refused.' } }] });
+  assert.equal(refused.issues.find((i) => i.code === 'providers.openai.auth').cause, 'invalid key (HTTP 401)');
   const fresh = C.checkProviders({ providers: [{ id: 'openai', label: 'OpenAI', key: 'configured', discovered_at: null }] });
   assert.equal(fresh.issues[0].code, 'providers.openai.not_discovered');
   assert.deepEqual(fresh.issues[0].ladder, ['providers.discover']);

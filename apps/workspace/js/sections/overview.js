@@ -1,6 +1,7 @@
 // Overview: what Operator is doing right now (the orbit), what needs the owner, and what the last
 // day produced, measured. Every figure comes from the daemon or the host's process sampler.
 import { el, fill, btn, chip, row, empty, figure, section, act, when, money, pct, plural, clip, KIND, STATUS_TEXT, STATUS_TONE, spark } from '../ui.js';
+import { renderSetup } from '../setup.js';
 
 const DAY = 86_400_000;
 const C = 130, R = 106;
@@ -75,9 +76,11 @@ export function taskRow(t, ctx) {
 }
 
 export async function mount(view, ctx) {
-  const body = el('div', { class: 'view-body' });
-  view.append(body);
-  let timer = null, alive = true;
+  // The setup checklist sits above the rest and renders on its own: it matters most when the core is down.
+  const setupBox = el('div'), body = el('div');
+  view.append(el('div', { class: 'view-body' }, setupBox, body));
+  let timer = null, setupTimer = null, alive = true;
+  const setup = () => { if (alive && ctx.state.info) renderSetup(setupBox, ctx).catch(() => {}); };
 
   async function render() {
     if (!ctx.state.info && !ctx.rpc) return;
@@ -134,11 +137,13 @@ export async function mount(view, ctx) {
   }
 
   const schedule = () => { clearTimeout(timer); timer = setTimeout(render, 400); };
+  const scheduleSetup = () => { clearTimeout(setupTimer); setupTimer = setTimeout(setup, 600); };
   const off = ctx.subscribe((e) => {
     if (e.kind === 'halted') schedule();
     if (e.kind === 'core' && /^(task|approval|item|problem|control)\./.test(e.data?.type || '')) schedule();
+    if ((e.kind === 'core' && /^(endpoint|providers?|config|chrome)\./.test(e.data?.type || '')) || e.kind === 'health') scheduleSetup();
   });
   const poll = setInterval(render, 20_000);
-  await render();
-  return { unmount() { alive = false; off(); clearInterval(poll); clearTimeout(timer); } };
+  await Promise.all([render(), setup()]);
+  return { unmount() { alive = false; off(); clearInterval(poll); clearTimeout(timer); clearTimeout(setupTimer); } };
 }

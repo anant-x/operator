@@ -250,6 +250,13 @@ export function checkChrome(state) {
 
 const PROVIDER_SEVERITY = { auth: 'error', quota: 'error', no_credit: 'error', model_unavailable: 'warning', network: 'warning', rate_limit: 'info', overloaded: 'info', server: 'info', timeout: 'info' };
 
+// The registry keeps a failed model-list read as {kind, message, status, at}; issues carry text.
+function errorText(e) {
+  if (!e) return '';
+  if (typeof e === 'string') return e;
+  return `${e.message || e.kind || 'unknown error'}${e.status ? ` (HTTP ${e.status})` : ''}`;
+}
+
 export function checkProviders(status, { now = Date.now(), staleMs = 7 * 86400000 } = {}) {
   if (!status) return { status: 'unknown', summary: 'Not checked.', issues: [] };
   if (status.error) return { status: 'unknown', summary: `Providers could not be checked: ${status.error}`, issues: [] };
@@ -264,7 +271,7 @@ export function checkProviders(status, { now = Date.now(), staleMs = 7 * 8640000
   for (const p of configured) {
     if (p.problem && p.problem.kind !== 'no_key') {
       issues.push(issue('providers', `${p.id}.${p.problem.kind}`, PROVIDER_SEVERITY[p.problem.kind] || 'warning', `${p.label}: ${p.problem.what || p.problem.kind}`, {
-        cause: p.blocked?.reason || p.discovery_error || '', evidence: [`key ${p.key_source || p.key}`, `reachable ${p.reachable}`, `authenticated ${p.authenticated}`, p.model?.id ? `model ${p.model.id}: ${p.model.available}` : null, p.blocked ? `cooling down until ${new Date(p.blocked.until).toISOString()}` : null],
+        cause: p.blocked?.reason || errorText(p.discovery_error), evidence: [`key ${p.key_source || p.key}`, `reachable ${p.reachable}`, `authenticated ${p.authenticated}`, p.model?.id ? `model ${p.model.id}: ${p.model.available}` : null, p.blocked ? `cooling down until ${new Date(p.blocked.until).toISOString()}` : null],
         owner_action: p.problem.action || '', automatic: ['rate_limit', 'overloaded', 'server', 'timeout'].includes(p.problem.kind), data: { provider: p.id },
       }));
     } else if (p.id !== 'local' && (!p.discovered_at || now - p.discovered_at > staleMs)) {

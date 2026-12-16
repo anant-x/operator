@@ -234,5 +234,9 @@ task records the revision and the provider and model it used.
    rollback for external causes.
 8. Task recovery budgets, failure knowledge, network and sleep handling, resource limits.
 9. Interface: Health Center, provider cards, Chrome states and repair, onboarding checklist.
+   Tested by `tests/e2e/workspace-health.test.js` (the real pages against the real host and
+   daemon: checklist, Health issues and their diagnostic ids, nav count, Repair All, export on
+   disk, routing mode and limits saved in the shared configuration) and
+   `tests/unit/health.test.js` (a failed model-list read is shown as text, not an object).
 10. Fault injection, acceptance tests, accelerated multi-day evaluation, measurements.
 11. Documentation, version 18.0.0, CI, release through the signed pipeline.
