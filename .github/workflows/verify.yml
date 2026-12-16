@@ -49,9 +49,45 @@ jobs:
           name: week-evaluation
           path: artifacts/week
           if-no-files-found: ignore
+  # The native app on Linux: it builds, starts its host and Operator's core under a display, and an
+  # installed v16 updates to a bundle with this app and goes back again.
+  app-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            native/operatord
+            native/app
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev xvfb
+      - run: npm ci --ignore-scripts
+      - name: Build operatord and the app
+        run: |
+          cargo build --release --locked --manifest-path native/operatord/Cargo.toml
+          cargo build --release --locked --features custom-protocol --manifest-path native/app/Cargo.toml
+      - name: The app starts, idles, quits and restarts (with measurements)
+        run: xvfb-run -a python3 tests/native/app-smoke.py native/app/target/release/operator-app --report artifacts/app-benchmark-linux.json
+      - name: v16 updates itself to v17 and goes back
+        timeout-minutes: 15
+        run: xvfb-run -a node --test --test-force-exit tests/integration/update-v17.test.js
+        env:
+          CI: true
+          OPERATOR_REQUIRE_APP: 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: app-benchmark-linux
+          path: artifacts/app-benchmark-linux.json
+          if-no-files-found: ignore
   native:
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -59,10 +95,31 @@ jobs:
           node-version: 24
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: native/operatord
+          workspaces: |
+            native/operatord
+            native/app
       - run: npm ci --ignore-scripts
       - run: sh tests/native/ocr.sh
-      - run: bash scripts/build-mac.sh
+      - id: build
+        shell: bash
+        run: |
+          set -o pipefail
+          bash scripts/build-mac.sh | tee "$RUNNER_TEMP/build.log"
+          echo "app=$(tail -n1 "$RUNNER_TEMP/build.log")" >> "$GITHUB_OUTPUT"
+      - name: The built app starts on its bundled Node, idles, quits and restarts (with measurements)
+        run: python3 tests/native/app-smoke.py "${{ steps.build.outputs.app }}/Contents/MacOS/Operator" --report artifacts/app-benchmark-mac.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: app-benchmark-mac
+          path: artifacts/app-benchmark-mac.json
+          if-no-files-found: ignore
+      - name: v16 updates itself to v17 (signed bundles, the native app) and goes back
+        timeout-minutes: 20
+        run: node --test --test-force-exit tests/integration/update-v17.test.js
+        env:
+          CI: true
+          OPERATOR_REQUIRE_APP: 1
       # The update path on macOS: signed bundles, codesign identity checks, ditto, the installer.
       - name: Updates install, verify signatures and roll back on macOS
         timeout-minutes: 25

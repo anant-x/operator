@@ -347,6 +347,28 @@ export const DAEMON_CONTRACT = {
     }
    }
   },
+  "control.halt": {
+   "owner": true,
+   "params": {
+    "reason": {
+     "type": "string",
+     "required": false
+    }
+   }
+  },
+  "control.resume": {
+   "owner": true,
+   "params": {
+    "reason": {
+     "type": "string",
+     "required": false
+    }
+   }
+  },
+  "control.status": {
+   "owner": false,
+   "params": {}
+  },
   "conversation.append": {
    "owner": false,
    "params": {
@@ -967,6 +989,15 @@ export const DAEMON_CONTRACT = {
     "ids": {
      "type": "strings",
      "required": false
+    }
+   }
+  },
+  "metrics.for_task": {
+   "owner": false,
+   "params": {
+    "task_id": {
+     "type": "string",
+     "required": true
     }
    }
   },

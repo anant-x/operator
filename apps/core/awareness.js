@@ -50,10 +50,10 @@ const norm = (s) => String(s).toLowerCase().replace(/\s+/g, ' ').trim();
 export class AwarenessMonitor {
   /**
    * @param {{client:any, observer:{observe:Function, ocr?:Function, capabilities?:object}, intervalMs?:number,
-   *          minFraction?:number, idleTicks?:number, maxLines?:number, log?:Function}} o
+   *          idleIntervalMs?:number, minFraction?:number, idleTicks?:number, maxLines?:number, log?:Function}} o
    */
-  constructor({ client, observer, intervalMs = 5000, minFraction = 0.01, idleTicks = 24, maxLines = 12, log = () => {} }) {
-    Object.assign(this, { client, observer, intervalMs, minFraction, idleTicks, maxLines, log });
+  constructor({ client, observer, intervalMs = 5000, idleIntervalMs = 6 * intervalMs, minFraction = 0.01, idleTicks = 24, maxLines = 12, log = () => {} }) {
+    Object.assign(this, { client, observer, intervalMs, idleIntervalMs, minFraction, idleTicks, maxLines, log });
     this.last = null;           // {grid, app, title}
     this.seen = new Map();      // app -> Set of normalized lines seen recently
     this.quiet = 0;
@@ -69,11 +69,14 @@ export class AwarenessMonitor {
     await this.publish('screen.monitor_started', { interval_ms: this.intervalMs, capabilities: this.observer.capabilities || {} });
     const loop = async () => {
       await this.tick().catch((e) => { this.stats.errors++; this.log('awareness: ' + e.message); });
-      if (this.timer !== null) this.timer = setTimeout(loop, this.intervalMs);
+      if (this.timer !== null) this.timer = setTimeout(loop, this.nextDelay());
     };
     this.timer = setTimeout(loop, 0);
     return this;
   }
+
+  /** While the screen stays still, it is sampled less often; any change restores the normal rate. */
+  nextDelay() { return this.idle ? Math.max(this.intervalMs, this.idleIntervalMs) : this.intervalMs; }
 
   stop() {
     if (this.timer) clearTimeout(this.timer);
@@ -88,6 +91,7 @@ export class AwarenessMonitor {
 
   /** One observation. Returns the events published (for tests and diagnostics). */
   async tick() {
+    if (this.paused) return; // the owner's global stop
     const started = Date.now();
     this.stats.ticks++;
     const events = [];

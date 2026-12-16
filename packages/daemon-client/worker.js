@@ -271,6 +271,12 @@ export class Worker {
         ctx.renewLocks().catch(() => {});
       }
     }, Math.min(5000, Math.floor(this.leaseMs / 3)));
+    // The owner's global stop: running tasks are handed back with their checkpoints at once (not
+    // cancelled), and the daemon leases nothing more until the owner resumes.
+    this.control = await this.client.subscribe({ types: ['control.'] }, (e) => {
+      if ((e.type || e.kind) !== 'control.halted') return;
+      for (const ctx of this.running.values()) ctx.controller.abort(Object.assign(new TaskCancelled('Operator was stopped.'), { halted: true }));
+    }).catch(() => null);
     this.loop = this.#leaseLoop();
     return this;
   }
@@ -320,7 +326,10 @@ export class Worker {
     } catch (e) {
       try {
         if (ctx.lost) outcome = 'lost';
-        else if (this.stopping && ctx.signal.reason?.stopping) {
+        else if (ctx.signal.reason?.halted) {
+          await this.client.call('task.release', { id: task.id, worker_id: this.id, reason: 'Operator was stopped' }, { retry: true });
+          outcome = 'released';
+        } else if (this.stopping && ctx.signal.reason?.stopping) {
           // Shutting down: hand the task back to the queue rather than cancelling it.
           await this.client.call('task.release', { id: task.id, worker_id: this.id, reason: 'worker stopping' }, { retry: true });
           outcome = 'released';
@@ -348,6 +357,7 @@ export class Worker {
     this.stopping = true;
     this.freed?.();
     this.client.off('connected', this.onReconnect);
+    this.control?.close().catch(() => {});
     const end = Date.now() + graceMs;
     while (this.running.size && Date.now() < end) await sleep(50);
     for (const ctx of this.running.values()) ctx.controller.abort(Object.assign(new TaskCancelled('Worker stopping.'), { stopping: true }));

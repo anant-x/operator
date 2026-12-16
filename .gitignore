@@ -5,3 +5,7 @@ artifacts/
 *.db-shm
 *.db-wal
 .DS_Store
+
+# v17 desktop shell
+native/app/target/
+native/app/gen/

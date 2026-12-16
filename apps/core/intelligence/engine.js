@@ -107,6 +107,7 @@ export class IntelligenceEngine {
    * passes of this engine apart, so overlapping ticks would both advance the same problem.
    */
   runTick() {
+    if (this.paused) return null; // the owner's global stop
     this.running ||= this.tick().catch((e) => this.error('tick', e)).finally(() => { this.running = null; });
     return this.running;
   }
@@ -130,6 +131,7 @@ export class IntelligenceEngine {
   // ------------------------------------------------------------------------------ observe
 
   async onEvent(e) {
+    if (this.paused) return; // the owner's global stop
     const d = e.data || {};
     const dirty = (names, ms = 5000) => {
       for (const n of names) { const st = this.state.get(n); if (st) st.nextAt = Math.min(st.nextAt, this.now() + ms); }

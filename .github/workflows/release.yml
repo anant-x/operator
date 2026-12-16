@@ -123,7 +123,7 @@ jobs:
   mac:
     needs: [plan, verify]
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -131,7 +131,9 @@ jobs:
           node-version: 24
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: native/operatord
+          workspaces: |
+            native/operatord
+            native/app
       - run: npm ci --ignore-scripts
       - name: Build, stamp and sign Operator.app
         env:
@@ -144,7 +146,14 @@ jobs:
         run: |
           [ -n "$OPERATOR_UPDATE_PUBLIC_KEY" ] || echo "::warning::No update signing key yet: this build cannot update itself. Run scripts/release/setup-signing.sh once."
           [ -n "$MAC_SIGNING_P12" ] || echo "::warning::No code-signing certificate yet: the app is signed ad hoc. Run scripts/release/setup-signing.sh once."
-          bash scripts/build-mac.sh
+          set -o pipefail
+          bash scripts/build-mac.sh | tee "$RUNNER_TEMP/build.log"
+          echo "app=$(tail -n1 "$RUNNER_TEMP/build.log")" >> "$GITHUB_OUTPUT"
+        id: build
+        shell: bash
+      # The signed app that is about to be published must start its host and the core.
+      - name: The built app starts
+        run: python3 tests/native/app-smoke.py "${{ steps.build.outputs.app }}/Contents/MacOS/Operator"
       - uses: actions/upload-artifact@v4
         with:
           name: mac
@@ -183,9 +192,9 @@ jobs:
           cat >> notes.md <<'MD'
 
           ### Downloads
-          - **Operator-v*-mac-arm64.zip**: the Apple silicon menu app with Autopilot and the bundled operatord core (macOS 14+). It is signed with Operator's release certificate but not notarized by Apple, so macOS blocks the first launch: open it once, then choose System Settings → Privacy & Security → Open Anyway (on macOS 14, right-click → Open also works). It updates itself from then on.
+          - **Operator-v*-mac-arm64.zip**: the Operator app for Apple silicon (macOS 14+), with its own Node runtime, the operatord core and Autopilot. It is signed with Operator's release certificate but not notarized by Apple, so macOS blocks the first launch: open it once, then choose System Settings → Privacy & Security → Open Anyway (on macOS 14, right-click → Open also works). It updates itself from then on.
           - **Operator-v*-extension.zip**: unzip, then Chrome Extensions → Developer mode → Load unpacked → select the folder containing manifest.json.
-          - **Operator-v*.zip**: full source project. Run `npm ci`, build the core with `cargo build --release --manifest-path native/operatord/Cargo.toml`, then `npm run desktop`.
+          - **Operator-v*.zip**: full source project. Run `npm ci`, build the core with `cargo build --release --manifest-path native/operatord/Cargo.toml`, then `npm run app` (needs Rust; on Linux, WebKitGTK 4.1).
           MD
       - uses: actions/upload-artifact@v4
         with:

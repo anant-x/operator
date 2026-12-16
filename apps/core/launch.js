@@ -14,6 +14,8 @@ const HOST = fileURLToPath(new URL('./host.js', import.meta.url));
 const PASS = ['OPERATOR_HOME', 'OPERATOR_DAEMON_DIR', 'OPERATOR_PROFILE', 'OPERATOR_CHROMIUM', 'OPERATOR_BUNDLED_HELPER', 'OPERATOR_VIRTUAL_DISPLAYS',
   'OPERATOR_BROWSER_AGENTS', 'OPERATOR_TOOL_AGENTS', 'OPERATOR_LOCAL_MODEL_URL', 'OPERATOR_LOCAL_MODEL', 'OPERATOR_OPENAI_MODEL',
   'OPERATOR_GEMINI_MODEL', 'OPERATOR_MONITOR_SECONDS', 'OPERATOR_MONITOR_DISPLAY', 'OPERATOR_PROACTIVE', 'DISPLAY', 'PATH', 'HOME', 'LANG', 'TZ',
+  // v17: notifications through the app, and the OpenAI-compatible providers' settings.
+  'OPERATOR_NOTIFY_VIA', 'OPERATOR_PROVIDERS', 'OLLAMA_HOST',
   // Desktop notifications on Linux go over the session bus.
   'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR'];
 
@@ -93,6 +95,47 @@ export const PANEL_METHODS = new Set([
 // The only stored values the panel reads.
 const PANEL_KV = new Set(['briefing:latest', 'proactive:status', 'intel:status', 'intel:calibration']);
 
+// The native workspace (v17) sees what the panel sees, plus the owner's global stop, the
+// journal and event history for execution receipts, workers, and automation proposals.
+export const WORKSPACE_METHODS = new Set([...PANEL_METHODS,
+  'control.status', 'control.halt', 'control.resume', 'worker.list', 'task.wait', 'automation.propose', 'approval.get', 'metrics.for_task',
+]);
+const WORKSPACE_KV = new Set([...PANEL_KV, 'schedules']);
+
+/**
+ * One call from the owner's interface to the daemon. `allow` is the interface's method list.
+ * Values the interface sends are bounded here; the daemon checks them again.
+ */
+export async function coreCall(core, method, params = {}, { importMemory, allow = PANEL_METHODS, kv = PANEL_KV } = {}) {
+  if (!core?.available) throw Error(core?.reason || 'Operator core is not running.');
+  if (!allow.has(method)) throw Error(`${method} is not available here.`);
+  params = params && typeof params === 'object' ? params : {};
+  if (method === 'memory.import') return importMemory ? importMemory(core.owner, params.records || []) : { imported: 0 };
+  if (method === 'awareness.dom') {
+    // The active browser tab, fused with what the desktop monitor sees. Address and title only.
+    const url = String(params.url || '').slice(0, 500);
+    if (!/^https?:\/\//i.test(url)) return { ok: false };
+    return core.owner.call('event.publish', { type: 'screen.dom', data: { url, title: String(params.title || '').slice(0, 200) } });
+  }
+  if (method === 'connector.ingest') return ingestRecords(core.owner, String(params.source || ''), params.records);
+  if (method === 'briefing.request') return core.owner.call('event.publish', { type: 'briefing.requested', data: {} });
+  // Questions and decisions go to the intelligence engine; its answer arrives as an intel.answer event.
+  if (method === 'intel.ask') {
+    return core.owner.call('event.publish', { type: 'intel.ask', data: { id: String(params.id || '').slice(0, 64), question: String(params.question || '').slice(0, 2000) } });
+  }
+  if (method === 'intel.decide') {
+    const list = (v, n) => (Array.isArray(v) ? v.slice(0, n).map((x) => String(x).slice(0, 200)) : []);
+    return core.owner.call('event.publish', { type: 'intel.decide', data: { question: String(params.question || '').slice(0, 500), options: list(params.options, 8),
+      criteria: list(params.criteria, 8), context: String(params.context || '').slice(0, 1500) } });
+  }
+  if (method === 'world.upsert') return core.owner.call('world.upsert', { ...params, source: 'owner' });
+  if (method === 'kv.get') {
+    if (!kv.has(params.key)) throw Error('That value is not available here.');
+    return core.owner.call('kv.get', { key: params.key });
+  }
+  return core.owner.call(method, params);
+}
+
 /**
  * The page binding `operatorCore(method, params)` for the dedicated side panel only. Browser
  * memory sent through `memory.import` is merged into the daemon's knowledge base.
@@ -100,31 +143,13 @@ const PANEL_KV = new Set(['briefing:latest', 'proactive:status', 'intel:status',
 export function coreBridge(panel, url, core, { importMemory } = {}) {
   return async ({ page, frame }, method, params = {}) => {
     if (page !== panel || frame !== panel.mainFrame() || frame.url() !== url) throw Error('Dedicated Operator panel only.');
-    if (!core?.available) throw Error(core?.reason || 'Operator core is not running.');
-    if (!PANEL_METHODS.has(method)) throw Error(`${method} is not available to the panel.`);
-    if (method === 'memory.import') return importMemory ? importMemory(core.owner, params.records || []) : { imported: 0 };
-    if (method === 'awareness.dom') {
-      // The active browser tab, fused with what the desktop monitor sees. Address and title only.
-      const url = String(params.url || '').slice(0, 500);
-      if (!/^https?:\/\//i.test(url)) return { ok: false };
-      return core.owner.call('event.publish', { type: 'screen.dom', data: { url, title: String(params.title || '').slice(0, 200) } });
-    }
-    if (method === 'connector.ingest') return ingestRecords(core.owner, String(params.source || ''), params.records);
-    if (method === 'briefing.request') return core.owner.call('event.publish', { type: 'briefing.requested', data: {} });
-    // Questions and decisions go to the intelligence engine; its answer arrives as an intel.answer event.
-    if (method === 'intel.ask') {
-      return core.owner.call('event.publish', { type: 'intel.ask', data: { id: String(params.id || '').slice(0, 64), question: String(params.question || '').slice(0, 2000) } });
-    }
-    if (method === 'intel.decide') {
-      const list = (v, n) => (Array.isArray(v) ? v.slice(0, n).map((x) => String(x).slice(0, 200)) : []);
-      return core.owner.call('event.publish', { type: 'intel.decide', data: { question: String(params.question || '').slice(0, 500), options: list(params.options, 8),
-        criteria: list(params.criteria, 8), context: String(params.context || '').slice(0, 1500) } });
-    }
-    if (method === 'world.upsert') return core.owner.call('world.upsert', { ...params, source: 'owner' });
-    if (method === 'kv.get') {
-      if (!PANEL_KV.has(params.key)) throw Error('That value is not available to the panel.');
-      return core.owner.call('kv.get', { key: params.key });
-    }
-    return core.owner.call(method, params || {});
+    if (core?.available && !PANEL_METHODS.has(method)) throw Error(`${method} is not available to the panel.`);
+    if (core?.available && method === 'kv.get' && !PANEL_KV.has(params?.key)) throw Error('That value is not available to the panel.');
+    return coreCall(core, method, params, { importMemory });
   };
+}
+
+/** The native workspace's calls (v17): the same rules with the workspace's wider list. */
+export function workspaceCall(core, method, params, { importMemory } = {}) {
+  return coreCall(core, method, params, { importMemory, allow: WORKSPACE_METHODS, kv: WORKSPACE_KV });
 }

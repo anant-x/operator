@@ -1,0 +1,35 @@
+[package]
+name = "operator-app"
+version = "17.0.0"
+edition = "2021"
+description = "Operator's desktop application: windows, menus, menu-bar item, global shortcuts and the host process that runs Operator's core."
+publish = false
+
+[[bin]]
+name = "operator-app"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+tauri = { version = "2.13", features = ["tray-icon", "image-png", "macos-private-api"] }
+tauri-plugin-global-shortcut = "2.4"
+tauri-plugin-autostart = "2.7"
+tauri-plugin-single-instance = "2.5"
+tauri-plugin-notification = "2.8"
+tauri-plugin-window-state = "2.5"
+tauri-plugin-deep-link = "2.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["sync", "time"] }
+
+[features]
+# Release builds serve the interface embedded in the binary (scripts/build-mac.sh passes it).
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true

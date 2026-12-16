@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <!-- The Operator mark without its tile: for the interface. currentColor draws the ring. -->
+  <path d="M 46.1 26.87 A 15 15 0 1 1 37.13 17.9" stroke="currentColor" stroke-width="5" stroke-linecap="round"/>
+  <circle cx="42.61" cy="21.39" r="3.4" fill="#D9AE52"/>
+</svg>

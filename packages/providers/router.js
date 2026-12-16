@@ -22,8 +22,13 @@ export class Router {
    *          prices?:Record<string,{input:number,output:number,cacheRead?:number}>}>,
    *          routes: Record<string, Array<[string,string]>>, daemon?: any, now?: ()=>number}} o
    */
-  constructor({ providers, routes, daemon = null, now = Date.now, breakerThreshold = 3, breakerMs = 60000 }) {
+  constructor({ providers, routes, daemon = null, now = Date.now, breakerThreshold = 3, breakerMs = 60000, policy = 'quality', stats = null }) {
     this.providers = providers;
+    // Routing policy: 'quality' keeps each route's order (best model first); 'balanced', 'fast'
+    // and 'cheap' re-rank by measured success rate, latency and cost from the daemon's metrics.
+    this.policy = policy;
+    this.stats = stats;          // "provider/model" -> {calls, ok, cost_usd, latency:{p50_ms}}
+    this.statsAt = stats ? now() : 0;
     this.routes = routes;
     this.daemon = daemon;
     this.now = now;
@@ -58,12 +63,38 @@ export class Router {
     return ((usage.inputTokens || 0) * p.input + (usage.outputTokens || 0) * p.output + (usage.cacheReadTokens || 0) * (p.cacheRead ?? p.input)) / 1e6;
   }
 
+  /** Reads measured per-model performance from the daemon (at most every 10 minutes). */
+  async refreshStats() {
+    if (!this.daemon || this.now() - this.statsAt < 600000) return this.stats;
+    this.statsAt = this.now();
+    const s = await this.daemon.call('metrics.summary', { since: this.now() - 14 * 86400000 });
+    this.stats = s?.providers || null;
+    return this.stats;
+  }
+
+  /** Re-ranks candidates by measurements, keeping the route's order as the prior. */
+  rank(list, policy = this.policy) {
+    if (policy === 'quality' || !this.stats) return list;
+    const w = { balanced: [1, 1, 1], fast: [0.5, 2, 0.3], cheap: [0.5, 0.3, 2] }[policy] || [1, 1, 1];
+    const score = ([p, m], i) => {
+      const s = this.stats[`${p}/${m}`];
+      const prior = 1 - i / Math.max(1, list.length);
+      if (!s || s.calls < 5) return prior; // not enough evidence: keep the prior
+      const ok = s.ok / s.calls;
+      const lat = Math.min(1, (s.latency?.p50_ms ?? 30000) / 30000);
+      const cost = s.cost_usd == null ? 0.5 : Math.min(1, (s.cost_usd / s.calls) / 0.05);
+      return prior + w[0] * ok - w[1] * lat - w[2] * cost;
+    };
+    return list.map((c, i) => [c, score(c, i)]).sort((a, b) => b[1] - a[1]).map(([c]) => c);
+  }
+
   /** Candidate [provider, model] pairs for a request, in order. */
-  candidates({ route = 'reasoning', prefer, exclude = [], needsVision = false } = {}) {
-    let list = [...(this.routes[route] || this.routes.reasoning || [])];
+  candidates({ route = 'reasoning', prefer, exclude = [], needsVision = false, needsTools = false } = {}) {
+    let list = this.rank([...(this.routes[route] || this.routes.reasoning || [])]);
     if (prefer) list.sort((a, b) => (b[0] === prefer) - (a[0] === prefer));
     list = list.filter(([p]) => this.providers[p] && !exclude.includes(p));
     if (needsVision) list = list.filter(([p, m]) => this.providers[p].images !== false && (this.price(p, m)?.vision ?? true));
+    if (needsTools) list = list.filter(([p]) => this.providers[p].tools !== false);
     const open = list.filter(([p]) => this.available(p));
     return open.length ? open : list; // when every breaker is open, still try rather than fail outright
   }
@@ -78,7 +109,8 @@ export class Router {
     const needsVision = messages.some((m) => parts(m.content).some((p) => p.type === 'image'));
     const tried = [];
     let lastError;
-    for (const [provider, model] of this.candidates({ route, prefer, exclude, needsVision })) {
+    if (this.policy !== 'quality') this.refreshStats().catch(() => {});
+    for (const [provider, model] of this.candidates({ route, prefer, exclude, needsVision, needsTools: Boolean(tools?.length) })) {
       const cfg = this.providers[provider];
       let safe;
       try { safe = applyBoundary(messages, { trust: cfg.trust || 'public', sensitivity, images: cfg.images !== false }); }
@@ -175,11 +207,14 @@ export class Router {
     const content = [{ type: 'text', text: `Goal: ${goal}\nThe agent claims: ${summary}\nIts evidence: ${evidence || '(none)'}\n` +
       'Decide strictly from what is shown whether the goal is fully done. Reply with JSON only: {"verified": boolean, "reason": string}.' }];
     if (image) content.push(image);
-    const exclude = actor && this.candidates({ route: 'verify', exclude: [actor], needsVision: Boolean(image) }).length ? [actor] : [];
+    // Another provider of the same vendor (Claude Code for Anthropic, Codex for OpenAI) is not independent.
+    const vendor = (p) => this.providers[p]?.vendor || p;
+    const same = actor ? Object.keys(this.providers).filter((p) => vendor(p) === vendor(actor)) : [];
+    const exclude = actor && this.candidates({ route: 'verify', exclude: same.length ? same : [actor], needsVision: Boolean(image) }).length ? (same.length ? same : [actor]) : [];
     const r = await this.chat({ route: 'verify', exclude, system: 'You are a strict, independent verifier. You did not do this work. Do not accept claims without evidence.',
       messages: [{ role: 'user', content }], maxTokens: 1500, sensitivity, taskId, signal });
     const v = parseJsonAnswer(r.text);
-    return { verified: v?.verified === true, reason: String(v?.reason || r.text || 'no reason given').slice(0, 1000), provider: r.provider, model: r.model, costUsd: r.costUsd, independent: r.provider !== actor };
+    return { verified: v?.verified === true, reason: String(v?.reason || r.text || 'no reason given').slice(0, 1000), provider: r.provider, model: r.model, costUsd: r.costUsd, independent: vendor(r.provider) !== vendor(actor) };
   }
 }
 

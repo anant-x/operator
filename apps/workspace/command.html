@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="obsidian">
+<head>
+<meta charset="utf-8">
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Operator Command</title>
+<link rel="stylesheet" href="styles/tokens.css">
+<link rel="stylesheet" href="styles/app.css">
+</head>
+<body class="cmd">
+<div class="cmd-sheet" id="sheet" role="dialog" aria-label="Operator command">
+  <div class="cmd-top" data-tauri-drag-region>
+    <svg viewBox="0 0 64 64" fill="none" aria-hidden="true"><path d="M 46.1 26.87 A 15 15 0 1 1 37.13 17.9" stroke="currentColor" stroke-width="5" stroke-linecap="round"/><circle cx="42.61" cy="21.39" r="3.4" fill="#D9AE52"/></svg>
+    <span data-tauri-drag-region id="cmd-state">Operator</span>
+    <span class="spacer" data-tauri-drag-region></span>
+    <kbd>esc</kbd>
+  </div>
+  <div id="composer"></div>
+  <div class="cmd-results" id="results" aria-live="polite"></div>
+</div>
+<div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+<script type="module" src="js/command.js"></script>
+</body>
+</html>

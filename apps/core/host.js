@@ -11,7 +11,7 @@
 // agents), OPERATOR_BROWSER_AGENTS / OPERATOR_TOOL_AGENTS (concurrency), OPERATOR_HOME.
 import Anthropic from '@anthropic-ai/sdk';
 import { homedir } from 'node:os';
-import { pathToFileURL } from 'node:url';
+import { isMain } from './entry.js';
 import { connect, ensureDaemon } from '../../packages/daemon-client/index.js';
 import { createRouter, redactText, resolveKey } from '../../packages/providers/index.js';
 import { canRunVirtualDisplays, DisplayPool } from './displays.js';
@@ -22,6 +22,8 @@ import { buildConnectors, loadProactiveConfig, ProactiveEngine } from './proacti
 import { KnowledgeSync } from './sync.js';
 import { IntelligenceEngine } from './intelligence/engine.js';
 import { ActionRunner, Credentials } from './actions/index.js';
+import { appNotifier } from './notify.js';
+import { Scheduler } from './scheduler.js';
 
 const int = (v, d) => (Number.isFinite(Number(v)) && v !== undefined && v !== '' ? Number(v) : d);
 
@@ -40,9 +42,10 @@ export async function startHost({ env = process.env, home = env.HOME || homedir(
   virtualDisplays = int(env.OPERATOR_VIRTUAL_DISPLAYS, 0), browserCapacity = int(env.OPERATOR_BROWSER_AGENTS, 3),
   toolCapacity = int(env.OPERATOR_TOOL_AGENTS, 4), invoke, anthropic, router, physical, launch, settings = {},
   monitorSeconds = int(env.OPERATOR_MONITOR_SECONDS, 5), observer, proactive = env.OPERATOR_PROACTIVE !== '0', proactiveConfig, notify, fetch: fetchImpl,
-  intelligence = env.OPERATOR_INTELLIGENCE !== '0', actions,
+  intelligence = env.OPERATOR_INTELLIGENCE !== '0', actions, schedules = env.OPERATOR_SCHEDULES !== '0',
   log = (m) => console.error(m) } = {}) {
   const client = await connect({ role: 'agent', client: { name: 'agent-host', pid: process.pid }, env });
+  if (notify === undefined && env.OPERATOR_NOTIFY_VIA === 'app') notify = appNotifier(client);
 
   // The desktop memory file becomes part of the daemon's knowledge base, once.
   try {
@@ -131,15 +134,26 @@ export async function startHost({ env = process.env, home = env.HOME || homedir(
       intel = await new IntelligenceEngine({ client, router, config: config?.intelligence || {}, home, log, actions }).start();
     } catch (e) { notes.push('Intelligence: ' + e.message); }
   }
+  // Scheduled automations (one-time, recurring, cron): due schedules fire automation rules.
+  const scheduler = schedules ? await new Scheduler({ client, log }).start() : null;
+
+  // The owner's global stop (enforced by operatord): background engines pause with it, so no
+  // model calls are spent and nothing new is proposed until the owner resumes.
+  const setPaused = (v) => { for (const x of [monitor, engine, intel, scheduler]) if (x) x.paused = v; };
+  setPaused(Boolean((await client.call('control.status').catch(() => null))?.halted));
+  const controlSub = await client.subscribe({ types: ['control.'] }, (e) => setPaused(e.type === 'control.halted')).catch(() => null);
+
   const summary = workers.map((w) => ({ name: w.name, kinds: w.kinds, capacity: w.capacity, capabilities: w.capabilities }));
   await client.call('event.publish', { type: 'host.started', data: { pid: process.pid, workers: summary, providers: Object.keys(router.providers), notes, connectors: engine ? engine.connectors.map((c) => c.name) : null, intelligence: intel ? intel.modules.map((m) => m.name) : null, awareness: monitor ? { interval_ms: monitor.intervalMs, ...(monitor.observer.capabilities || {}) } : null } }).catch(() => {});
 
   let stopped = false;
   return {
-    client, router, workers, pool, notes, anthropic, monitor, engine, intelligence: intel, actions,
+    client, router, workers, pool, notes, anthropic, monitor, engine, intelligence: intel, actions, scheduler,
     async stop({ graceMs = 10000 } = {}) {
       if (stopped) return;
       stopped = true;
+      controlSub?.close().catch(() => {});
+      scheduler?.stop();
       monitor?.stop();
       await intel?.stop();
       await engine?.stop();
@@ -173,6 +187,6 @@ async function main() {
   host.client.on('closed', lost);
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+if (isMain(import.meta.url)) {
   main().catch((e) => { console.error('Agent host failed: ' + (e.stack || e.message)); process.exit(1); });
 }

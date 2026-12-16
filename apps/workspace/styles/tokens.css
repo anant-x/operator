@@ -1,0 +1,43 @@
+/* Operator design system (v17). Documented in design/system.md.
+   Three themes share one structure: obsidian (default), dark (graphite) and light (porcelain).
+   Gilt is the only accent: it marks Operator's attention and the owner's focus, never decoration. */
+:root {
+  /* type: the platform's own face; personality from scale and weight contrast */
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", system-ui, sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif;
+  --font-code: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+  /* modular scale 1.2 from 13px (macOS body) */
+  --t-xs: 11px; --t-sm: 12px; --t-base: 13px; --t-md: 15px; --t-lg: 18px; --t-xl: 22px; --t-2xl: 32px; --t-3xl: 46px;
+  --lh-tight: 1.15; --lh-body: 1.45;
+  /* 4px spacing grid */
+  --s-1: 4px; --s-2: 8px; --s-3: 12px; --s-4: 16px; --s-5: 24px; --s-6: 32px; --s-7: 48px; --s-8: 64px;
+  /* radius encodes hierarchy: controls < rows < sheets */
+  --r-control: 6px; --r-row: 8px; --r-sheet: 14px;
+  /* motion: one curve, three durations */
+  --ease: cubic-bezier(.2, .7, .2, 1); --d-fast: 120ms; --d-mid: 220ms; --d-slow: 600ms;
+  --sidebar: 224px; --titlebar: 44px; --measure: 72ch;
+}
+
+:root, [data-theme="obsidian"] {
+  --bg: #0E0E10; --surface: #17171B; --raised: #1F1F24; --line: #2B2B31; --line-soft: #222227;
+  --text: #ECEAE4; --text-2: #A9A9B1; --text-3: #8C8C95;
+  --gilt: #C9A45C; --gilt-hi: #F2DC9B; --gilt-lo: #8E6A2C; --gilt-wash: rgba(201, 164, 92, .10);
+  --ok: #6FBF8E; --bad: #E0707A; --wait: #93A6DC; --warn: #D9B36A;
+  --ring: #3A3A41; --ring-hi: #6E6E77; --shadow: 0 18px 50px rgba(0, 0, 0, .55);
+  color-scheme: dark;
+}
+[data-theme="dark"] {
+  --bg: #1B1B1F; --surface: #232328; --raised: #2A2A30; --line: #36363D; --line-soft: #2D2D33;
+  --text: #EEEDE8; --text-2: #B3B3BA; --text-3: #92929B;
+  --gilt: #D1AE68; --gilt-hi: #F2DC9B; --gilt-lo: #8E6A2C; --gilt-wash: rgba(209, 174, 104, .12);
+  --ring: #45454D; --ring-hi: #7A7A83; --shadow: 0 18px 50px rgba(0, 0, 0, .45);
+  color-scheme: dark;
+}
+[data-theme="light"] {
+  --bg: #F5F4F1; --surface: #FFFFFF; --raised: #FFFFFF; --line: #E2E0DA; --line-soft: #ECEAE5;
+  --text: #19191C; --text-2: #4C4C55; --text-3: #6B6B74;
+  --gilt: #86642A; --gilt-hi: #B48C45; --gilt-lo: #6E5122; --gilt-wash: rgba(134, 100, 42, .10);
+  --ok: #2F8A57; --bad: #B8434E; --wait: #4D63A8; --warn: #8F6B1F;
+  --ring: #D3D1CB; --ring-hi: #A3A19B; --shadow: 0 16px 40px rgba(30, 25, 15, .14);
+  color-scheme: light;
+}

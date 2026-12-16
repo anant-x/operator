@@ -9,6 +9,9 @@ set -euo pipefail
 app=$1
 id=dev.anant-x.operator
 helpers=("$app/Contents/Helpers/OperatorMac" "$app/Contents/Helpers/operatord")
+# v17 bundles carry their own Node runtime; it is signed by the same identity as everything else.
+node_rt="$app/Contents/Helpers/node"
+[ -f "$node_rt" ] && helpers+=("$node_rt")
 xattr -cr "$app"
 if [ -z "${MAC_SIGNING_P12:-}" ]; then
   echo "sign-mac: no MAC_SIGNING_P12; signing ad hoc (macOS may ask for permissions again after each update)"
@@ -54,6 +57,7 @@ sign() { # path identifier
 }
 sign "${helpers[0]}" "$id.helper"
 sign "${helpers[1]}" "$id.operatord"
+[ -f "$node_rt" ] && sign "$node_rt" "$id.node"
 sign "$app" "$id"
 codesign --verify --deep --strict "$app"
 codesign --verify -R="identifier \"$id\" and certificate leaf = H\"$sha1\"" "$app"

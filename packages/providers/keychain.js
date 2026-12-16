@@ -13,7 +13,30 @@ export const ENV_KEYS = {
   github: ['GITHUB_TOKEN', 'GH_TOKEN'],
   canvas: ['CANVAS_TOKEN'],
   sync: ['OPERATOR_SYNC_TOKEN'],
+  // v17: OpenAI-compatible providers (see catalog.js)
+  deepseek: ['DEEPSEEK_API_KEY'],
+  xai: ['XAI_API_KEY', 'GROK_API_KEY'],
+  openrouter: ['OPENROUTER_API_KEY'],
+  perplexity: ['PERPLEXITY_API_KEY'],
+  mistral: ['MISTRAL_API_KEY'],
 };
+
+/** Removes a secret from the OS credential store (no error when it was not there). */
+export async function deleteSecret(account, { platform = process.platform, exec = run } = {}) {
+  if (!/^[\w.-]{1,64}$/.test(account)) throw Error('Invalid account name.');
+  try {
+    if (platform === 'darwin') await exec('/usr/bin/security', ['delete-generic-password', '-s', SERVICE, '-a', account], { timeout: 10000 });
+    else if (platform === 'linux') await exec('secret-tool', ['clear', 'service', SERVICE, 'account', account], { timeout: 10000 });
+    else return false;
+    return true;
+  } catch { return false; }
+}
+
+/** Where a provider's key comes from, without reading it out: 'env', 'keychain' or null. */
+export async function keySource(provider, { env = process.env, read = readSecret } = {}) {
+  for (const name of ENV_KEYS[provider] || []) if (env[name]) return 'env';
+  return (await read(provider)) ? 'keychain' : null;
+}
 
 export async function readSecret(account, { platform = process.platform, exec = run } = {}) {
   try {

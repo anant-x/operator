@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { generateKeys, keyId } from '../../apps/desktop/update/crypto.js';
 import { addRelease, signArchive, signManifest } from '../../apps/desktop/update/manifest.js';
 import { renderPlist } from '../../apps/desktop/update/plist.js';
+import { stage } from '../../scripts/stage-bundle.js';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const CRATE = join(ROOT, 'native/operatord');
@@ -111,6 +112,34 @@ export function makeBundle(app, { version, build, daemon, channel = 'stable', pu
   write(join(app, 'Contents/Resources/apps/core/host.js'), `// Operator ${version}\n`);
   write(join(app, 'Contents/Resources/apps/extension/manifest.json'), JSON.stringify({ manifest_version: 3, name: 'Operator', version: extensionVersion }));
   write(join(app, 'Contents/Resources/apps/desktop/update/install.sh'), readFileSync(join(ROOT, 'apps/desktop/update/install.sh')), 0o755);
+  return app;
+}
+
+/**
+ * A v17 Operator.app laid out as scripts/build-mac.sh lays it out: the native app (`appBinary`, a
+ * build of native/app) as Contents/MacOS/Operator, a Node runtime in Contents/Helpers/node and the
+ * staged host, core and extension in Resources, so launching it runs the real v17 host. Everything
+ * is a real file, as in the release (staging dereferences links; an update archive need not keep them).
+ */
+export async function makeV17Bundle(app, { version, build, daemon, appBinary, channel = 'stable', publicKey, feed }) {
+  const res = join(app, 'Contents/Resources');
+  write(join(app, 'Contents/Info.plist'), renderPlist({
+    CFBundleIdentifier: BUNDLE_ID, CFBundleName: 'Operator', CFBundleExecutable: 'Operator', CFBundleIconFile: 'Operator',
+    CFBundleShortVersionString: version, CFBundleVersion: String(build), OperatorVersion: version, LSMinimumSystemVersion: '14.0',
+  }));
+  mkdirSync(join(app, 'Contents/MacOS'), { recursive: true });
+  mkdirSync(join(app, 'Contents/Helpers'), { recursive: true });
+  copyFileSync(appBinary, join(app, 'Contents/MacOS/Operator'));
+  chmodSync(join(app, 'Contents/MacOS/Operator'), 0o755);
+  copyFileSync(process.execPath, join(app, 'Contents/Helpers/node'));
+  chmodSync(join(app, 'Contents/Helpers/node'), 0o755);
+  if (process.platform === 'darwin') write(join(app, 'Contents/Helpers/OperatorMac'), readFileSync('/usr/bin/true'), 0o755);
+  copyFileSync(daemon, join(app, 'Contents/Helpers/operatord'));
+  chmodSync(join(app, 'Contents/Helpers/operatord'), 0o755);
+  await stage(res, { nodeModules: true });
+  const pkg = JSON.parse(readFileSync(join(res, 'package.json'), 'utf8'));
+  write(join(res, 'package.json'), JSON.stringify({ ...pkg, version, build }, null, 2) + '\n');
+  write(join(res, 'update.json'), JSON.stringify({ product: BUNDLE_ID, channel, feed, public_key: publicKey }));
   return app;
 }
 

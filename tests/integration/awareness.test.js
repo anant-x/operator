@@ -80,12 +80,17 @@ test('the monitor reads only changed regions, redacts, fuses context and emits s
   assert.equal(reminder.url, 'https://calendar.example.com/day');
   assert.equal(reminder.app, 'Google Chrome');
 
-  // Idle after two quiet ticks, active again on the next change; a dialog is a signal.
+  // Idle after two quiet ticks, active again on the next change; a dialog is a signal. While the
+  // screen stays still it is sampled every 30 s instead of every 5 s (battery), and at the normal
+  // rate again as soon as it changes.
   const still = { image: { grid: grid([0, 0, 1, 1]) }, app: 'Google Chrome', title: 'Calendar' };
+  assert.equal(m.nextDelay(), 5000);
   assert.deepEqual(await step({ ...still }, []), []);
   assert.deepEqual(await step({ ...still }, []), ['screen.idle']);
+  assert.equal(m.nextDelay(), 30000, 'a still screen is sampled less often');
   assert.deepEqual(await step({ image: { grid: grid([0.2, 0.2, 0.5, 0.5]) }, app: 'Finder', title: 'Delete “Taxes”?', focus: { windowSubrole: 'AXDialog' } }, []),
     ['screen.app_changed', 'screen.signal:dialog', 'screen.active']);
+  assert.equal(m.nextDelay(), 5000, 'back to the normal rate once the screen changes');
 });
 
 const xReady = process.platform === 'linux' && ['Xvfb', 'xdotool', 'import', 'display', 'convert', 'tesseract'].every(has);

@@ -59,7 +59,7 @@ fn paths(dir_flag: Option<String>) -> Paths {
 
 fn usage() -> ! {
     eprintln!(
-        "operatord {}\n\nUsage:\n  operatord run [--dir DIR] [--remote ADDR]  run the daemon in the foreground; --remote also accepts\n                                             paired agents on other machines over TLS (e.g. 0.0.0.0:7443)\n  operatord status [--dir DIR]               print health as JSON (exit 1 when not running)\n  operatord stop [--dir DIR]                 ask a running daemon to shut down\n  operatord paths [--dir DIR]                print socket, token and database paths\n  operatord remote pair NAME [--host HOST] [--kinds a,b]  pair a device; prints its one-time pairing JSON\n  operatord remote list                      list paired devices\n  operatord remote revoke DEVICE_ID          revoke a device (closes its sessions, requeues its tasks)\n  operatord schema [--db FILE]               the schema this build supports, and a database's (exit 3 when newer)\n  operatord migrate --db FILE                bring a database (e.g. a copy) to this build's schema\n  operatord backup [--db FILE] --to FILE     consistent copy of the database, safe while running\n  operatord version",
+        "operatord {}\n\nUsage:\n  operatord run [--dir DIR] [--remote ADDR]  run the daemon in the foreground; --remote also accepts\n                                             paired agents on other machines over TLS (e.g. 0.0.0.0:7443)\n  operatord status [--dir DIR]               print health as JSON (exit 1 when not running)\n  operatord stop [--dir DIR]                 ask a running daemon to shut down\n  operatord halt [REASON] [--dir DIR]        stop all agent activity at once (survives restarts)\n  operatord resume [--dir DIR]               lift the stop\n  operatord paths [--dir DIR]                print socket, token and database paths\n  operatord remote pair NAME [--host HOST] [--kinds a,b]  pair a device; prints its one-time pairing JSON\n  operatord remote list                      list paired devices\n  operatord remote revoke DEVICE_ID          revoke a device (closes its sessions, requeues its tasks)\n  operatord schema [--db FILE]               the schema this build supports, and a database's (exit 3 when newer)\n  operatord migrate --db FILE                bring a database (e.g. a copy) to this build's schema\n  operatord backup [--db FILE] --to FILE     consistent copy of the database, safe while running\n  operatord version",
         util::VERSION
     );
     std::process::exit(2)
@@ -85,6 +85,9 @@ fn main() {
         Some("run") => std::process::exit(run(p, remote)),
         Some("status") => std::process::exit(client_call(&p, "health", json!({}), true)),
         Some("stop") => std::process::exit(client_call(&p, "daemon.shutdown", json!({}), false)),
+        // The global stop, usable when every other part of Operator is unresponsive.
+        Some("halt") => std::process::exit(client_call(&p, "control.halt", json!({ "reason": args.get(1).map(String::as_str).unwrap_or("Stopped by the owner.") }), true)),
+        Some("resume") => std::process::exit(client_call(&p, "control.resume", json!({}), true)),
         Some("remote") => {
             let (method, params) = match (args.get(1).map(String::as_str), args.get(2)) {
                 (Some("pair"), Some(name)) => {
@@ -284,6 +287,10 @@ async fn serve(p: Paths, database: db::Db, token: String, owner_token: String, s
         })
         .await;
     if let Err(e) = previous {
+        eprintln!("operatord: startup: {e}");
+        return 1;
+    }
+    if let Err(e) = server::load_control(&state).await {
         eprintln!("operatord: startup: {e}");
         return 1;
     }
