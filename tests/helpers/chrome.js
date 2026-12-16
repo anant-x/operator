@@ -50,11 +50,18 @@ export async function startChromium({ udd, extDir, downloads, url = 'about:blank
   const bin = process.env.OPERATOR_CHROMIUM || chromium.executablePath();
   const args = ['--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-gpu', `--user-data-dir=${udd}`,
     `--disable-extensions-except=${extDir}`, `--load-extension=${extDir}`, '--remote-debugging-port=0', url];
-  if (process.getuid?.() === 0) args.unshift('--no-sandbox');
+  // As Playwright's own launch does: Linux CI runners (Ubuntu 24.04) block the user namespaces
+  // Chromium's sandbox needs, and Playwright's Chromium has no setuid helper, so it would abort.
+  if (process.platform === 'linux' || process.getuid?.() === 0) args.unshift('--no-sandbox');
   const child = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
-  let err = '';
-  child.stderr.on('data', (d) => { err = (err + d).slice(-4000); });
-  return { child, get stderr() { return err; }, async stop() { if (child.exitCode === null) { const gone = new Promise((r) => child.once('exit', r)); child.kill('SIGTERM'); await Promise.race([gone, new Promise((r) => setTimeout(r, 5000))]); if (child.exitCode === null) child.kill('SIGKILL'); } } };
+  let err = '', fatal = '';
+  child.stderr.on('data', (d) => {
+    err = (err + d).slice(-4000);
+    const f = String(d).split('\n').find((l) => /FATAL|No usable sandbox/.test(l));
+    if (f && !fatal) fatal = f.slice(0, 400);
+  });
+  // The first fatal line, if any, then the end of the output (a crash ends in a register dump).
+  return { child, get stderr() { return [fatal, child.exitCode !== null ? `(exited ${child.exitCode ?? child.signalCode})` : '', err.slice(-300)].filter(Boolean).join(' | '); }, async stop() { if (child.exitCode === null) { const gone = new Promise((r) => child.once('exit', r)); child.kill('SIGTERM'); await Promise.race([gone, new Promise((r) => setTimeout(r, 5000))]); if (child.exitCode === null) child.kill('SIGKILL'); } } };
 }
 
 
@@ -84,7 +91,7 @@ export async function connectedChrome({ version = '17.1.0' } = {}) {
     async launch() {
       browser = await startChromium({ udd, extDir: env.OPERATOR_CHROME_EXTENSION_DIR, downloads });
       return until(async () => (await owner.call('endpoint.list').catch(() => [])).find((e) => e.name === 'chrome'), { timeoutMs: 30000, message: 'Chrome to connect' })
-        .catch((e) => { const log = join(env.OPERATOR_HOME, 'logs', 'chrome-host.log'); throw Error(`${e.message} (${browser.stderr.slice(-300)})\nhost log: ${existsSync(log) ? readFileSync(log, 'utf8') : 'none'}`); });
+        .catch((e) => { const log = join(env.OPERATOR_HOME, 'logs', 'chrome-host.log'); throw Error(`${e.message} (${browser.stderr})\nhost log: ${existsSync(log) ? readFileSync(log, 'utf8') : 'none'}`); });
     },
     async stop() { await browser?.stop(); await d.stop(); server.closeAllConnections(); server.close(); rmSync(root, { recursive: true, force: true }); },
   };

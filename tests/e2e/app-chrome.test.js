@@ -102,7 +102,7 @@ test('Connect Chrome from the app, then a command runs in the owner\'s signed-in
   // 2. The owner's Chrome, already signed in to the course site, loads the extension. It pairs in
   //    the window the click opened, and the card turns to Connected by itself.
   owners = await startChromium({ udd, extDir, downloads, url: `${site}/login` });
-  await card.getByText('Connected', { exact: true }).waitFor({ timeout: 45000 }).catch((e) => { throw Error(`${e.message}\n${owners.stderr.slice(-400)}\n${hostLog()}`); });
+  await card.getByText('Connected', { exact: true }).waitFor({ timeout: 45000 }).catch((e) => { throw Error(`${e.message}\n${owners.stderr}\n${hostLog()}`); });
   await page.locator('#state').getByText('Chrome connected').waitFor({ timeout: 10000 });
   const status = await h.call('chrome.status');
   assert.equal(status.connected, true);

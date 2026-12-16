@@ -38,7 +38,7 @@ test('the app and the agents use the owner\'s Chrome through the native bridge',
   assert.ok(before.pairing_until > Date.now());
 
   browser = await startChromium({ udd, extDir: env.OPERATOR_CHROME_EXTENSION_DIR, downloads });
-  const ep = await until(async () => (await owner.call('endpoint.list')).find((e) => e.name === 'chrome'), { timeoutMs: 30000, message: `Chrome to connect (${browser.stderr.slice(-400)})` })
+  const ep = await until(async () => (await owner.call('endpoint.list')).find((e) => e.name === 'chrome'), { timeoutMs: 30000, message: `Chrome to connect (${browser.stderr})` })
     .catch((e) => { const log = join(env.OPERATOR_HOME, 'logs', 'chrome-host.log'); throw Error(`${e.message}\nhost log: ${existsSync(log) ? readFileSync(log, 'utf8') : 'none'}`); });
   assert.equal(ep.info.extension_id, EXTENSION_ID, 'Chrome gave the extension the ID its key fixes');
   assert.equal(ep.info.version, '17.1.0');
