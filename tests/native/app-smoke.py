@@ -7,7 +7,9 @@ It checks, and measures:
   1. cold start: the app starts its host, and the host starts Operator's core (time to "ready");
   2. start-up and idle cost: the CPU time every Operator process (the app and its web view, its host,
      operatord and the agent host) used to start and settle (--settle seconds), then their CPU and
-     memory over --idle seconds, from cumulative CPU time, not an instantaneous guess;
+     memory over --idle seconds, from cumulative CPU time, not an instantaneous guess. On macOS the
+     web view's WebKit service processes are started by launchd, not the app, so the ones that
+     appeared after the launch are counted with it;
   3. quit: the app and its host exit, and the core keeps running in the background;
   4. warm start: launched again, the app connects to the running core (time to "ready").
 Runs with a disposable home, so it never touches the owner's data, keys or login items.
@@ -64,6 +66,14 @@ def tree(roots, procs):
         found.add(p)
         frontier.extend(c for c, v in procs.items() if v[0] == p)
     return found
+
+
+def webkit_services(procs, before):
+    """macOS runs a web view's content, network and GPU work in WebKit service processes that
+    launchd starts (their parent is not the app); count the ones that appeared after the launch."""
+    if LINUX:
+        return set()
+    return {p for p, v in procs.items() if p not in before and "com.apple.WebKit." in v[3]}
 
 
 def daemon_pid(env, home):
@@ -133,6 +143,7 @@ with tempfile.TemporaryDirectory(prefix="operator-smoke-", dir="/tmp" if os.path
     proc = None
     try:
         # 1. Cold start.
+        prelaunch = set(processes())
         proc, ready, cold, output = launch(env)
         if ready is None or ready.get("core") is not True:
             print(logs(home))
@@ -147,14 +158,14 @@ with tempfile.TemporaryDirectory(prefix="operator-smoke-", dir="/tmp" if os.path
         time.sleep(max(0.0, settle_s - cold))
         dpid = daemon_pid(env, home)
         before = processes()
-        mine = tree([proc.pid] + ([dpid] if dpid else []), before)
+        mine = tree([proc.pid] + ([dpid] if dpid else []), before) | webkit_services(before, prelaunch)
         result["startup_cpu_s"] = round(sum(before[p][2] for p in mine), 2)
         print(f"app-smoke: start-up used {result['startup_cpu_s']}s of CPU across Operator's processes in the first {settle_s:.0f}s")
         t0 = time.monotonic()
         time.sleep(idle_s)
         after = processes()
         span = time.monotonic() - t0
-        mine_after = tree([proc.pid] + ([dpid] if dpid else []), after)
+        mine_after = tree([proc.pid] + ([dpid] if dpid else []), after) | webkit_services(after, prelaunch)
         rows = []
         for pid in sorted(mine_after):
             ppid, rss, cpu, cmd = after[pid]
@@ -163,6 +174,7 @@ with tempfile.TemporaryDirectory(prefix="operator-smoke-", dir="/tmp" if os.path
             if "shell.js" in cmd: name = "desktop host (node shell.js)"
             elif "host.js" in cmd: name = "agent host (node host.js)"
             elif "operatord" in cmd: name = "operatord"
+            elif "com.apple.WebKit." in cmd: name = "web view: " + Path(cmd.split()[0]).name.replace("com.apple.WebKit.", "WebKit ")
             elif pid == proc.pid: name = "app"
             rows.append({"pid": pid, "name": name, "rss_mb": round(rss / 1024, 1), "cpu_pct": round(100 * max(0.0, cpu - cpu0) / span, 2)})
         result["idle"] = {
