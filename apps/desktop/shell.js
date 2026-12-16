@@ -14,7 +14,8 @@ import { createInterface } from 'node:readline';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { mkdir } from 'node:fs/promises';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+import { isMain } from '../core/entry.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { startCore, hostSpec, workspaceCall, ensureWorkersFile } from '../core/launch.js';
@@ -450,6 +451,6 @@ export async function runShell({
   return exitCode;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+if (isMain(import.meta.url)) {
   runShell().then((code) => process.exit(code || 0)).catch((e) => { process.stderr.write('Operator host failed: ' + (e.stack || e.message) + '\n'); process.exit(1); });
 }

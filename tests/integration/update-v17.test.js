@@ -40,6 +40,8 @@ test('an installed v16 updates itself to v17, v17\'s own host commits it, and th
     t.skip('needs a Rust toolchain to build operatord');
     return;
   }
+  // On macOS /tmp is a symlink, so the installed app is started by a path that is not its real
+  // path (the host must still know it is the program being run; tests/unit/entry.test.js).
   const root = mkdtempSync('/tmp/opu17-');
   const home = join(root, 'h');
   const out = join(root, 'out');

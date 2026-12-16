@@ -10,7 +10,7 @@
 // Memory search is off unless --allow-memory is given: an MCP client may send what it reads to
 // its own model provider.
 import { createInterface } from 'node:readline';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './entry.js';
 import { connect } from '../../packages/daemon-client/index.js';
 
 export const PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
@@ -148,6 +148,6 @@ export async function serve({ stdin = process.stdin, stdout = process.stdout, ar
   daemon.close();
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (isMain(import.meta.url)) {
   serve().catch((e) => { process.stderr.write(`operator mcp: ${e.message}\n`); process.exit(1); });
 }

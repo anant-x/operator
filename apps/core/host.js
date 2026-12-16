@@ -11,7 +11,7 @@
 // agents), OPERATOR_BROWSER_AGENTS / OPERATOR_TOOL_AGENTS (concurrency), OPERATOR_HOME.
 import Anthropic from '@anthropic-ai/sdk';
 import { homedir } from 'node:os';
-import { pathToFileURL } from 'node:url';
+import { isMain } from './entry.js';
 import { connect, ensureDaemon } from '../../packages/daemon-client/index.js';
 import { createRouter, redactText, resolveKey } from '../../packages/providers/index.js';
 import { canRunVirtualDisplays, DisplayPool } from './displays.js';
@@ -187,6 +187,6 @@ async function main() {
   host.client.on('closed', lost);
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+if (isMain(import.meta.url)) {
   main().catch((e) => { console.error('Agent host failed: ' + (e.stack || e.message)); process.exit(1); });
 }

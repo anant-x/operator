@@ -15,7 +15,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { isMain } from './entry.js';
 import { connectRemote } from '../../packages/daemon-client/index.js';
 import { createRouter, readSecret, resolveKey, writeSecret } from '../../packages/providers/index.js';
 import { canRunVirtualDisplays, DisplayPool } from './displays.js';
@@ -140,6 +140,6 @@ async function main() {
   process.exit(2);
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+if (isMain(import.meta.url)) {
   main().catch((e) => { console.error('Remote host failed: ' + (e.message || e)); process.exit(1); });
 }
