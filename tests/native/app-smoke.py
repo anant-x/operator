@@ -106,7 +106,19 @@ def quit_app(proc):
     return time.monotonic() - t
 
 
-with tempfile.TemporaryDirectory(prefix="operator-smoke-") as home:
+def logs(home):
+    """The host's and the core's logs, for a failed start."""
+    found = []
+    for rel in ("Library/Logs/Operator/host.log", ".operator/logs/app.log", ".operator/daemon/operatord.log"):
+        f = Path(home) / rel
+        if f.is_file():
+            found.append(f"--- {rel} ---\n" + f.read_text(errors="replace")[-3000:])
+    return "\n".join(found) or "(no logs written)"
+
+
+# Under /tmp: macOS's per-user temporary folder (/var/folders/…) is long enough to push the core's
+# socket path past the 100-byte Unix socket limit, which operatord refuses. A real home is short.
+with tempfile.TemporaryDirectory(prefix="operator-smoke-", dir="/tmp" if os.path.isdir("/tmp") else None) as home:
     env = {k: v for k, v in os.environ.items() if not k.startswith("OPERATOR_")}
     env.update({"HOME": home, "OPERATOR_HOME": os.path.join(home, ".operator")})
     if not daemon.is_file():
@@ -122,6 +134,8 @@ with tempfile.TemporaryDirectory(prefix="operator-smoke-") as home:
     try:
         # 1. Cold start.
         proc, ready, cold, output = launch(env)
+        if ready is None or ready.get("core") is not True:
+            print(logs(home))
         assert ready is not None, "the app's host never reported ready"
         assert ready.get("core") is True, f"the host started without Operator's core: {ready}"
         result["cold_start_s"] = round(cold, 2)
