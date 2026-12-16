@@ -193,7 +193,7 @@ jobs:
 
           ### Downloads
           - **Operator-v*-mac-arm64.zip**: the Operator app for Apple silicon (macOS 14+), with its own Node runtime, the operatord core and Autopilot. It is signed with Operator's release certificate but not notarized by Apple, so macOS blocks the first launch: open it once, then choose System Settings → Privacy & Security → Open Anyway (on macOS 14, right-click → Open also works). It updates itself from then on.
-          - **Operator-v*-extension.zip**: unzip, then Chrome Extensions → Developer mode → Load unpacked → select the folder containing manifest.json.
+          - **Operator-v*-extension.zip**: the extension on its own: unzip, then Chrome Extensions → Developer mode → Load unpacked → select the folder containing manifest.json. With the Mac app, use Connect Chrome (Connections) instead: it sets up the copy that connects to the app and updates with it.
           - **Operator-v*.zip**: full source project. Run `npm ci`, build the core with `cargo build --release --manifest-path native/operatord/Cargo.toml`, then `npm run app` (needs Rust; on Linux, WebKitGTK 4.1).
           MD
       - uses: actions/upload-artifact@v4
