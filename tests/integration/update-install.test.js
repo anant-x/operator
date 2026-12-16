@@ -164,10 +164,15 @@ test('an update installs when asked, hands a running task back with its checkpoi
   t.after(() => backHome.close());
   const health = await backHome.owner.call('health');
   assert.equal(health.build, '101');
-  // The task kept its checkpoint and was picked up again by the new version's worker.
+  // The task kept its checkpoint and is picked up again by the new version's worker. The health
+  // checks only need the agent host's process running, so the worker may claim it a moment later.
   const task = await backHome.owner.call('task.get', { id });
   assert.ok(['running', 'queued'].includes(task.status), task.status);
-  assert.ok(s.probeLog().some((l) => l.task === id && l.resumed_from?.step === 1), 'resumed from the checkpoint');
+  await until(() => s.probeLog().some((l) => l.task === id && l.resumed_from?.step === 1), { timeoutMs: 30000, everyMs: 200, message: 'the new worker to resume from the checkpoint' })
+    .catch(async (e) => {
+      const now = await backHome.owner.call('task.get', { id });
+      assert.fail(`${e.message}. Task ${now.status}, checkpoint ${JSON.stringify(now.checkpoint)}. Probe log: ${JSON.stringify(s.probeLog())}`);
+    });
   const events = (await backHome.owner.call('event.list', { types: ['task.released'] })).filter((e) => e.task_id === id || e.data?.reason === 'worker stopping');
   assert.ok(events.length >= 1, 'released on shutdown rather than failed');
   // Settings, browser profile and history are untouched; the old version is kept for going back.
