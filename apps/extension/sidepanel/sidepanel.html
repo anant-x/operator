@@ -205,6 +205,16 @@
           </div>
           <div class="form-footer"><button type="submit" class="btn btn-sm btn-primary">Start</button></div>
         </form>
+        <div class="apple-card hidden" id="bridge-card">
+          <div class="core-row">
+            <div class="core-main"><strong id="bridge-site">This page</strong><span class="hint" id="bridge-site-hint"></span></div>
+            <div class="core-actions"><button type="button" class="btn btn-xs btn-primary" id="bridge-site-toggle">Allow</button></div>
+          </div>
+          <h4 class="apple-h4 core-heading">Sites Operator may use</h4>
+          <div class="core-list" id="bridge-sites"></div>
+          <h4 class="apple-h4 core-heading">Browser tasks</h4>
+          <div class="core-list" id="bridge-tasks"></div>
+        </div>
         <div class="apple-card core-briefing hidden" id="core-briefing-card">
           <div class="section-header">
             <h4 class="apple-h4">Briefing</h4>
@@ -843,6 +853,7 @@
   <script type="module" src="mac.js"></script>
   <script type="module" src="autopilot.js"></script>
   <script type="module" src="core.js"></script>
+  <script type="module" src="bridge.js"></script>
   <script type="module" src="life.js"></script>
   <script type="module" src="updates.js"></script>
   </body>
