@@ -34,6 +34,7 @@ import { servers as mcpServers, mcp } from './core/mcp.js';
 import { transcribe, speak } from './shell/voice.js';
 import { BrowserProfiles } from './shell/profiles.js';
 import { ChromeConnector } from '../chrome/install.js';
+import { InstallManager, openApp, reveal } from './install/manager.js';
 import { readFileSync } from 'node:fs';
 import { resolveKey, writeSecret, deleteSecret, keySource, ENV_KEYS, PROVIDER_LABELS, COMPATIBLE, CLI_PROVIDERS, findCli } from '../../packages/providers/index.js';
 import { daemonPaths } from '../../packages/daemon-client/index.js';
@@ -92,9 +93,22 @@ export async function runShell({
       return b.executablePath ? { executablePath: b.executablePath } : { channel: b.channel };
     },
   });
+  // The installation: which copy is canonical, other copies and running instances, and the safe
+  // repairs (the record the Chrome launcher reads, Open at login). A copy that is not the
+  // installed one, and not newer than it, uses the core without taking it over.
+  const install = new InstallManager({ env, home, platform, log });
+  let installState = null;
+  if (install.self) {
+    installState = await install.assess().catch((e) => ({ error: e.message, mayOwn: true, problems: [] }));
+    for (const p of installState.problems || []) log(`Installation: ${p.summary}`);
+    if (installState.mayOwn) await install.writeRecord({ copies: installState.copies }).then((r) => { if (r.written) log(`Recorded the installation at ${r.record.app}.`); }).catch((e) => log('Installation record: ' + e.message));
+    if ((installState.problems || []).some((p) => p.id === 'launch_agent' && p.repair?.automatic)) {
+      await install.repairLaunchAgent(installState.canonical).then((r) => { if (r.changed) log(`Open at login now starts ${installState.canonical}.`); }).catch((e) => log('Open at login: ' + e.message));
+    }
+  }
   let core;
   try {
-    core = coreRef.current = await startCore({ env: coreEnv(), spec: hostSpec({ env: coreEnv() }), log }).catch((e) => ({ available: false, reason: e.message }));
+    core = coreRef.current = await startCore({ env: coreEnv(), spec: hostSpec({ env: coreEnv() }), log, mayOwn: installState?.mayOwn ?? true }).catch((e) => ({ available: false, reason: e.message }));
     if (!core.available) log('Operator core not started: ' + core.reason);
   } catch (e) {
     if (verify) await updates.updater.failLaunch(verify, e);
@@ -226,6 +240,7 @@ export async function runShell({
       build: updates.updater.bundle?.build ?? null,
       channel: updates.updater.status().settings?.channel || 'stable',
       platform, node: process.versions.node, core: core?.available ? 'running' : core?.reason || 'unavailable',
+      relation: core?.relation || null, install: installState ? { location: installState.self?.location ?? null, canonical: installState.canonical ?? null, mayOwn: installState.mayOwn, problems: (installState.problems || []).length } : null,
       mode, halted, paths: { home: operatorHome, profile },
     }),
     'core.call': ({ method, params }) => workspaceCall(core, String(method || ''), params, { importMemory: importBrowserMemory }),
@@ -388,6 +403,31 @@ export async function runShell({
     },
     'ui.visible': ({ visible: v } = {}) => { visible = Boolean(v); if (visible) { clearTimeout(sampleTimer); sampleLoop(); } return { ok: true }; },
     'app.quit': () => { quit(); return { ok: true }; },
+    // The installation manager (v18). Archiving and quitting another copy need `confirm: true`,
+    // which the interface sends only after the owner agreed in a dialog naming the copy.
+    'install.status': async () => (installState = install.self ? await install.assess() : { self: null, problems: [], mayOwn: true, copies: await install.copies(), instances: await install.instances() }),
+    'install.archived': () => install.archived(),
+    'install.repair': async ({ id, target, confirm = false } = {}) => {
+      const yes = confirm === true;
+      switch (String(id || '')) {
+        case 'archive': return install.archive(String(target || ''), { confirm: yes });
+        case 'restore': return install.restore(String(target || ''));
+        case 'quit_instance': return install.quitInstance(Number(target), { confirm: yes });
+        case 'install_self': return install.installSelf({ confirm: yes });
+        case 'launch_agent': return install.repairLaunchAgent();
+        case 'record': return install.writeRecord();
+        case 'reregister': return install.reregister();
+        case 'reveal': return reveal(String(target || installState?.self?.path || ''), { platform });
+        case 'open_canonical': {
+          const app = String(target || await install.canonical() || '');
+          if (!app || !(await install.bundle(app))) throw Error('There is no installed copy of Operator to open.');
+          const r = await openApp(app, { platform });
+          setTimeout(quit, 500); // this copy steps aside once the installed one is starting
+          return { ...r, opened: app };
+        }
+        default: throw Error(`Unknown installation repair ${String(id).slice(0, 40)}.`);
+      }
+    },
   };
 
   async function restartAgents() {
@@ -467,6 +507,13 @@ export async function runShell({
   sampleLoop();
   out('ready', { version: updates.updater.bundle?.version || null, core: Boolean(core?.available), halted, browser: browser?.status() || null });
   trayState();
+  // Installation problems and an outdated copy are shown in the window (the Health Center has the repairs).
+  if (installState?.problems?.length || core?.relation === 'newer_running') {
+    event('install', { problems: installState?.problems || [], relation: core?.relation || null, canonical: installState?.canonical || null });
+    if (core?.relation === 'newer_running' || installState?.mayOwn === false) {
+      shell('notify', { title: 'Another Operator is installed', body: installState?.canonical ? `This copy is not the installed Operator (${installState.canonical}). Open the installed one from the Health Center.` : 'A newer Operator core is running; this copy is outdated.' });
+    }
+  }
   const stop = () => quit();
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
