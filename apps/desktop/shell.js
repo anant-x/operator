@@ -33,6 +33,8 @@ import { readProviderConfig, configureProviders } from './shell/providers.js';
 import { servers as mcpServers, mcp } from './core/mcp.js';
 import { transcribe, speak } from './shell/voice.js';
 import { BrowserProfiles } from './shell/profiles.js';
+import { ChromeConnector } from '../chrome/install.js';
+import { readFileSync } from 'node:fs';
 import { resolveKey, writeSecret, deleteSecret, keySource, ENV_KEYS, PROVIDER_LABELS, COMPATIBLE, CLI_PROVIDERS, findCli } from '../../packages/providers/index.js';
 import { daemonPaths } from '../../packages/daemon-client/index.js';
 
@@ -80,7 +82,7 @@ export async function runShell({
   // Browser agents use the same browser as the dedicated profile (Brave on a Mac that has it),
   // not a Chromium build that only exists where Playwright downloaded one.
   const agentBrowser = env.OPERATOR_CHROMIUM ? null : await chooseBrowser({ env }).catch(() => null);
-  const coreEnv = () => ({ ...env, ...modeEnv(mode), OPERATOR_NOTIFY_VIA: 'app', ...(agentBrowser?.executablePath ? { OPERATOR_CHROMIUM: agentBrowser.executablePath } : {}) });
+  const coreEnv = () => ({ ...env, ...modeEnv(mode), OPERATOR_NOTIFY_VIA: 'app', OPERATOR_BROWSER_FALLBACK: settings.value.browserFallback, ...(agentBrowser?.executablePath ? { OPERATOR_CHROMIUM: agentBrowser.executablePath } : {}) });
   const profiles = new BrowserProfiles({
     root: join(operatorHome, 'browser-profiles'),
     owner: () => (core?.available ? core.owner : null),
@@ -98,6 +100,18 @@ export async function runShell({
     if (verify) await updates.updater.failLaunch(verify, e);
     throw e;
   }
+
+  // The owner's everyday Chrome: the bridge Connect Chrome installs (extension copy, native host,
+  // pairing). Kept current at every launch, so the extension updates with the app.
+  let appVersion = null;
+  try { appVersion = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version; } catch { /* unknown */ }
+  const chromeLink = new ChromeConnector({ env, platform, version: updates.updater.bundle?.version || appVersion, node: process.execPath,
+    owner: () => (core?.available ? core.owner : null), log });
+  chromeLink.refresh().then((r) => { if (r.extension_updated) log('Updated the Chrome extension folder; Chrome reloads the extension by itself.'); }).catch((e) => log('Chrome bridge refresh: ' + e.message));
+  const chromeCall = (method, params = {}, effect = 'read') => {
+    if (!core?.available) throw Error('Operator core is not running.');
+    return chromeLink.call(method, params, { effect });
+  };
 
   // 3. Autopilot on the owner's screen (one physical keyboard and mouse).
   const macInvoke = platform === 'darwin' ? macInvoker(profile) : null;
@@ -175,7 +189,7 @@ export async function runShell({
   };
   let subscription = null;
   if (core?.available) {
-    subscription = await core.owner.subscribe({ types: ['task.', 'approval.', 'control.', 'problem.', 'item.', 'host.', 'automation.', 'intel.answer', 'notification.requested', 'worker.', 'outcome.'] }, (e) => {
+    subscription = await core.owner.subscribe({ types: ['task.', 'approval.', 'control.', 'problem.', 'item.', 'host.', 'automation.', 'intel.answer', 'notification.requested', 'worker.', 'outcome.', 'endpoint.', 'chrome.'] }, (e) => {
       event('core', e);
       if (e.type === 'notification.requested') shell('notify', { title: e.data?.title || 'Operator', body: e.data?.body || '' });
       else if (e.type === 'approval.requested' && settings.value.notifyApprovals) shell('notify', { title: 'Operator needs your approval', body: String(e.data?.summary || '').slice(0, 200), focus: 'approvals' });
@@ -219,6 +233,23 @@ export async function runShell({
     'control.resume': () => resumeAll(),
     'autopilot': (request = {}) => autopilot({}, request),
     'update': (request = {}) => updates.request(request),
+    // Google Chrome, the owner's everyday browser (Connect Chrome).
+    'chrome.status': async () => {
+      const st = await chromeLink.status();
+      if (st.connected) st.sites = (await chromeCall('sites.list').catch(() => ({ sites: {} }))).sites;
+      return { ...st, fallback: settings.value.browserFallback };
+    },
+    'chrome.connect': () => chromeLink.connect(),
+    'chrome.disconnect': () => chromeLink.disconnect(),
+    'chrome.sites': async () => (await chromeCall('sites.list')).sites,
+    'chrome.allowSite': async ({ origin } = {}) => {
+      if (halted) throw Error('Operator is stopped. Resume it first.');
+      return (await chromeCall('sites.grant', { origin: String(origin || '') }, 'act')).sites;
+    },
+    'chrome.removeSite': async ({ origin } = {}) => (await chromeCall('sites.revoke', { origin: String(origin || '') })).sites,
+    'chrome.tabs': async () => (await chromeCall('tabs.list')).tabs,
+    'chrome.downloads': async () => (await chromeCall('downloads.list', { limit: 30 })).downloads,
+    'chrome.forget': async ({ instance } = {}) => ({ removed: await chromeLink.pairings.revoke(String(instance || '')) }),
     'browser.status': () => browser ? browser.status() : { state: 'unavailable', error: 'Browser automation is not installed in this build.' },
     'browser.show': async () => { if (!browser) throw Error('Browser automation is unavailable.'); const s = await browser.show(); updates.updater.extensionId = browser.extensionId; return s; },
     'browser.hide': async () => { if (!browser) throw Error('Browser automation is unavailable.'); return browser.hide(); },
@@ -346,6 +377,7 @@ export async function runShell({
       const next = await settings.update(patch);
       if (next.mode !== before.mode) { mode = await effectiveMode(); await restartAgents(); }
       if (next.browserBackground !== before.browserBackground) { if (next.browserBackground) startBrowser(); else browser?.stop(); }
+      if (next.browserFallback !== before.browserFallback) await restartAgents();
       shell('settings', { settings: next });
       return { ...next, effectiveMode: mode };
     },

@@ -710,6 +710,10 @@ fn open_url(app: &AppHandle, url: &str) {
         show_main(app);
         let s: String = section.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
         let _ = app.emit_to("main", "operator://navigate", json!({ "section": s }));
+    } else if rest.starts_with("connect-chrome") {
+        // The Connections section runs Connect Chrome (the same as clicking its button).
+        show_main(app);
+        let _ = app.emit_to("main", "operator://navigate", json!({ "section": "connections", "action": "connect-chrome" }));
     } else if rest.starts_with("stop") {
         halt(app, "Stopped from a link.");
     } else {

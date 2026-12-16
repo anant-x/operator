@@ -48,7 +48,7 @@ export function originId(argv) {
  */
 export async function runHost({
   env = process.env, argv = process.argv, stdin = process.stdin, stdout = process.stdout,
-  paths = chromePaths(env), connectCore = (o) => connect(o), retryMs = 1000,
+  paths = chromePaths(env), connectCore = (o) => connect(o), retryMs = 1000, pairingCheckMs = 2000,
 } = {}) {
   mkdirSync(join(paths.operatorHome, 'logs'), { recursive: true, mode: 0o700 });
   const log = (m) => {
@@ -79,8 +79,23 @@ export async function runHost({
     host_pid: process.pid, connected_at: Date.now(),
   });
 
+  // The owner can disconnect this browser from the app at any time (Disconnect, or forgetting the
+  // pairing): the live connection ends then, not at Chrome's next restart.
+  let pairingWatch = null;
+  const stillPaired = async () => Boolean((await pairings.all())[hello?.instance]);
+  function revoked() {
+    if (closed) return;
+    log(`the pairing for ${hello?.instance} was removed in the app; disconnecting`);
+    send({ type: 'unpaired', revoked: true, message: 'Operator disconnected this browser. Click Connect Chrome in Operator to connect it again.' });
+    finish();
+  }
+
   /** A call from the app or an agent, through operatord, to the extension. */
-  const forward = (method, params, meta) => new Promise((resolve, reject) => {
+  const forward = async (method, params, meta) => {
+    if (!(await stillPaired().catch(() => true))) { revoked(); throw Object.assign(Error('This browser was disconnected from Operator.'), { code: 'unavailable' }); }
+    return relay(method, params, meta);
+  };
+  const relay = (method, params, meta) => new Promise((resolve, reject) => {
     if (closed) return reject(Object.assign(Error('Chrome closed the connection.'), { code: 'unavailable' }));
     const id = ++seq;
     const timer = setTimeout(() => { calls.delete(id); reject(Object.assign(Error(`Chrome did not answer ${method}.`), { code: 'timeout' })); }, CALL_TIMEOUT_MS);
@@ -143,6 +158,8 @@ export async function runHost({
     }
     let onDisk = null;
     try { onDisk = JSON.parse(readFileSync(join(config.extension_dir || '', 'manifest.json'), 'utf8')).version; } catch { /* not installed by the app */ }
+    pairingWatch = setInterval(() => { stillPaired().then((ok) => { if (!ok) revoked(); }, () => {}); }, pairingCheckMs);
+    pairingWatch.unref?.();
     send({ type: 'welcome', instance: hello.instance, operator_version: config.operator_version || null, extension_on_disk: onDisk });
     status();
     joinCore().catch((e) => log(`could not join the core: ${e.message}`));
@@ -204,6 +221,7 @@ export async function runHost({
   function finish() {
     if (closed) return;
     closed = true;
+    clearInterval(pairingWatch);
     for (const c of calls.values()) { clearTimeout(c.timer); c.reject(Object.assign(Error('Chrome closed the connection.'), { code: 'unavailable' })); }
     calls.clear();
     client?.close();

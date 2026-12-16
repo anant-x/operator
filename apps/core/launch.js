@@ -16,6 +16,8 @@ const PASS = ['OPERATOR_HOME', 'OPERATOR_DAEMON_DIR', 'OPERATOR_PROFILE', 'OPERA
   'OPERATOR_GEMINI_MODEL', 'OPERATOR_MONITOR_SECONDS', 'OPERATOR_MONITOR_DISPLAY', 'OPERATOR_PROACTIVE', 'DISPLAY', 'PATH', 'HOME', 'LANG', 'TZ',
   // v17: notifications through the app, and the OpenAI-compatible providers' settings.
   'OPERATOR_NOTIFY_VIA', 'OPERATOR_PROVIDERS', 'OLLAMA_HOST',
+  // v17.1: what browser tasks do while Chrome is not connected.
+  'OPERATOR_BROWSER_FALLBACK',
   // Desktop notifications on Linux go over the session bus.
   'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR'];
 

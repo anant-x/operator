@@ -60,7 +60,7 @@ export async function mount(view, ctx, opts = {}) {
         field('Reduce motion', 'Turns off the orbit and sheet animations.', el('input', { type: 'checkbox', class: 'switch', checked: s.reduceMotion, onchange: (e) => save({ reduceMotion: e.target.checked }) }))]),
       section('Performance', [
         field('Mode', s.mode === 'auto' ? `Currently ${s.effectiveMode}.` : 'How many agents run at once and how often the screen is checked.', seg([['balanced', 'Balanced'], ['battery', 'Battery'], ['performance', 'Performance'], ['auto', 'Automatic']], s.mode, (v) => save({ mode: v }, 'Mode changed; agents restarted').then(general))),
-        field('Keep the agent browser running', 'Lets browser agents and watchers work while the window is closed.', el('input', { type: 'checkbox', class: 'switch', checked: s.browserBackground, onchange: (e) => save({ browserBackground: e.target.checked }) }))]),
+        field('Keep the separate agent browser running', 'Only for tasks that ask for a separate browser. Browser work normally happens in your own Chrome.', el('input', { type: 'checkbox', class: 'switch', checked: s.browserBackground, onchange: (e) => save({ browserBackground: e.target.checked }) }))]),
       section('Notifications', [
         field('When an approval is needed', '', el('input', { type: 'checkbox', class: 'switch', checked: s.notifyApprovals, onchange: (e) => save({ notifyApprovals: e.target.checked }) })),
         field('When a task fails', '', el('input', { type: 'checkbox', class: 'switch', checked: s.notifyFailures, onchange: (e) => save({ notifyFailures: e.target.checked }) }))]),

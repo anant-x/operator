@@ -26,7 +26,7 @@ function fakeExtension({ env, id = EXTENSION_ID, paths = chromePaths(env) } = {}
   const got = [];
   const reader = new FrameReader((m) => got.push(m));
   fromHost.on('data', (c) => reader.push(c));
-  const done = runHost({ env, argv: ['node', 'host.js', `chrome-extension://${id}/`, '--parent-window=0'], stdin: toHost, stdout: fromHost, paths, retryMs: 100 });
+  const done = runHost({ env, argv: ['node', 'host.js', `chrome-extension://${id}/`, '--parent-window=0'], stdin: toHost, stdout: fromHost, paths, retryMs: 100, pairingCheckMs: 200 });
   let rid = 0;
   const ext = {
     got, done,
@@ -185,10 +185,18 @@ test('the host pairs an install, serves the chrome endpoint and forwards the ext
   again.send({ type: 'hello', id: EXTENSION_ID, version: '17.1.0', instance: 'instance-a1', secret: paired.secret });
   await again.wait((m) => m.type === 'welcome', 'welcome with the secret');
   assert.ok(!again.got.some((m) => m.type === 'unpaired'));
-  again.close();
-  await again.done;
+  await until(async () => (await owner2.call('endpoint.list')).some((e) => e.name === 'chrome'), { message: 'endpoint back with the secret' });
 
-  // A wrong secret is just an unpaired install again.
+  // The owner disconnects this browser in the app: the live connection ends at once, not at
+  // Chrome's next restart, and nothing more reaches the browser.
+  await new Pairings(paths.dir).revoke('instance-a1');
+  await again.wait((m) => m.type === 'unpaired' && m.revoked, 'revocation notice');
+  await again.done;
+  await until(async () => !(await owner2.call('endpoint.list')).some((e) => e.name === 'chrome'), { message: 'endpoint gone after the pairing was revoked' });
+  await assert.rejects(owner2.callEndpoint('chrome', 'tabs.list', {}, { effect: 'read' }));
+  again.close();
+
+  // A wrong (or revoked) secret is just an unpaired install again.
   const wrong = fakeExtension({ env });
   wrong.send({ type: 'hello', id: EXTENSION_ID, version: '17.1.0', instance: 'instance-a1', secret: 'x'.repeat(43) });
   await wrong.wait((m) => m.type === 'unpaired', 'unpaired with a wrong secret');

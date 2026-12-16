@@ -1,6 +1,7 @@
 // Connections: the AI providers Operator can use (keys live in the OS credential store and are
 // never shown), how it routes between them with measured accuracy, latency and cost, local
-// models, MCP servers, the agent browser, and the accounts its connectors watch.
+// models, MCP servers, your everyday Google Chrome (Connect Chrome), the optional dedicated agent
+// browser, and the accounts its connectors watch.
 import { el, fill, btn, chip, row, empty, section, head, act, money, pct, plural, dot, toast, confirmSheet, when } from '../ui.js';
 
 const POLICY = [['quality', 'Best answer', 'The most capable model that is available'], ['balanced', 'Balanced', 'Weighs measured accuracy, speed and cost'],
@@ -8,9 +9,9 @@ const POLICY = [['quality', 'Best answer', 'The most capable model that is avail
 const SOURCE = { keychain: 'In your keychain', env: 'From the environment', none: 'Not set' };
 const CONNECTOR_STATE = { ok: 'up to date', partial: 'partly updated', error: 'failing', auth: 'token rejected', starting: 'starting' };
 
-export async function mount(view, ctx) {
+export async function mount(view, ctx, opts = {}) {
   const { openDrawer, closeDrawer } = await import('../ui.js');
-  const routing = el('div'), keys = el('div'), assistantsBox = el('div'), stats = el('div'), local = el('div'), mcpBox = el('div'), browserBox = el('div'), profilesBox = el('div'), selfBox = el('div'), accounts = el('div');
+  const chromeBox = el('div'), routing = el('div'), keys = el('div'), assistantsBox = el('div'), stats = el('div'), local = el('div'), mcpBox = el('div'), browserBox = el('div'), profilesBox = el('div'), selfBox = el('div'), accounts = el('div');
   let alive = true;
 
   function keySheet(p) {
@@ -98,7 +99,69 @@ export async function mount(view, ctx) {
       sub: [b.browser ? `${b.browser}` : '', b.profile ? 'its own profile, separate from your browser' : '', b.restarts ? `recovered from ${plural(b.restarts, 'crash', 'crashes')}` : '', b.error || ''].filter(Boolean).join(', '),
       meta: b.state === 'running' ? [b.visible ? btn('Hide', () => act(() => ctx.rpc('browser.hide'), 'Browser hidden').then(renderBrowser), 'small') : btn('Show', () => act(() => ctx.rpc('browser.show'), 'Browser shown').then(renderBrowser), 'small'),
         btn('Stop', () => act(() => ctx.rpc('browser.stop'), 'Browser stopped').then(renderBrowser), 'ghost small')] : b.state !== 'unavailable' ? [btn('Start', () => act(() => ctx.rpc('browser.show'), 'Browser started').then(renderBrowser), 'small')] : [],
-    }), el('p', { class: 'muted', style: { fontSize: 'var(--t-sm)' } }, 'Sign in to sites here once; browser agents reuse the session in isolated tabs. It runs without a window unless a task needs you to see it.'));
+    }), el('p', { class: 'muted', style: { fontSize: 'var(--t-sm)' } }, 'Optional. Only for tasks that name a profile or ask for a separate browser, and, if you choose, while Chrome is closed. It has its own profile, separate from your Chrome.'));
+  }
+
+  // Google Chrome, the owner's everyday browser: agents work in its signed-in tabs through the
+  // companion extension, over an authenticated native-messaging bridge to operatord.
+  let connecting = false;
+  async function connectChrome() {
+    if (connecting) return;
+    connecting = true;
+    try {
+      const r = await ctx.rpc('chrome.connect');
+      if (r.connected) toast('Chrome is connected', 'ok');
+      renderChrome(r);
+    } catch (e) { toast(e.message, 'bad'); }
+    finally { connecting = false; }
+  }
+  const host = (o) => { try { return new URL(o).host; } catch { return o; } };
+  async function renderChrome(given) {
+    const c = given || await ctx.rpc('chrome.status').catch((e) => ({ error: e.message }));
+    if (!alive) return;
+    ctx.state.chrome = c;
+    if (c.error && c.installed === undefined) { fill(chromeBox, empty('Chrome status is not available.', c.error)); return; }
+    const ep = c.endpoint;
+    const sites = Object.entries(c.sites || {}).sort((a, b) => (b[1].granted_at || 0) - (a[1].granted_at || 0));
+    const state = c.connected ? 'Connected' : c.pairing_until ? 'Waiting for Chrome' : c.installed ? 'Not running' : 'Not connected';
+    const sub = c.connected
+      ? [ep?.info?.browser || 'Google Chrome', ep?.info?.version ? `extension ${ep.info.version}` : '', ep?.info?.profile ? `profile ${ep.info.profile}` : ''].filter(Boolean).join(', ')
+      : c.pairing_until ? `Load the extension in Chrome; pairing stays open until ${new Date(c.pairing_until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`
+      : c.installed ? 'Chrome is closed, or the Operator extension is turned off in it. It reconnects by itself when Chrome opens.'
+      : c.chrome_found === false ? 'Google Chrome was not found on this computer.' : 'Agents use the tabs and sign-ins in your own Chrome, on sites you allow.';
+    const steps = !c.connected && (c.steps?.length || c.pairing_until) ? el('ol', { class: 'steps', style: { margin: '10px 0 0', paddingLeft: '20px' } }, (c.steps || []).map((s) => el('li', {}, s))) : null;
+    const field = el('input', { class: 'field', type: 'text', placeholder: 'canvas.yourschool.edu', 'aria-label': 'Site to allow', style: { maxWidth: '280px' } });
+    const allow = async (value) => {
+      const v = String(value || '').trim();
+      if (!v) { field.focus(); return; }
+      const origin = /^https?:\/\//i.test(v) ? v : `https://${v}`;
+      if (await act(() => ctx.rpc('chrome.allowSite', { origin }), `Agents can use ${host(origin)} in your Chrome`)) { field.value = ''; renderChrome(); }
+    };
+    field.addEventListener('keydown', (e) => { if (e.key === 'Enter') allow(field.value); });
+    const suggest = ['https://web.whatsapp.com'].filter((o) => !c.sites?.[o]);
+    fill(chromeBox,
+      row({
+        lead: dot(c.connected ? 'ok' : c.pairing_until ? 'wait' : c.installed ? 'wait' : ''), title: state, sub,
+        meta: [
+          btn(c.connected ? 'Reconnect' : 'Connect Chrome', connectChrome, c.connected ? 'small' : 'primary', { 'data-action': 'connect-chrome', disabled: c.chrome_found === false && !c.installed ? true : undefined }),
+          c.installed ? btn('Disconnect', async () => { if (await confirmSheet('Disconnect Chrome?', 'Chrome can no longer reach Operator and every pairing is forgotten. Your tabs, sign-ins and the extension stay; Connect Chrome again to resume.', 'Disconnect', true)) act(() => ctx.rpc('chrome.disconnect'), 'Chrome disconnected').then(() => renderChrome()); }, 'ghost small') : null,
+        ],
+      }),
+      steps,
+      c.connected ? el('div', { style: { marginTop: '14px' } },
+        el('p', { class: 'soft', style: { margin: '0 0 6px' } }, 'Sites agents may use'),
+        sites.length ? el('div', { class: 'rows' }, sites.map(([o, r]) => row({
+          lead: dot('ok'), title: host(o), sub: [r.subdomains ? 'and its subdomains' : '', r.granted_at ? `allowed ${when(r.granted_at)}` : ''].filter(Boolean).join(', '),
+          meta: [btn('Remove', () => act(() => ctx.rpc('chrome.removeSite', { origin: o }), `${host(o)} removed`).then(() => renderChrome()), 'ghost small')],
+        }))) : el('p', { class: 'muted', style: { margin: 0 } }, 'None yet. Agents only open and read sites you allow here or from the extension\'s side panel.'),
+        el('div', { class: 'inline', style: { marginTop: '10px' } }, field, btn('Allow site', () => allow(field.value), 'small'),
+          ...suggest.map((o) => btn(`Allow ${host(o)}`, () => allow(o), 'ghost small')))) : null,
+      el('label', { class: 'row-field', style: { marginTop: '14px' } },
+        el('span', {}, 'When Chrome is closed', el('small', {}, c.fallback === 'isolated' ? 'Browser tasks run in Operator\'s own separate browser (signed out of your sites).' : 'Browser tasks wait until Chrome is open again.')),
+        el('select', { class: 'field', style: { maxWidth: '220px' }, 'aria-label': 'When Chrome is closed',
+          onchange: (e) => act(() => ctx.rpc('settings.set', { browserFallback: e.target.value }), 'Saved; agents restarted').then(() => renderChrome()) },
+          el('option', { value: 'wait', selected: c.fallback !== 'isolated' || undefined }, 'Wait for Chrome'),
+          el('option', { value: 'isolated', selected: c.fallback === 'isolated' || undefined }, 'Use a separate browser'))));
   }
 
   async function renderSelf() {
@@ -145,10 +208,18 @@ export async function mount(view, ctx) {
 
   view.append(el('div', { class: 'view-body' },
     head('Connections', 'The models, tools and accounts Operator works through. Keys stay in your system\'s credential store.'),
+    section('Google Chrome', chromeBox, { sub: 'your everyday browser', id: 'chrome' }),
     section('Routing', routing), section('AI providers', keys), section('Command-line assistants', assistantsBox, { sub: 'Claude Code and Codex for second opinions' }), section('Measured performance', stats, { sub: 'last 7 days' }),
-    el('div', { class: 'cols' }, section('Local models', local), section('Agent browser', browserBox)),
-    section('Browser profiles', profilesBox, { sub: 'sign-ins that browser agents can use' }),
+    el('div', { class: 'cols' }, section('Local models', local), section('Separate agent browser', browserBox)),
+    section('Browser profiles', profilesBox, { sub: 'sign-ins for the separate agent browser' }),
     section('MCP servers', mcpBox), section('Use Operator from other AI tools', selfBox), section('Accounts', accounts)));
-  await Promise.all([renderProviders(), renderMcp(), renderBrowser(), renderProfiles(), renderSelf(), renderAccounts()]);
-  return { unmount() { alive = false; } };
+  let t = null;
+  const off = ctx.subscribe((e) => {
+    const type = e.kind === 'core' ? e.data?.type || '' : '';
+    if (/^endpoint\./.test(type) || /^chrome\.(site|bridge)/.test(type) || e.kind === 'settings') { clearTimeout(t); t = setTimeout(() => renderChrome(), 300); }
+  });
+  await Promise.all([renderChrome(), renderProviders(), renderMcp(), renderBrowser(), renderProfiles(), renderSelf(), renderAccounts()]);
+  const focus = (o = {}) => { if (o.action === 'connect-chrome') { chromeBox.scrollIntoView?.({ block: 'start' }); connectChrome(); } };
+  focus(opts);
+  return { focus, unmount() { alive = false; off?.(); clearTimeout(t); } };
 }

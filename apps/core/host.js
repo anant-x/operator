@@ -44,6 +44,7 @@ export async function startHost({ env = process.env, home = env.HOME || homedir(
   monitorSeconds = int(env.OPERATOR_MONITOR_SECONDS, 5), observer, proactive = env.OPERATOR_PROACTIVE !== '0', proactiveConfig, notify, fetch: fetchImpl,
   intelligence = env.OPERATOR_INTELLIGENCE !== '0', actions, schedules = env.OPERATOR_SCHEDULES !== '0',
   log = (m) => console.error(m) } = {}) {
+  settings = { browserFallback: env.OPERATOR_BROWSER_FALLBACK === 'isolated' ? 'isolated' : 'wait', ...settings };
   const client = await connect({ role: 'agent', client: { name: 'agent-host', pid: process.pid }, env });
   if (notify === undefined && env.OPERATOR_NOTIFY_VIA === 'app') notify = appNotifier(client);
 
