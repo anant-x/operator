@@ -20,7 +20,9 @@
     "activeTab",
     "tabGroups",
     "offscreen",
-    "identity"
+    "identity",
+    "nativeMessaging",
+    "downloads"
   ],
   "host_permissions": [
     "http://*/*",
