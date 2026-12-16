@@ -178,7 +178,25 @@ impl Host {
                 }
             }
             // stdout closed: the process is ending.
-            let code = me.child.lock().unwrap().as_mut().and_then(|c| c.wait().ok()).and_then(|s| s.code());
+            let status = me.child.lock().unwrap().as_mut().and_then(|c| c.wait().ok());
+            let code = status.and_then(|s| s.code());
+            // Why it ended, for the log: a host killed at launch (by a signal) prints nothing itself.
+            if !me.quitting.load(Ordering::SeqCst) {
+                #[cfg(unix)]
+                let signal = {
+                    use std::os::unix::process::ExitStatusExt;
+                    status.and_then(|s| s.signal())
+                };
+                #[cfg(not(unix))]
+                let signal: Option<i32> = None;
+                if let Some(f) = log.as_mut() {
+                    let _ = match (code, signal) {
+                        (_, Some(sig)) => writeln!(f, "Operator's host was stopped by signal {sig}."),
+                        (Some(c), _) => writeln!(f, "Operator's host exited with code {c}."),
+                        _ => writeln!(f, "Operator's host ended."),
+                    };
+                }
+            }
             *me.stdin.lock().unwrap() = None;
             me.fail_pending("Operator's host stopped.");
             let restarting = code != Some(EXIT_FOR_UPDATE) && !me.quitting.load(Ordering::SeqCst) && me.may_restart();
