@@ -120,7 +120,16 @@ test('an installed v16 updates itself to v17, v17\'s own host commits it, and th
       for (const n of ['status', 'app.log', 'app.pids']) if (existsSync(join(d, n))) parts.push(tail(join(d, n)));
     }
     parts.push(hostLog(), tail(join(home, '.operator/daemon/operatord.log')));
-    parts.push(run('ps', ['-axo', 'pid,ppid,stat,etime,command']).split('\n').filter((l, i) => i === 0 || /\bPID\b|opu17|Operator|shell\.js|operatord|host\.js/.test(l)).join('\n'));
+    // Every process under the installed app, and where its host is waiting.
+    const rows = spawnSync('ps', ['-axo', 'pid=,ppid=,stat=,etime=,command='], { encoding: 'utf8' }).stdout.split('\n')
+      .map((l) => l.trim().match(/^(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(.*)$/)).filter(Boolean).map((m) => ({ pid: +m[1], ppid: +m[2], line: m[0], cmd: m[5] }));
+    const mine = new Set(rows.filter((r) => r.cmd.includes(app) || r.cmd.includes(root)).map((r) => r.pid));
+    for (let grew = true; grew;) { grew = false; for (const r of rows) if (!mine.has(r.pid) && mine.has(r.ppid)) { mine.add(r.pid); grew = true; } }
+    parts.push('processes:\n' + (rows.filter((r) => mine.has(r.pid)).map((r) => r.line).join('\n') || '(none)'));
+    for (const r of rows.filter((x) => mine.has(x.pid) && /Helpers\/node|shell\.js/.test(x.cmd))) {
+      if (MAC) parts.push(run('sample', [String(r.pid), '2', '-mayDie'], 30000).replace(/^[\s\S]*?Call graph:/, 'Call graph:').slice(0, 5000));
+      else { try { parts.push(`${r.pid} wchan=${readFileSync(`/proc/${r.pid}/wchan`, 'utf8')} ${readFileSync(`/proc/${r.pid}/status`, 'utf8').split('\n').find((l) => l.startsWith('State'))}`); } catch { /* gone */ } }
+    }
     parts.push(run(join(app, 'Contents/Helpers/node'), ['-e', 'console.log("bundled node runs", process.version)']));
     if (MAC) {
       parts.push(run('codesign', ['-dvv', join(app, 'Contents/Helpers/node')]), run('codesign', ['--verify', '--deep', '--strict', '-v', app]));

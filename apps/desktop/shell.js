@@ -48,6 +48,7 @@ export async function runShell({
   const out = (type, data) => write(line(type, data));
   const event = (channel, data) => out('event', { channel, data });
   const shell = (action, data = {}) => out('shell', { action, ...data });
+  log(`Operator host starting (Node ${process.versions.node}, pid ${process.pid}).`);
   const operatorHome = env.OPERATOR_HOME || join(home, '.operator');
   const profile = resolve(env.OPERATOR_PROFILE || join(operatorHome, 'browser'));
   const settings = new AppSettings(join(operatorHome, 'app.json'));
@@ -66,6 +67,7 @@ export async function runShell({
   });
   if (updates.settle.rollingBack) return EXIT_FOR_UPDATE; // the installer restores the previous version
   const verify = updates.settle.verify || null;
+  if (verify) log(`This launch completes the update to ${verify.to?.version ?? 'a new version'}; checking it before keeping it.`);
 
   // 2. The persistent core, with the performance mode's agent settings.
   const effectiveMode = async () => {
