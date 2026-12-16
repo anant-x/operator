@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { spawn, execFile } from 'node:child_process';
 import { copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
-import { DaemonClient } from '../../packages/daemon-client/index.js';
+import { DaemonClient, describeBinary, stopDaemon } from '../../packages/daemon-client/index.js';
 import { daemonBinary, skipWithoutDaemon, startDaemon, until } from '../helpers/daemon.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -169,6 +169,20 @@ test('an older copy of Operator cannot stop or reload a daemon that a newer app 
   app.close();
   await until(async () => !(await legacy.call('health')).owner_app, { message: 'app unregistered' });
   assert.deepEqual(await legacy.call('daemon.shutdown'), { ok: true });
+  await until(() => !alive(d.pid), { message: 'daemon stopped', timeoutMs: 15000 });
+});
+
+test('stopDaemon says which version asks, so this build can stop a daemon its own app manages', async (t) => {
+  if (skipWithoutDaemon(t)) return;
+  const d = await startDaemon();
+  t.after(() => d.stop());
+  const bin = daemonBinary();
+  const own = await describeBinary(bin);
+  const app = await d.client('owner', 'app', { client: { name: 'launcher', version: own.version, build: own.build } });
+  await app.call('app.register', { version: own.version, build: own.build, path: '/Applications/Operator.app' });
+  // Before v18.0 shipped, this anonymous stop was refused as "an older copy" and left the daemon running.
+  const r = await stopDaemon({ env: d.env, paths: d.paths, binary: bin, timeoutMs: 15000 });
+  assert.equal(r.stopped, true);
   await until(() => !alive(d.pid), { message: 'daemon stopped', timeoutMs: 15000 });
 });
 

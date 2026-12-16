@@ -14,7 +14,7 @@ import { startCore } from '../../apps/core/launch.js';
 import { readBundle } from '../../apps/desktop/update/bundle.js';
 import { updatePaths } from '../../apps/desktop/update/store.js';
 import { Updater } from '../../apps/desktop/update/updater.js';
-import { daemonPaths, isRunning, stopDaemon } from '../../packages/daemon-client/index.js';
+import { daemonPaths, stopDaemon } from '../../packages/daemon-client/index.js';
 import { until } from '../helpers/daemon.js';
 import { daemonVariant, makeBundle, makeSigningIdentity, signBundle, startFeed, zipBundle } from '../helpers/update-fixtures.js';
 
@@ -105,8 +105,11 @@ async function scenario(t, { publish = [101], modes = {}, healthTimeoutS = 40, f
     appProcess.kill('SIGKILL');
     for (const n of readdirSync(out).filter((n) => n.startsWith('pid-'))) { try { process.kill(Number(n.slice(4)), 'SIGKILL'); } catch { /* gone */ } }
     core?.close();
+    // Stopped with the installed bundle's own operatord: the daemon refuses a stop from an older
+    // version than the app that manages it (the update may have installed a newer one).
     const paths = daemonPaths(env);
-    if (await isRunning({ paths })) await stopDaemon({ env, paths }).catch(() => {});
+    const bundled = join(app, 'Contents/Helpers/operatord');
+    await stopDaemon({ env, paths, ...(existsSync(bundled) ? { binary: bundled } : {}), timeoutMs: 20000 }).catch(() => {});
     rmSync(root, { recursive: true, force: true });
   });
 

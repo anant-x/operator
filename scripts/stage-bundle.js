@@ -14,7 +14,7 @@ export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const ENTRIES = ['apps/desktop/shell.js', 'apps/desktop/start.js', 'apps/core/host.js', 'apps/core/remote.js', 'apps/core/mcpServer.js', 'apps/chrome/host.js'];
 export const BUNDLE = [
   'package.json',
-  'apps/desktop/shell.js', 'apps/desktop/shell', 'apps/desktop/start.js', 'apps/desktop/bridge.js', 'apps/desktop/core', 'apps/desktop/autopilot', 'apps/desktop/update', 'apps/desktop/install',
+  'apps/desktop/shell.js', 'apps/desktop/shell', 'apps/desktop/start.js', 'apps/desktop/bridge.js', 'apps/desktop/core', 'apps/desktop/autopilot', 'apps/desktop/update', 'apps/desktop/install', 'apps/desktop/health',
   'apps/core',
   'apps/chrome',
   'apps/extension',

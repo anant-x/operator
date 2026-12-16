@@ -168,7 +168,8 @@ export async function startHost({ env = process.env, home = env.HOME || homedir(
           log(`Configuration applied (${why}${router.revision != null ? `, revision ${router.revision}` : ''}).`);
         } catch (e) {
           log('Configuration reload failed: ' + e.message);
-          await client.call('event.publish', { type: 'host.config_failed', data: { why, error: String(e.message).slice(0, 300) } }).catch(() => {});
+          const attempted = await client.call('config.get', {}).then((d) => d?.revision ?? null).catch(() => null);
+          await client.call('event.publish', { type: 'host.config_failed', data: { why, revision: attempted, error: String(e.message).slice(0, 300) } }).catch(() => {});
         }
       } while (again);
     })().finally(() => { reloading = null; });

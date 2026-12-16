@@ -510,7 +510,11 @@ export async function stopDaemon({ env = process.env, paths = daemonPaths(env), 
   // One that does not answer cannot be asked: it goes straight to the bounded wait and escalation.
   if (answering) {
     try {
-      const owner = client || await connect({ role: 'owner', client: { name: 'stop' }, env, paths, reconnect: false, helloTimeoutMs: 3000 });
+      // Says which version asks (the operatord it would start next): a v18 daemon refuses a stop
+      // from a client that names no version, as Operator 16 to 17.1 did, or an older one, while a
+      // newer app manages it.
+      const desc = binary ? await describeBinary(binary).catch(() => null) : null;
+      const owner = client || await connect({ role: 'owner', client: { name: 'stop', ...(desc?.version ? { version: desc.version } : {}), ...(desc?.build ? { build: String(desc.build) } : {}) }, env, paths, reconnect: false, helloTimeoutMs: 3000 });
       try { await owner.call('daemon.shutdown', {}, { timeoutMs: 5000 }); }
       catch (e) { if (e.code === 'conflict') refused = e; /* otherwise it may close the connection first */ }
       if (!client) owner.close();

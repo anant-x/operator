@@ -249,8 +249,10 @@ export class ChromeConnector {
 
   async endpoint() {
     const owner = this.owner();
-    if (!owner) return null;
-    const list = await owner.call('endpoint.list').catch(() => []);
+    // While the background service is down the answer is "not connected" now, not after the
+    // client's wait for a reconnection.
+    if (!owner || owner.connected === false) return null;
+    const list = await owner.call('endpoint.list', {}, { timeoutMs: 5000 }).catch(() => []);
     return list.find((e) => e.name === ENDPOINT) || null;
   }
 
@@ -346,7 +348,7 @@ export class ChromeConnector {
    * reconnect. Nothing in Chrome is changed (Chrome allows no outside changes to its extensions);
    * what still needs the owner is returned as steps. Returns {before, after, steps, fixed}.
    */
-  async repair({ waitMs = 35000, pollMs = 1000 } = {}) {
+  async repair({ waitMs = 35000, pollMs = 1000, pair = true } = {}) {
     const before = await this.diagnose();
     const steps = [];
     const step = async (id, label, fn) => {
@@ -370,7 +372,9 @@ export class ChromeConnector {
       if (!p.ok) throw Object.assign(Error(p.message), { probe: p });
       return { detail: p.app ? `runs from ${p.app}` : 'runs from this copy', probe: p };
     });
-    if (!(await this.endpoint())) {
+    // `pair: false` is the automatic repair: files only. Opening the pairing window lets a new
+    // browser pair, so only the owner's Repair button does it.
+    if (pair && !(await this.endpoint())) {
       await step('pairing', 'Pairing window open for this browser', async () => ({ until: await this.pairings.openWindow() }));
       if (probe) {
         await step('reconnect', 'Waiting for Chrome to reconnect', async () => {
