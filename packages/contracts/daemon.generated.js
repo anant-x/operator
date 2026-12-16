@@ -44,6 +44,10 @@ export const DAEMON_CONTRACT = {
   "followup"
  ],
  "methods": {
+  "app.get": {
+   "owner": false,
+   "params": {}
+  },
   "approval.decide": {
    "owner": true,
    "params": {
@@ -437,6 +441,10 @@ export const DAEMON_CONTRACT = {
      "required": false
     }
    }
+  },
+  "daemon.safe_mode": {
+   "owner": true,
+   "params": {}
   },
   "daemon.shutdown": {
    "owner": true,
