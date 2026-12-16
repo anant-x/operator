@@ -1,8 +1,31 @@
 {
   "schema": 1,
   "product": "dev.anant-x.operator",
-  "sequence": 2,
+  "sequence": 3,
   "releases": [
+    {
+      "version": "17.1.0",
+      "build": 95,
+      "channel": "stable",
+      "tag": "v17.1.0",
+      "notes": "Operator 17.1.0. Installed copies of Operator update to it automatically.\n\n### Changes\n- Operator 17.1.0: your own Chrome (native-messaging bridge, Connect Chrome) (#12) (fcddc2d)\n\n[All changes since v17.0.0](https://github.com/anant-x/operator/compare/v17.0.0...v17.1.0)\n",
+      "notes_url": "https://github.com/anant-x/operator/releases/tag/v17.1.0",
+      "published_at": "2026-12-16T12:52:36.682Z",
+      "min_os": "14.0",
+      "assets": {
+        "mac-arm64": {
+          "url": "https://github.com/anant-x/operator/releases/download/v17.1.0/Operator-v17-mac-arm64.zip",
+          "size": 56914753,
+          "sha256": "75176f4a5332e11053385156a391b919323826502cd57f2b7cd1916962ab2bfe",
+          "signature": "2x/I+6KWuZq0TocvDjL5O0plRM5adig434duBtT8WVpNJUEJB9P6TyKTdM6pLCBRDLbR/ot7zfshDvk8Cf7pCQ=="
+        }
+      },
+      "ci": {
+        "passed": true,
+        "run_id": 49797604287,
+        "run_url": "https://github.com/anant-x/operator/actions/runs/49797604287"
+      }
+    },
     {
       "version": "17.0.0",
       "build": 86,
@@ -50,6 +73,6 @@
       }
     }
   ],
-  "generated_at": "2026-12-16T09:43:52.963Z",
+  "generated_at": "2026-12-16T12:52:36.682Z",
   "key_id": "ab7cf8226a42ce91"
 }
