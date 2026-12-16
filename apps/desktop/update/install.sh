@@ -53,16 +53,24 @@ swap_in() {
   return 0
 }
 
+# The processes to stop before a rollback: the ones the new version recorded, and any copy of the
+# bundle's own executable still running (a version that hung before it could record itself).
+app_pids() {
+  cat "$OPU_TXN/app.pids" 2>/dev/null
+  pgrep -f "$(printf '%s/Contents/MacOS/' "$OPU_APP" | sed 's/[][\\.*^$(){}+?|]/\\&/g')" 2>/dev/null
+}
+
 stop_pids() {
-  for pid in $(cat "$OPU_TXN/app.pids" 2>/dev/null); do kill -TERM "$pid" 2>/dev/null; done
+  pids=$(app_pids | sort -u)
+  for pid in $pids; do kill -TERM "$pid" 2>/dev/null; done
   n=0
   while [ $n -lt 50 ]; do
     alive=0
-    for pid in $(cat "$OPU_TXN/app.pids" 2>/dev/null); do kill -0 "$pid" 2>/dev/null && alive=1; done
+    for pid in $pids; do kill -0 "$pid" 2>/dev/null && alive=1; done
     [ $alive -eq 0 ] && return 0
     n=$((n + 1)); sleep 0.2
   done
-  for pid in $(cat "$OPU_TXN/app.pids" 2>/dev/null); do kill -KILL "$pid" 2>/dev/null; done
+  for pid in $pids; do kill -KILL "$pid" 2>/dev/null; done
 }
 
 stop_daemon() {
