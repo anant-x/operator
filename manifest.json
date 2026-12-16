@@ -1,8 +1,31 @@
 {
   "schema": 1,
   "product": "dev.anant-x.operator",
-  "sequence": 1,
+  "sequence": 2,
   "releases": [
+    {
+      "version": "17.0.0",
+      "build": 86,
+      "channel": "stable",
+      "tag": "v17.0.0",
+      "notes": "Operator 17.0.0. Installed copies of Operator update to it automatically.\n\n### Changes\n- Wait for the new worker to resume the task in the update test ([#11](https://github.com/anant-x/operator/pull/11))\n- Operator 17: a standalone Mac app ([#10](https://github.com/anant-x/operator/pull/10))\n\n[All changes since v16.0.0](https://github.com/anant-x/operator/compare/v16.0.0...v17.0.0)\n",
+      "notes_url": "https://github.com/anant-x/operator/releases/tag/v17.0.0",
+      "published_at": "2026-12-16T09:43:52.963Z",
+      "min_os": "14.0",
+      "assets": {
+        "mac-arm64": {
+          "url": "https://github.com/anant-x/operator/releases/download/v17.0.0/Operator-v17-mac-arm64.zip",
+          "size": 56843436,
+          "sha256": "6a2887e7bd465cd6530bb8f6943cee1f761b56dd5e67de2128d67b738b31a26e",
+          "signature": "WkKTn3GvhQKGw4mcbrQ4qIy4+EtDM3eMtD/Tqz9XJKbZ0Jse40tug332Zlwx/3NYiMcLLtzStovsqrMafKZdAQ=="
+        }
+      },
+      "ci": {
+        "passed": true,
+        "run_id": 49764372727,
+        "run_url": "https://github.com/anant-x/operator/actions/runs/49764372727"
+      }
+    },
     {
       "version": "16.0.0",
       "build": 64,
@@ -27,6 +50,6 @@
       }
     }
   ],
-  "generated_at": "2026-12-13T08:34:11.464Z",
+  "generated_at": "2026-12-16T09:43:52.963Z",
   "key_id": "ab7cf8226a42ce91"
 }
