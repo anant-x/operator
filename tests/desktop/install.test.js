@@ -74,6 +74,9 @@ test('a Downloads copy uses the core without taking it over while Operator is in
   assert.ok(ev?.data.problems.some((p) => p.id === 'not_canonical' && p.repair.id === 'open_canonical'), JSON.stringify(ev));
   assert.ok(h.messages().some((m) => m.type === 'shell' && m.action === 'notify' && /installed/.test(m.title)));
   await assert.rejects(h.call('install.repair', { id: 'open_canonical' }), /macOS/);
+  // Updates go to the installed Operator: this copy does not keep itself current beside it.
+  const up = await h.call('update', { kind: 'status' });
+  assert.match(up.blocker, new RegExp(`not the installed Operator \\(${installed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\)`));
 });
 
 test('the installed copy records itself and archives an extra copy only when confirmed', { timeout: 120000 }, async (t) => {

@@ -105,6 +105,11 @@ export async function runShell({
     installState = await install.assess().catch((e) => ({ error: e.message, mayOwn: true, problems: [] }));
     for (const p of installState.problems || []) log(`Installation: ${p.summary}`);
     if (installState.mayOwn) await install.writeRecord({ copies: installState.copies }).then((r) => { if (r.written) log(`Recorded the installation at ${r.record.app}.`); }).catch((e) => log('Installation record: ' + e.message));
+    // Updates go to the installed Operator only; this copy would otherwise keep itself current
+    // beside it (two Operators, each updating).
+    if (installState.mayOwn === false && installState.canonical) {
+      updates.updater.setBlocker?.(`This copy is not the installed Operator (${installState.canonical}); the installed one updates itself. Open Operator from Applications.`);
+    }
     if ((installState.problems || []).some((p) => p.id === 'launch_agent' && p.repair?.automatic)) {
       await install.repairLaunchAgent(installState.canonical).then((r) => { if (r.changed) log(`Open at login now starts ${installState.canonical}.`); }).catch((e) => log('Open at login: ' + e.message));
     }
@@ -705,7 +710,8 @@ export async function runShell({
   await startBrowser();
   if (verify) {
     const result = await updates.updater.verifyLaunch(verify, { extensionId: browser?.extensionId || null });
-    if (!result.ok) { log('This version failed its update checks; going back to the previous one.'); out('ready', { failedUpdate: true }); await new Promise(() => {}); }
+    if (result.kept) log(updates.updater.notice);
+    else if (!result.ok) { log('This version failed its update checks; going back to the previous one.'); out('ready', { failedUpdate: true }); await new Promise(() => {}); }
   }
   updates.updater.start();
   health.start({ intervalMs: Number(env.OPERATOR_HEALTH_INTERVAL_MS) || 60000 });

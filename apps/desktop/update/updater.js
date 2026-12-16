@@ -6,13 +6,14 @@
 import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
 import { chmod, copyFile, mkdir, open, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { daemonPaths, ensureDaemon, stopDaemon } from '../../../packages/daemon-client/index.js';
 import { archiveTxn, clearTxn, decide, readTxn, runHealthChecks, writePids } from './health.js';
 import { backupDatabase, copyBundle, databaseSchema, extract, installBlocker, preflightMigrations, readBundle, verifyBundle } from './bundle.js';
 import { DownloadError, downloadUpdate } from './download.js';
 import { checkIdle } from './idle.js';
 import { fetchManifest, platformKey, selectUpdate } from './manifest.js';
+import { checkSpace, dirSize } from './space.js';
 import { UpdateStore, updatePaths, writeJson } from './store.js';
 
 export const EXIT_FOR_UPDATE = 75;
@@ -28,10 +29,11 @@ export class Updater extends EventEmitter {
   constructor({ app, env = process.env, core = () => null, autopilot = { busy: () => false }, profile = null, fetchImpl = fetch,
     platform = process.platform, arch = process.arch, osVersion = null, intervalMs = 15 * MIN, startupDelayMs = 20000, idlePollMs = MIN,
     minUserIdleMs = 10 * MIN, maxDeferMs = 72 * 60 * MIN, healthTimeoutS = 180, launchCommand = null, waitPids = null, log = () => {},
-    idleMs } = {}) {
+    idleMs, freeSpace = null } = {}) {
     super();
     Object.assign(this, { app, env, core, autopilot, profile, fetchImpl, platform, arch, osVersion, intervalMs, startupDelayMs, idlePollMs,
       minUserIdleMs, maxDeferMs, healthTimeoutS, launchCommand, log, idleMs });
+    this.spaceOptions = freeSpace ? { freeSpace } : {};
     this.waitPids = waitPids ?? [process.pid, Number(env.OPERATOR_APP_PID) || null].filter(Boolean);
     this.paths = updatePaths(env);
     this.store = new UpdateStore(this.paths);
@@ -117,6 +119,18 @@ export class Updater extends EventEmitter {
     await writePids(this.paths, this.#pids());
     const result = await runHealthChecks({ plan, bundle: this.bundle, core: this.core(), extensionId, waitMs }).catch((e) => ({ ok: false, checks: [{ name: 'health', ok: false, detail: e.message }] }));
     const failed = result.checks.filter((c) => !c.ok).map((c) => `${c.name}: ${c.detail}`).join('; ');
+    if (!result.ok && result.external) {
+      // Not this version's fault, and going back would not fix it (another process holds the
+      // core, or a newer core runs): keep it, record that it was not fully checked, and say why.
+      if (!(await decide(this.paths, 'committed', `Kept without a full check: ${result.external}`))) return { ok: false, checks: result.checks, late: true };
+      await writeFile(join(this.paths.txn, 'outcome'), 'unverified\n');
+      await this.store.record({ event: 'installed_unverified', from: plan.from, to: plan.to, checks: result.checks, reason: result.external });
+      this.notice = `Operator updated to ${plan.to.version}, but could not check its background service: ${result.external} The Health Center shows what to do.`;
+      await this.#cleanup();
+      this.log(this.notice);
+      this.emit('status', this.status());
+      return { ...result, kept: true };
+    }
     if (!result.ok) {
       await decide(this.paths, 'failed', `Health check failed (${failed}).`);
       this.log(`Update health check failed: ${failed}`);
@@ -182,6 +196,13 @@ export class Updater extends EventEmitter {
     if (!candidate) { this.ready = null; this.available = null; this.#set('up_to_date'); return; }
     this.available = { version: candidate.version, build: candidate.build, channel: candidate.channel, notes: candidate.notes || '', notes_url: candidate.notes_url || null, published_at: candidate.published_at || null };
     if (this.ready?.build === candidate.build) { this.#set('ready'); await this.#afterReady(); return; }
+    // Room for the download and its unpacked copy, before a byte is fetched.
+    const low = await checkSpace([{ path: this.paths.downloads, bytes: candidate.asset.size * 4, what: 'the download and its unpacked copy' }], this.spaceOptions).catch(() => null);
+    if (low) {
+      this.#set('error', { error: low.message, progress: null });
+      await this.store.record({ event: 'check_failed', to: { version: candidate.version, build: candidate.build }, reason: low.message });
+      return;
+    }
     try {
       this.#set('downloading', { progress: 0 });
       const file = join(this.paths.downloads, `Operator-${candidate.build}-${candidate.platform}.zip`);
@@ -214,6 +235,8 @@ export class Updater extends EventEmitter {
 
   async #maybeInstall() {
     if (!this.ready || this.state === 'installing' || this.blocker) { if (this.blocker && this.ready) this.#set('ready', { waiting: this.blocker }); return; }
+    const low = await this.#installSpace(this.ready);
+    if (low) { this.#set('ready', { waiting: low.message }); return; }
     const overdue = Date.now() - this.ready.readyAt > this.maxDeferMs;
     const idle = await checkIdle({ owner: this.core()?.owner, autopilotBusy: () => this.autopilot.busy(), minUserIdleMs: this.minUserIdleMs, force: overdue, ...(this.idleMs ? { idleMs: this.idleMs } : {}) });
     if (!idle.idle) { this.#set('ready', { waiting: idle.reason }); return; }
@@ -229,6 +252,9 @@ export class Updater extends EventEmitter {
     if (!ready) throw new Error('No update is ready to install.');
     if (this.blocker) throw new Error(this.blocker);
     if (this.state === 'installing') return this.status();
+    // Checked before anything stops: a full disk leaves Operator running as it is.
+    const low = await this.#installSpace(ready);
+    if (low) { this.#set('ready', { waiting: low.message }); throw Object.assign(new Error(low.message), { code: 'disk' }); }
     if (this.autopilot.busy()) {
       if (!force || !this.autopilot.suspend) throw new Error('Finish or stop the Autopilot task first.');
       await this.autopilot.suspend('Operator is installing an update. Resume this task after the restart.');
@@ -285,6 +311,29 @@ export class Updater extends EventEmitter {
       this.#set('error', { error: `The update could not be installed: ${e.message}` });
       throw e;
     }
+  }
+
+  /** Room for the new bundle beside the installed one, a copy of this version and a database backup. */
+  async #installSpace(ready) {
+    try {
+      const db = join(this.daemon.dir, 'operator.db');
+      const dbBytes = (await stat(db).catch(() => null))?.size || 0;
+      const wal = (await stat(db + '-wal').catch(() => null))?.size || 0;
+      const needs = [
+        { path: dirname(this.app), bytes: await dirSize(ready.app), what: 'the new version' },
+        { path: this.paths.backups, bytes: dbBytes + wal, what: 'a backup of your data' },
+      ];
+      // The copy for going back replaces the one kept from the last update.
+      if (!ready.rollback) needs.push({ path: this.paths.rollback, bytes: Math.max(0, (await dirSize(this.app)) - (await dirSize(join(this.paths.rollback, 'Operator.app')))), what: 'a copy of this version for going back' });
+      return await checkSpace(needs, this.spaceOptions);
+    } catch (e) { this.log(`Disk space check skipped: ${e.message}`); return null; }
+  }
+
+  /** Updates go to the installed Operator only: a copy elsewhere (Downloads, a second copy) does not update itself. */
+  setBlocker(reason) {
+    this.blocker = reason || this.blocker;
+    if (this.ready) this.#set('ready', { waiting: this.blocker });
+    else this.emit('status', this.status());
   }
 
   async #schema() {

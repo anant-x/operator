@@ -237,13 +237,17 @@ export function checkUpdates(st) {
     const kind = /signature|verif/i.test(e) ? 'signature' : /space|ENOSPC/i.test(e) ? 'disk' : /network|ENOTFOUND|ECONN|timed? ?out|fetch|offline/i.test(e) ? 'network' : 'failed';
     const text = {
       signature: ['An update was refused because its signature did not verify.', 'The download was damaged or did not come from Operator\'s release key. Nothing was installed.', 'Nothing to do; Operator keeps the current version. If it repeats, export a diagnostic report.'],
-      disk: ['An update could not be downloaded: the disk is full.', 'Updates need about 1 GB free.', 'Free disk space, then check for updates.'],
+      disk: ['An update could not be downloaded: there is not enough disk space.', e, 'Free disk space, then check for updates (Operator never deletes your files to make room).'],
       network: ['Operator could not reach the update server.', 'The network was offline or the server did not answer.', 'Nothing to do; Operator checks again later.'],
       failed: ['The last update attempt failed.', e, 'Check for updates again; export a diagnostic report if it repeats.'],
     }[kind];
     issues.push(issue('updates', kind, kind === 'network' ? 'info' : 'warning', text[0], { cause: text[1], evidence: [e], owner_action: text[2], ladder: ['updates.check'], automatic: false }));
   }
-  if (st.ready) issues.push(issue('updates', 'ready', 'info', `Operator ${st.ready.version} is ready to install.`, { owner_action: 'Restart Operator to install it.', automatic: false }));
+  if (st.ready && /disk space/i.test(st.waiting || '')) {
+    issues.push(issue('updates', 'disk', 'warning', `Operator ${st.ready.version} is waiting for disk space.`, { cause: String(st.waiting), evidence: [String(st.waiting)], owner_action: 'Free some disk space; the update installs when there is room (Operator never deletes your files to make room).', ladder: ['updates.check'], automatic: false }));
+  } else if (st.ready && st.blocker) {
+    issues.push(issue('updates', 'blocked', 'info', `Operator ${st.ready.version} is ready, but this copy does not install updates.`, { cause: String(st.blocker), owner_action: String(st.blocker), automatic: false }));
+  } else if (st.ready) issues.push(issue('updates', 'ready', 'info', `Operator ${st.ready.version} is ready to install.`, { owner_action: 'Restart Operator to install it.', automatic: false }));
   return { status: statusOf(issues), summary: issues.find((x) => x.severity !== 'info')?.what || `${st.current?.version ?? ''} on ${st.settings?.channel || 'stable'}${st.state ? `, ${st.state}` : ''}`.trim(), issues };
 }
 

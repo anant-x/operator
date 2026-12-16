@@ -74,8 +74,14 @@ export async function verifyBundle(next, current, expect, { platform = process.p
   const info = await readBundle(next);
   if (info.id !== current.id) throw new Error(`The update is for ${info.id}, not ${current.id}.`);
   if (info.build !== expect.build || info.version !== expect.version) throw new Error(`The update contains ${info.version} (${info.build}), not ${expect.version} (${expect.build}).`);
-  const daemon = await describe(info.daemon, exec);
-  if (!daemon || String(daemon.build) !== String(expect.build)) throw new Error(`The update's core reports build ${daemon?.build ?? 'unknown'}, not ${expect.build}.`);
+  let daemon = null, why = '';
+  try { daemon = JSON.parse((await exec(info.daemon, ['build'], { timeout: 15000 })).stdout); }
+  catch (e) { why = String(e.stderr || e.message || e).trim().slice(0, 200); }
+  if (!daemon) {
+    throw new Error(/bad cpu type|exec format|ENOEXEC/i.test(why) ? `The update is not built for this Mac's processor (${process.arch}): ${why}`
+      : `The update's core does not start (${why || 'no answer'}).`);
+  }
+  if (String(daemon.build) !== String(expect.build)) throw new Error(`The update's core reports build ${daemon.build ?? 'unknown'}, not ${expect.build}.`);
   if (platform === 'darwin') {
     try { await exec('/usr/bin/codesign', ['--verify', '--deep', '--strict', next], { timeout: 120000 }); }
     catch (e) { throw new Error(`The update's code signature is invalid: ${String(e.stderr || e.message).trim().slice(0, 300)}`); }
