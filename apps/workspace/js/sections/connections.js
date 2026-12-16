@@ -120,6 +120,7 @@ export async function mount(view, ctx, opts = {}) {
     const c = given || await ctx.rpc('chrome.status').catch((e) => ({ error: e.message }));
     if (!alive) return;
     ctx.state.chrome = c;
+    ctx.renderState?.();
     if (c.error && c.installed === undefined) { fill(chromeBox, empty('Chrome status is not available.', c.error)); return; }
     const ep = c.endpoint;
     const sites = Object.entries(c.sites || {}).sort((a, b) => (b[1].granted_at || 0) - (a[1].granted_at || 0));

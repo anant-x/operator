@@ -55,6 +55,13 @@ export function siteAllowed(sites, url) {
   return Object.entries(sites).some(([k, v]) => v?.subdomains && host.endsWith('.' + new URL(k).hostname) && new URL(k).protocol === new URL(o).protocol);
 }
 
+/** "Google Chrome 140" from the user-agent brands (skipping the placeholder brand Chrome adds). */
+export function browserName(brands = []) {
+  const real = (brands || []).filter((b) => b?.brand && !/not.?a.?brand/i.test(b.brand));
+  const b = real.find((x) => x.brand !== 'Chromium') || real[0];
+  return b ? `${b.brand} ${b.version}` : '';
+}
+
 export function compareVersions(a, b) {
   const pa = String(a || '0').split('.').map(Number), pb = String(b || '0').split('.').map(Number);
   for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
@@ -182,7 +189,7 @@ export class NativeBridge {
     this.identity().then((id) => this.#post({
       type: 'hello', id: this.c.runtime.id, version: this.c.runtime.getManifest().version,
       instance: id.instance, secret: id.secret || undefined,
-      browser: (navigator.userAgentData?.brands || []).map((b) => `${b.brand} ${b.version}`).join(', ') || navigator.userAgent.slice(0, 120),
+      browser: browserName(navigator.userAgentData?.brands) || navigator.userAgent.slice(0, 120),
     })).catch((e) => this.log(`hello failed: ${e.message}`));
   }
 

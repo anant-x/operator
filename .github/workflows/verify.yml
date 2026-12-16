@@ -120,6 +120,14 @@ jobs:
         env:
           CI: true
           OPERATOR_REQUIRE_APP: 1
+      # The Chrome bridge on macOS: Chromium starts the native host from the manifest Connect Chrome
+      # writes, the extension pairs, and commands typed in the app run in its signed-in tabs.
+      - run: npx --no-install playwright-core install chromium
+      - name: Connect Chrome and the app-to-Chrome path on macOS
+        timeout-minutes: 15
+        run: node --test --test-concurrency=1 --test-force-exit tests/integration/chrome-host.test.js tests/e2e/chrome-bridge.test.js tests/e2e/chrome-agents.test.js tests/e2e/app-chrome.test.js
+        env:
+          CI: true
       # The update path on macOS: signed bundles, codesign identity checks, ditto, the installer.
       - name: Updates install, verify signatures and roll back on macOS
         timeout-minutes: 25

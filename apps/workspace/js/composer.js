@@ -28,14 +28,14 @@ export function composer({ rpc, compact = false, onSubmitted = () => {}, placeho
   const shot = btn('Screenshot', () => screenshot(), 'ghost small', { title: 'Attach a screenshot of the screen' });
   const attach = btn('Attach', () => picker.click(), 'ghost small', { title: 'Attach files' });
   const mic = btn('Hold to talk', null, 'ghost small', { 'aria-pressed': 'false', title: 'Hold to talk' });
-  // Browser agents can work in a named profile, where the owner's sign-ins are kept.
+  // Browser agents work in the owner's Chrome, or in a named profile of the separate browser.
   const profile = el('select', { class: 'field', 'aria-label': 'Browser profile', hidden: true, style: { width: 'auto', height: '24px', padding: '0 6px', fontSize: 'var(--t-sm)' } });
   let profilesLoaded = false;
   async function loadProfiles() {
     if (profilesLoaded) return;
     profilesLoaded = true;
     const list = await rpc('browser.profiles').catch(() => []);
-    fill(profile, el('option', { value: '' }, 'Signed out'), list.map((p) => el('option', { value: p.name }, `Profile: ${p.name}`)));
+    fill(profile, el('option', { value: '' }, 'Your Chrome'), list.map((p) => el('option', { value: p.name }, `Separate browser: ${p.name}`)));
   }
   const priority = el('select', { class: 'field', 'aria-label': 'Priority', style: { width: 'auto', height: '24px', padding: '0 6px', fontSize: 'var(--t-sm)' } },
     el('option', { value: '0' }, 'Normal'), el('option', { value: '20' }, 'High'), el('option', { value: '-20' }, 'Low'));

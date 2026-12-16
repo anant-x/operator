@@ -1,7 +1,7 @@
 // The extension bridge's own rules, without a browser (the real-browser path is tests/e2e/chrome-bridge).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { METHODS, originOf, siteAllowed, compareVersions, verifyAction, compactObservation, NativeBridge } from '../../apps/extension/background/nativeBridge.js';
+import { METHODS, originOf, siteAllowed, compareVersions, verifyAction, compactObservation, browserName, NativeBridge } from '../../apps/extension/background/nativeBridge.js';
 
 test('sites: origins, grants and subdomains', () => {
   assert.equal(originOf('https://canvas.example.edu/courses/1?x=2'), 'https://canvas.example.edu');
@@ -65,4 +65,11 @@ test('the bridge refuses before it touches the browser', async () => {
   delete store.operator_emergency_v10;
   await assert.rejects(b.handle('sites.grant', { origin: 'chrome://settings' }, { role: 'owner' }), (e) => e.code === 'bad_request');
   assert.equal((await b.handle('sites.grant', { origin: 'https://x.test/path' }, { role: 'owner' })).origin, 'https://x.test');
+});
+
+test('the app names the browser, not the placeholder brand Chrome adds', () => {
+  assert.equal(browserName([{ brand: 'Google Chrome', version: '140' }, { brand: 'Chromium', version: '140' }, { brand: 'Not=A?Brand', version: '24' }]), 'Google Chrome 140');
+  assert.equal(browserName([{ brand: 'Not.A/Brand', version: '24' }, { brand: 'Chromium', version: '158' }]), 'Chromium 158');
+  assert.equal(browserName([]), '');
+  assert.equal(browserName(undefined), '');
 });

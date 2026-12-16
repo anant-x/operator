@@ -44,12 +44,12 @@ export function testSite() {
 }
 
 /** Starts Chromium the way a person's Chrome runs: its own profile folder, the unpacked extension. */
-export async function startChromium({ udd, extDir, downloads }) {
+export async function startChromium({ udd, extDir, downloads, url = 'about:blank' }) {
   mkdirSync(join(udd, 'Default'), { recursive: true });
   writeFileSync(join(udd, 'Default', 'Preferences'), JSON.stringify({ download: { default_directory: downloads, prompt_for_download: false }, profile: { exit_type: 'Normal' } }));
   const bin = process.env.OPERATOR_CHROMIUM || chromium.executablePath();
   const args = ['--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-gpu', `--user-data-dir=${udd}`,
-    `--disable-extensions-except=${extDir}`, `--load-extension=${extDir}`, '--remote-debugging-port=0', 'about:blank'];
+    `--disable-extensions-except=${extDir}`, `--load-extension=${extDir}`, '--remote-debugging-port=0', url];
   if (process.getuid?.() === 0) args.unshift('--no-sandbox');
   const child = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
   let err = '';
