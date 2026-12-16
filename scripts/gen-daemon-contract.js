@@ -109,6 +109,9 @@ export function generate() {
     methods[n] = { owner: false, params: paramsDeep(server, 'server', fnBody(server, n.replace('.', '_')) || '') };
   }
 
+  // The owning app's registration, handled on its connection (the registration lives as long as it).
+  if (server.includes('"app.register" if device.is_none()')) methods['app.register'] = { owner: false, params: paramsDeep(server, 'server', fnBody(server, 'app_info') || '') };
+
   const owner = [];
   for (const special of server.matchAll(/role != Role::Owner && method == "([a-z_.]+)"\s*\{\s*return Err/g)) owner.push(special[1]);
   const ownerArray = /pub const OWNER_ONLY: (?:\[&str; \d+\]|&\[&str\]) = &?(\[[^\]]*\])/.exec(server)[1];

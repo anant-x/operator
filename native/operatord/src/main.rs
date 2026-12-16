@@ -61,7 +61,7 @@ fn paths(dir_flag: Option<String>) -> Paths {
 
 fn usage() -> ! {
     eprintln!(
-        "operatord {}\n\nUsage:\n  operatord run [--dir DIR] [--remote ADDR]  run the daemon in the foreground; --remote also accepts\n                                             paired agents on other machines over TLS (e.g. 0.0.0.0:7443)\n  operatord run … --takeover                 if a verified operatord holds the lock but does not answer,\n                                             stop it (SIGTERM, then SIGKILL) and start in its place\n  operatord run … --safe-mode                start without workers (also automatic after repeated crashes)\n  operatord status [--dir DIR]               print health as JSON (exit 1 when not running)\n  operatord inspect [--dir DIR]              who holds the daemon directory and in what state, without\n                                             needing the daemon to answer (exit 0 healthy, 1 startable,\n                                             4 hung or unreachable, 5 held by something else)\n  operatord stop [--dir DIR]                 ask a running daemon to shut down\n  operatord halt [REASON] [--dir DIR]        stop all agent activity at once (survives restarts)\n  operatord resume [--dir DIR]               lift the stop\n  operatord paths [--dir DIR]                print socket, token and database paths\n  operatord remote pair NAME [--host HOST] [--kinds a,b]  pair a device; prints its one-time pairing JSON\n  operatord remote list                      list paired devices\n  operatord remote revoke DEVICE_ID          revoke a device (closes its sessions, requeues its tasks)\n  operatord schema [--db FILE]               the schema this build supports, and a database's (exit 3 when newer)\n  operatord migrate --db FILE                bring a database (e.g. a copy) to this build's schema\n  operatord backup [--db FILE] --to FILE     consistent copy of the database, safe while running\n  operatord version",
+        "operatord {}\n\nUsage:\n  operatord run [--dir DIR] [--remote ADDR]  run the daemon in the foreground; --remote also accepts\n                                             paired agents on other machines over TLS (e.g. 0.0.0.0:7443)\n  operatord run … --takeover                 if a verified operatord holds the lock but does not answer,\n                                             stop it (SIGTERM, then SIGKILL) and start in its place\n  operatord run … --safe-mode                start without workers (also automatic after repeated crashes)\n  operatord status [--dir DIR]               print health as JSON (exit 1 when not running)\n  operatord inspect [--dir DIR]              who holds the daemon directory and in what state, without\n                                             needing the daemon to answer (exit 0 healthy, 1 startable,\n                                             4 hung or unreachable, 5 held by something else)\n  operatord stop [--dir DIR]                 ask a running daemon to shut down\n  operatord terminate [--grace MS] [--dir DIR]  stop the verified lock holder when it does not stop on\n                                             request: SIGTERM, wait, then SIGKILL (exit 5 if unverified)\n  operatord halt [REASON] [--dir DIR]        stop all agent activity at once (survives restarts)\n  operatord resume [--dir DIR]               lift the stop\n  operatord paths [--dir DIR]                print socket, token and database paths\n  operatord remote pair NAME [--host HOST] [--kinds a,b]  pair a device; prints its one-time pairing JSON\n  operatord remote list                      list paired devices\n  operatord remote revoke DEVICE_ID          revoke a device (closes its sessions, requeues its tasks)\n  operatord schema [--db FILE]               the schema this build supports, and a database's (exit 3 when newer)\n  operatord migrate --db FILE                bring a database (e.g. a copy) to this build's schema\n  operatord backup [--db FILE] --to FILE     consistent copy of the database, safe while running\n  operatord version",
         util::VERSION
     );
     std::process::exit(2)
@@ -84,6 +84,7 @@ fn main() {
     let to_flag = take_flag(&mut args, "--to").map(PathBuf::from);
     let takeover = take_switch(&mut args, "--takeover");
     let safe_mode = take_switch(&mut args, "--safe-mode");
+    let grace = take_flag(&mut args, "--grace").and_then(|g| g.parse::<u64>().ok());
     let p = paths(dir);
     match args.first().map(String::as_str) {
         Some("run") => std::process::exit(run(p, remote, takeover, safe_mode)),
@@ -92,6 +93,7 @@ fn main() {
             println!("{}", serde_json::to_string_pretty(&i.json).unwrap_or_default());
             std::process::exit(i.code)
         }
+        Some("terminate") => std::process::exit(terminate_cmd(&p, grace)),
         Some("status") => std::process::exit(client_call(&p, "health", json!({}), true)),
         Some("stop") => std::process::exit(client_call(&p, "daemon.shutdown", json!({}), false)),
         // The global stop, usable when every other part of Operator is unresponsive.
@@ -131,6 +133,37 @@ fn main() {
             }
         }
         _ => usage(),
+    }
+}
+
+/// The escalation after a graceful `daemon.shutdown` did not finish in time: stops the process
+/// holding this directory's instance lock, but only once it is verified as the operatord that
+/// wrote the lock (never a reused pid or another program with the same name).
+/// Exit 0 when the lock is free afterwards, 5 when the holder cannot be verified, 1 on failure.
+fn terminate_cmd(p: &Paths, grace: Option<u64>) -> i32 {
+    let i = lifecycle::inspect(&p.lock, &p.socket, &p.owner_token, inspect_timeout());
+    if !i.json["lock"]["held"].as_bool().unwrap_or(false) {
+        println!("{}", json!({ "stopped": false, "verdict": i.verdict, "summary": "operatord is not running." }));
+        return 0;
+    }
+    let refused = |why: String| {
+        println!("{}", json!({ "stopped": false, "refused": why, "inspect": i.json }));
+        5
+    };
+    let Some(rec) = i.record.clone() else { return refused("the lock has no holder record".into()) };
+    if let Err(e) = &i.holder_verified {
+        return refused(e.clone());
+    }
+    let grace = grace.or_else(|| std::env::var("OPERATOR_TAKEOVER_GRACE_MS").ok().and_then(|v| v.parse::<u64>().ok())).unwrap_or(8000);
+    match lifecycle::terminate_holder(&p.lock, &rec, std::time::Duration::from_millis(grace.clamp(200, 120_000))) {
+        Ok(how) => {
+            println!("{}", json!({ "stopped": true, "how": how, "previous": rec.to_json(), "verdict": i.verdict }));
+            0
+        }
+        Err(e) => {
+            println!("{}", json!({ "stopped": false, "error": e, "inspect": i.json }));
+            1
+        }
     }
 }
 

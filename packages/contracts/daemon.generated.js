@@ -48,6 +48,35 @@ export const DAEMON_CONTRACT = {
    "owner": false,
    "params": {}
   },
+  "app.register": {
+   "owner": true,
+   "params": {
+    "build": {
+     "type": "string",
+     "required": false
+    },
+    "channel": {
+     "type": "string",
+     "required": false
+    },
+    "executable": {
+     "type": "string",
+     "required": false
+    },
+    "path": {
+     "type": "string",
+     "required": false
+    },
+    "pid": {
+     "type": "number",
+     "required": false
+    },
+    "version": {
+     "type": "string",
+     "required": false
+    }
+   }
+  },
   "approval.decide": {
    "owner": true,
    "params": {

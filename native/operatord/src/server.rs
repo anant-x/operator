@@ -382,6 +382,8 @@ where
             "app.register" if device.is_none() => {
                 let result = if role != Role::Owner {
                     Err(RpcError::forbidden("only the owner's app can register"))
+                } else if let Some(err) = register_refused(&state, conn, &app_info(&client, &params)) {
+                    Err(err)
                 } else {
                     let info = app_info(&client, &params);
                     let previous = state.owner_app.lock().unwrap().replace((conn, info.clone())).map(|(_, a)| a);
@@ -981,11 +983,34 @@ async fn leave_safe_mode(state: &Arc<State>, source: &str) -> R<Value> {
 /// The app an owner connection says it is, recorded on `app.register`.
 fn app_info(client: &Value, params: &Value) -> Value {
     let p = P(params);
-    let s = |k: &str, max: usize| p.opt_str(k).map(|v| crate::util::truncate(v, max));
+    let t = |v: Option<&str>, max: usize| v.map(|v| crate::util::truncate(v, max));
     json!({
-        "version": s("version", 40), "build": s("build", 20), "path": s("path", 1024), "executable": s("executable", 1024),
-        "channel": s("channel", 20), "pid": p.opt_i64("pid").or_else(|| client.get("pid").and_then(Value::as_i64)),
+        "version": t(p.opt_str("version"), 40), "build": t(p.opt_str("build"), 20), "path": t(p.opt_str("path"), 1024),
+        "executable": t(p.opt_str("executable"), 1024), "channel": t(p.opt_str("channel"), 20),
+        "pid": p.opt_i64("pid").or_else(|| client.get("pid").and_then(Value::as_i64)),
         "registered_at": now_ms(),
+    })
+}
+
+/// An app may not take the registration from a newer app that is still connected (an outdated
+/// copy reconnecting after the newer one restarted the daemon).
+fn register_refused(state: &State, conn: u64, info: &Value) -> Option<RpcError> {
+    let owner = state.owner_app.lock().unwrap();
+    let (oc, app) = owner.as_ref()?;
+    if *oc == conn {
+        return None;
+    }
+    let ord = crate::lifecycle::newer(info["version"].as_str().unwrap_or("0"), info["build"].as_str(), app["version"].as_str().unwrap_or("0"), app["build"].as_str());
+    (ord == std::cmp::Ordering::Less).then(|| {
+        RpcError::new(
+            "conflict",
+            format!(
+                "Operator {} is managed by the newer Operator {} ({}). This copy is outdated; quit it.",
+                info["version"].as_str().unwrap_or("?"),
+                app["version"].as_str().unwrap_or("?"),
+                app["path"].as_str().unwrap_or("another copy")
+            ),
+        )
     })
 }
 

@@ -14,7 +14,7 @@
 import { EventEmitter } from 'node:events';
 import { createConnection } from 'node:net';
 import { connect as tlsConnect } from 'node:tls';
-import { readFile, stat, mkdir } from 'node:fs/promises';
+import { readFile, stat, mkdir, appendFile, rename } from 'node:fs/promises';
 import { existsSync, openSync, closeSync } from 'node:fs';
 import { spawn, execFile } from 'node:child_process';
 import { homedir } from 'node:os';
@@ -62,9 +62,9 @@ export class DaemonClient extends EventEmitter {
    * Local: {socket, tokenFile}. Remote: {remote: {host, port, fingerprint, token}} where token is
    * the device token or an async function returning it.
    */
-  constructor({ socket, tokenFile, remote = null, client = {}, reconnect = true, callTimeoutMs = 30000, validate = true } = {}) {
+  constructor({ socket, tokenFile, remote = null, client = {}, reconnect = true, callTimeoutMs = 30000, validate = true, helloTimeoutMs = 10000 } = {}) {
     super();
-    Object.assign(this, { socketPath: socket, tokenFile, remote, clientInfo: client, reconnect, callTimeoutMs, validate });
+    Object.assign(this, { socketPath: socket, tokenFile, remote, clientInfo: client, reconnect, callTimeoutMs, validate, helloTimeoutMs });
     this.nextId = 1;
     this.pending = new Map();
     this.subs = new Map();      // local id -> {params, handler, remoteId, lastSeq}
@@ -131,7 +131,7 @@ export class DaemonClient extends EventEmitter {
       ? { device_token: typeof this.remote.token === 'function' ? await this.remote.token() : this.remote.token }
       : { token: sock.token };
     delete sock.token;
-    try { hello = await this.#send('hello', { ...auth, protocol: PROTOCOL, client: { pid: process.pid, ...this.clientInfo } }, 10000); }
+    try { hello = await this.#send('hello', { ...auth, protocol: PROTOCOL, client: { pid: process.pid, ...this.clientInfo } }, this.helloTimeoutMs); }
     catch (e) { sock.destroy(); throw e; }
     this.info = hello;
     this.connected = true;
@@ -335,9 +335,9 @@ export class DaemonClient extends EventEmitter {
 }
 
 /** Connects to a running daemon. `role: 'owner'` uses the owner token (UI and CLI only). */
-export async function connect({ role = 'agent', client = {}, env = process.env, reconnect = true, paths = daemonPaths(env) } = {}) {
+export async function connect({ role = 'agent', client = {}, env = process.env, reconnect = true, paths = daemonPaths(env), helloTimeoutMs = 10000 } = {}) {
   const tokenFile = role === 'owner' ? paths.ownerToken : paths.token;
-  const c = new DaemonClient({ socket: paths.socket, tokenFile, client, reconnect });
+  const c = new DaemonClient({ socket: paths.socket, tokenFile, client, reconnect, helloTimeoutMs });
   return c.open();
 }
 
@@ -351,66 +351,187 @@ export async function connectRemote({ host, port, fingerprint, token, client = {
   return c.open();
 }
 
-/** True when a daemon answers on the socket. */
-export async function isRunning({ env = process.env, paths = daemonPaths(env) } = {}) {
+/** True when a daemon answers on the socket (within `timeoutMs`: a hung daemon is not running). */
+export async function isRunning({ env = process.env, paths = daemonPaths(env), timeoutMs = 3000 } = {}) {
   try {
-    const c = new DaemonClient({ socket: paths.socket, tokenFile: paths.ownerToken, reconnect: false, client: { name: 'probe' } });
+    const c = new DaemonClient({ socket: paths.socket, tokenFile: paths.ownerToken, reconnect: false, client: { name: 'probe' }, helloTimeoutMs: timeoutMs });
     await c.open();
     c.close();
     return true;
   } catch { return false; }
 }
 
+const run = (binary, args, { env, timeoutMs }) => new Promise((res) => {
+  execFile(binary, args, { env, timeout: timeoutMs, maxBuffer: 1 << 20 }, (e, stdout, stderr) => {
+    res({ code: e ? (typeof e.code === 'number' ? e.code : null) : 0, stdout: String(stdout || ''), stderr: String(stderr || ''), killed: Boolean(e?.killed) });
+  });
+});
+
+/** Dotted version comparison with the build number as tie-break: is (a, aBuild) newer than (b, bBuild)? */
+export function isNewer(a, aBuild, b, bBuild) {
+  const parts = (v) => String(v || '0').split(/[.+-]/).map((x) => Number.parseInt(x, 10) || 0);
+  const x = parts(a), y = parts(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+  }
+  return (Number(aBuild) || 0) > (Number(bBuild) || 0);
+}
+
 /**
- * Starts operatord when it is not running (detached, so it outlives this process) and waits
- * until it accepts connections. Returns {started, binary} or throws when no binary exists.
+ * Who holds the daemon directory and in what state, from `operatord inspect` (which reads the
+ * instance lock and its holder record, so it works when the daemon does not answer):
+ *   {verdict, code, summary, evidence, holder, lock, socket, inspected: true}
+ * verdicts: healthy, starting, stopping (fine); not_running, stale_socket (startable);
+ * hung, unreachable (recoverable by takeover); foreign_holder, foreign_listener (not ours: never
+ * touched); error. A binary from before v18 has no `inspect`: the answer then comes from a hello
+ * probe alone and says so (`inspected: false`).
  */
-export async function ensureDaemon({ env = process.env, paths = daemonPaths(env), binary = findDaemonBinary(env), timeoutMs = 10000, detached = true } = {}) {
-  if (await isRunning({ paths })) return { started: false, binary };
+export async function inspectDaemon({ env = process.env, paths = daemonPaths(env), binary = findDaemonBinary(env), timeoutMs = 3000 } = {}) {
+  if (binary) {
+    const r = await run(binary, ['inspect', '--dir', paths.dir], {
+      env: { ...env, OPERATOR_DAEMON_SOCKET: paths.socket, OPERATOR_INSPECT_TIMEOUT_MS: String(timeoutMs) }, timeoutMs: timeoutMs + 5000,
+    });
+    try {
+      const j = JSON.parse(r.stdout);
+      if (j && typeof j.verdict === 'string') return { ...j, code: r.code, inspected: true };
+    } catch { /* an older binary prints its usage */ }
+  }
+  const up = await isRunning({ paths, timeoutMs });
+  const sock = await socketExists(paths);
+  return {
+    verdict: up ? 'healthy' : sock ? 'unreachable_unverified' : 'not_running', code: up ? 0 : 1, inspected: false,
+    summary: up ? 'operatord is answering.' : sock ? 'The socket exists but nothing answered; this operatord cannot identify the holder.' : 'operatord is not running.',
+    evidence: [`hello probe: ${up ? 'answered' : 'no answer'} within ${timeoutMs} ms`, `socket file ${sock ? 'present' : 'absent'}`],
+  };
+}
+
+/** Appends one recovery attempt to ~/.operator/health/recoveries.jsonl (bounded; never throws). */
+export async function journalRecovery(entry, { env = process.env } = {}) {
+  try {
+    const home = env.OPERATOR_HOME || join(env.HOME || homedir(), '.operator');
+    const dir = join(home, 'health');
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    const file = join(dir, 'recoveries.jsonl');
+    const st = await stat(file).catch(() => null);
+    if (st && st.size > 512 * 1024) await rename(file, `${file}.1`).catch(() => {});
+    const rec = { id: `rec_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, at: Date.now(), ...entry };
+    await appendFile(file, JSON.stringify(rec) + '\n', { mode: 0o600 });
+    return rec;
+  } catch { return null; }
+}
+
+/**
+ * Makes sure operatord is running and answering, acting on what `inspect` reports:
+ *   healthy → nothing to do; starting → wait; stopping → wait for it to finish, then start;
+ *   not_running / stale_socket → start; hung / unreachable → start with --takeover, which stops
+ *   the verified holder (SIGTERM, bounded wait, SIGKILL) and takes its place;
+ *   foreign_holder / foreign_listener → refuse with the evidence (nothing is signalled).
+ * Returns {started, binary, pid?, recovered?, inspect}. Throws DaemonError with `.inspect`.
+ */
+export async function ensureDaemon({ env = process.env, paths = daemonPaths(env), binary = findDaemonBinary(env), timeoutMs = 15000, detached = true, journal = true } = {}) {
+  if (await isRunning({ paths, timeoutMs: 2000 })) return { started: false, binary };
   if (!binary) throw new DaemonError('no_binary', 'operatord is not built. Run: cargo build --release --manifest-path native/operatord/Cargo.toml');
+  const deadline = Date.now() + timeoutMs;
+  let i = await inspectDaemon({ env, paths, binary });
+  // A daemon that is starting or shutting down gets the time it needs before anything else.
+  // A stopping daemon still answers, so only its exit counts.
+  while (['starting', 'stopping', 'healthy'].includes(i.verdict) && Date.now() < deadline) {
+    if (i.verdict !== 'stopping' && await isRunning({ paths, timeoutMs: 2000 })) return { started: false, binary, inspect: i };
+    await sleep(250);
+    i = await inspectDaemon({ env, paths, binary });
+  }
+  const fail = (code, message) => Object.assign(new DaemonError(code, message), { inspect: i });
+  if (['foreign_holder', 'foreign_listener', 'error'].includes(i.verdict)) {
+    if (journal) await journalRecovery({ component: 'daemon', failure: { kind: i.verdict }, step: 'unresolved', action: 'none', ok: false, detail: i.summary }, { env });
+    throw fail(i.verdict, `${i.summary} Operator will not stop a process it cannot verify as its own core.`);
+  }
+  const takeover = ['hung', 'unreachable'].includes(i.verdict);
+  if (!['not_running', 'stale_socket', 'hung', 'unreachable', 'unreachable_unverified'].includes(i.verdict)) {
+    throw fail('start_failed', `operatord did not become ready (${i.verdict}): ${i.summary}`);
+  }
   await mkdir(paths.dir, { recursive: true, mode: 0o700 });
   // Its output goes to operatord.log, so a failed start (a migration, say) can be explained.
   let log = 'ignore';
   try { log = openSync(join(paths.dir, 'operatord.log'), 'a', 0o600); } catch { /* keep going without a log */ }
-  const child = spawn(binary, ['run', '--dir', paths.dir], {
-    detached, stdio: ['ignore', log, log],
-    env: { ...env, OPERATOR_DAEMON_SOCKET: paths.socket },
-  });
+  const args = ['run', '--dir', paths.dir, ...(takeover ? ['--takeover'] : [])];
+  const t0 = Date.now();
+  const child = spawn(binary, args, { detached, stdio: ['ignore', log, log], env: { ...env, OPERATOR_DAEMON_SOCKET: paths.socket } });
   if (typeof log === 'number') closeSync(log);
   child.unref();
-  const deadline = Date.now() + timeoutMs;
   let exited = null;
-  child.once('exit', (code) => { exited = code; });
-  while (Date.now() < deadline) {
-    if (await isRunning({ paths })) return { started: true, binary, pid: child.pid };
-    if (exited !== null && exited !== 0) throw new DaemonError('start_failed', `operatord exited with code ${exited}`);
+  child.once('exit', (code) => { exited = code ?? -1; });
+  child.once('error', () => { exited = -1; });
+  // A takeover may wait out the holder's grace period and a SIGKILL before the new daemon starts.
+  while (Date.now() < Math.max(deadline, t0 + (takeover ? 35000 : 12000))) {
+    if (await isRunning({ paths, timeoutMs: 1000 })) {
+      const out = { started: exited === null, binary, pid: child.pid, inspect: i };
+      if (takeover) {
+        out.recovered = { action: 'takeover', from: i.verdict, holder: i.holder?.pid ?? null };
+        if (journal) await journalRecovery({ component: 'daemon', failure: { kind: i.verdict, signature: `daemon:${i.verdict}` }, step: 'restart', action: 'takeover', ok: true, detail: i.summary, duration_ms: Date.now() - t0 }, { env });
+      }
+      return out;
+    }
+    // Exit 0 means another start won the race and that daemon is coming up: keep waiting.
+    if (exited !== null && exited !== 0) {
+      const after = await inspectDaemon({ env, paths, binary });
+      if (journal) await journalRecovery({ component: 'daemon', failure: { kind: i.verdict }, step: takeover ? 'restart' : 'repair', action: takeover ? 'takeover' : 'start', ok: false, detail: `exit ${exited}: ${after.summary}` }, { env });
+      throw Object.assign(new DaemonError(exited === 5 ? after.verdict : 'start_failed', `operatord exited with code ${exited}: ${after.summary}`), { inspect: after });
+    }
     await sleep(50);
   }
-  throw new DaemonError('start_failed', 'operatord did not start in time.');
+  throw fail('start_failed', 'operatord did not start in time.');
 }
 
 /** What a daemon binary is: {version, build, schema}. Older binaries only report a version. */
 export function describeBinary(binary) {
-  const run = (args) => new Promise((res) => execFile(binary, args, { timeout: 10000 }, (e, out) => res(e ? null : String(out).trim())));
-  return run(['build']).then(async (out) => {
+  const once = (args) => new Promise((res) => execFile(binary, args, { timeout: 10000 }, (e, out) => res(e ? null : String(out).trim())));
+  return once(['build']).then(async (out) => {
     try { const b = JSON.parse(out); return { version: String(b.version), build: String(b.build ?? '0'), schema: Number(b.schema) }; } catch { /* older binary */ }
-    const version = await run(['version']);
+    const version = await once(['version']);
     return version ? { version, build: null, schema: null } : null;
   });
 }
 
-/** Asks a running daemon to stop and waits until it has (its tasks are handed back first). */
-export async function stopDaemon({ env = process.env, paths = daemonPaths(env), client = null, timeoutMs = 60000 } = {}) {
-  if (!(await isRunning({ paths }))) return { stopped: false };
-  const owner = client || await connect({ role: 'owner', client: { name: 'stop' }, env, paths, reconnect: false });
-  try { await owner.call('daemon.shutdown', {}, { timeoutMs: 5000 }); } catch { /* it may close the connection first */ }
-  if (!client) owner.close();
+/**
+ * Stops the running daemon: a graceful `daemon.shutdown` first (it hands running tasks back with
+ * their checkpoints), a bounded wait, then — only if it is still holding on — `operatord
+ * terminate`, which signals the lock holder after verifying it is that operatord process.
+ * Returns {stopped, how: 'graceful'|'terminated'|'not_running'}.
+ */
+export async function stopDaemon({ env = process.env, paths = daemonPaths(env), client = null, timeoutMs = 60000, binary = findDaemonBinary(env), escalate = true, graceMs = 8000 } = {}) {
+  const lockHeld = async () => {
+    if (!binary) return isRunning({ paths, timeoutMs: 1000 });
+    const i = await inspectDaemon({ env, paths, binary, timeoutMs: 1000 });
+    return i.inspected ? Boolean(i.lock?.held) : i.verdict === 'healthy';
+  };
+  const answering = await isRunning({ paths, timeoutMs: 2000 });
+  if (!answering && !(await lockHeld())) return { stopped: false, how: 'not_running' };
+  let refused = null;
+  // One that does not answer cannot be asked: it goes straight to the bounded wait and escalation.
+  if (answering) {
+    try {
+      const owner = client || await connect({ role: 'owner', client: { name: 'stop' }, env, paths, reconnect: false, helloTimeoutMs: 3000 });
+      try { await owner.call('daemon.shutdown', {}, { timeoutMs: 5000 }); }
+      catch (e) { if (e.code === 'conflict') refused = e; /* otherwise it may close the connection first */ }
+      if (!client) owner.close();
+    } catch { /* stopped answering meanwhile */ }
+  }
+  if (refused) throw refused;
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (!(await isRunning({ paths }))) return { stopped: true };
-    await sleep(100);
+    if (!(await isRunning({ paths, timeoutMs: 1000 })) && !(await lockHeld())) return { stopped: true, how: 'graceful' };
+    await sleep(150);
   }
-  throw new DaemonError('stop_failed', 'operatord did not stop in time.');
+  if (!escalate || !binary) throw new DaemonError('stop_failed', 'operatord did not stop in time.');
+  const r = await run(binary, ['terminate', '--dir', paths.dir, '--grace', String(graceMs)], {
+    env: { ...env, OPERATOR_DAEMON_SOCKET: paths.socket, OPERATOR_INSPECT_TIMEOUT_MS: '1500' }, timeoutMs: graceMs + 20000,
+  });
+  let j = null;
+  try { j = JSON.parse(r.stdout); } catch { /* older binary: no terminate */ }
+  await journalRecovery({ component: 'daemon', failure: { kind: 'stop_timeout' }, step: 'restart', action: 'terminate', ok: r.code === 0, detail: j ? JSON.stringify(j).slice(0, 400) : r.stderr.slice(0, 400) }, { env });
+  if (r.code === 0) return { stopped: true, how: j?.stopped ? 'terminated' : 'graceful', detail: j };
+  throw Object.assign(new DaemonError(r.code === 5 ? 'foreign_holder' : 'stop_failed',
+    j?.refused ? `operatord did not stop, and the process holding its lock could not be verified (${j.refused}); it was not signalled.` : 'operatord did not stop in time.'), { detail: j });
 }
 
 export async function socketExists(paths = daemonPaths()) {
