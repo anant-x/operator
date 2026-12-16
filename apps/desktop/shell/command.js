@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 export const ROUTES = {
   ask: 'Answer a question from what Operator knows',
   desktop: 'Autopilot on this Mac (controls the screen, keyboard and mouse)',
-  browser: 'Browser agent (its own isolated browser, in the background)',
+  browser: 'Browser agent (background tabs in your Chrome, signed in as you)',
   research: 'Research agent (web and documents, no clicks)',
   communication: 'Communication agent (drafts and sends through connected apps, with approval)',
   development: 'Development agent (code, repositories, commands)',

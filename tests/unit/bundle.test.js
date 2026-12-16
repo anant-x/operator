@@ -29,6 +29,8 @@ test('every import of the app and the agent host resolves inside the staged bund
   assert.deepEqual(packages.filter((p) => !declared.has(p)), [], 'every bare import is a declared package');
   assert.ok(files.some((f) => f.endsWith(join('apps', 'core', 'launch.js'))));
   assert.ok(files.some((f) => f.endsWith(join('packages', 'daemon-client', 'worker.js'))));
+  assert.ok(files.some((f) => f.endsWith(join('apps', 'chrome', 'host.js'))), 'the Chrome native-messaging host ships in the app');
+  assert.ok(files.some((f) => f.endsWith(join('apps', 'chrome', 'install.js'))), 'Connect Chrome ships in the app');
 });
 
 test('the staged core loads on its own and finds the bundled daemon, not the source tree\'s', async (t) => {
@@ -39,6 +41,8 @@ test('the staged core loads on its own and finds the bundled daemon, not the sou
   const script = `
     await import(${JSON.stringify(join(dir, 'apps/core/launch.js'))});
     await import(${JSON.stringify(join(dir, 'apps/core/host.js'))});
+    const { HOST_SCRIPT, EXTENSION_SOURCE } = await import(${JSON.stringify(join(dir, 'apps/chrome/install.js'))});
+    if (!HOST_SCRIPT.startsWith(${JSON.stringify(dir)}) || !EXTENSION_SOURCE.startsWith(${JSON.stringify(dir)})) throw Error('the Chrome bridge points outside the bundle');
     const { findDaemonBinary } = await import(${JSON.stringify(join(dir, 'packages/daemon-client/index.js'))});
     console.log(JSON.stringify({ bundled: findDaemonBinary({ OPERATOR_BUNDLED_DAEMON: ${JSON.stringify(fake)}, PATH: '' }), none: findDaemonBinary({ PATH: '' }) }));`;
   const out = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd: dir, encoding: 'utf8' }).trim().split('\n').at(-1));

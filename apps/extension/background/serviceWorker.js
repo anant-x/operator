@@ -19,8 +19,13 @@ import { makeClip, attachClip } from './media.js';
 import { suggestions } from './intelligence/briefing.js';
 import { DeviceWorker } from './sync/deviceWorker.js';
 import { SyncManager } from './sync/syncManager.js';
+import { NativeBridge } from './nativeBridge.js';
 
 chrome.storage.local.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' }).catch(() => {});
+
+// The bridge to the Operator app (native messaging), so the app and its agents work in this Chrome.
+const bridge = new NativeBridge().start();
+bridge.onChange((state) => chrome.runtime.sendMessage({ type: 'OPERATOR_BRIDGE_STATE', state }).catch(() => {}));
 
 const KEEPALIVE_ALARM = 'operator_keepalive';
 const MONITOR_ALARM = 'operator_monitor';
@@ -940,6 +945,21 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse({ ok: true, health });
         break;
       }
+      case 'OPERATOR_BRIDGE_STATUS':
+        sendResponse({ ok: true, bridge: bridge.snapshot(), sites: await bridge.sites() }); break;
+      case 'OPERATOR_BRIDGE_RECONNECT':
+        bridge.delay = 1000;
+        if (!bridge.port) bridge.connect();
+        sendResponse({ ok: true, bridge: bridge.snapshot() }); break;
+      case 'OPERATOR_BRIDGE_SITE': {
+        // From this extension's own pages: the owner, in Chrome, allowing or removing a site.
+        const r = message.action === 'grant' ? await bridge.grant(message.url, { subdomains: message.subdomains, by: 'owner' }) : await bridge.revoke(message.url);
+        sendResponse({ ok: true, ...r }); break;
+      }
+      case 'OPERATOR_BRIDGE_REQUEST':
+        try { sendResponse({ ok: true, result: await bridge.request(String(message.method), message.params || {}) }); }
+        catch (e) { sendResponse({ ok: false, error: e.message, code: e.code }); }
+        break;
       default:
         sendResponse({ ok: false, error: `Unknown message type: ${message.type}` });
     }

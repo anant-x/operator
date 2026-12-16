@@ -1,12 +1,18 @@
-// The app's own settings (~/.operator/app.json): theme, shortcuts, performance mode and whether
-// the dedicated browser runs in the background. Never credentials: those are in the OS store.
+// The app's own settings (~/.operator/app.json): theme, shortcuts, performance mode, where browser
+// tasks run and whether the dedicated browser runs in the background. Never credentials: those are
+// in the OS store.
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
 export const DEFAULTS = Object.freeze({
   theme: 'obsidian',                 // obsidian | dark | light | system
   mode: 'balanced',                  // balanced | battery | performance | auto (battery when unplugged)
-  browserBackground: true,           // keep the extension's watchers and sync running
+  // v17.1: browser work happens in the owner's own Chrome (Connect Chrome). The dedicated browser
+  // (a separate profile) is off unless the owner turns it on, and browser tasks wait for Chrome
+  // unless they allow the isolated browser as a fallback.
+  browserBackground: false,          // keep a separate dedicated browser with the extension running
+  browserFallback: 'wait',           // wait | isolated: what a browser task does while Chrome is not connected
+  settingsVersion: 2,
   shortcuts: { command: 'Alt+Space', stop: 'Alt+Shift+Super+9', voice: 'Alt+Shift+Space', show: 'Alt+Shift+Super+O' },
   reduceMotion: false,
   notifyApprovals: true,
@@ -33,6 +39,7 @@ export function sanitize(input = {}, base = DEFAULTS) {
   if (THEMES.has(input.theme)) out.theme = input.theme;
   if (MODES.has(input.mode)) out.mode = input.mode;
   for (const k of ['browserBackground', 'reduceMotion', 'notifyApprovals', 'notifyFailures']) if (typeof input[k] === 'boolean') out[k] = input[k];
+  if (['wait', 'isolated'].includes(input.browserFallback)) out.browserFallback = input.browserFallback;
   if (input.shortcuts && typeof input.shortcuts === 'object') {
     for (const k of Object.keys(DEFAULTS.shortcuts)) {
       const v = input.shortcuts[k];
@@ -52,7 +59,12 @@ export class AppSettings {
   constructor(file) { this.file = file; this.value = structuredClone(DEFAULTS); }
 
   async load() {
-    try { this.value = sanitize(JSON.parse(await readFile(this.file, 'utf8'))); } catch { this.value = structuredClone(DEFAULTS); }
+    let raw = null;
+    try { raw = JSON.parse(await readFile(this.file, 'utf8')); } catch { /* first launch */ }
+    this.value = raw ? sanitize(raw) : structuredClone(DEFAULTS);
+    // Settings from v17.0 (no settingsVersion) had the dedicated browser on by default: browser
+    // work moves to the owner's Chrome, so it is turned off once. The owner can turn it back on.
+    if (raw && !(Number(raw.settingsVersion) >= 2)) await this.update({ browserBackground: false }).catch(() => {});
     return this.value;
   }
 

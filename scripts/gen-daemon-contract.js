@@ -77,7 +77,7 @@ function paramsDeep(text, file, body, seen = new Set()) {
 
 export function generate() {
   const server = src('server.rs');
-  const dispatch = block(server, server.indexOf('match method {', server.indexOf('pub async fn dispatch_as')));
+  const dispatch = block(server, server.indexOf('match method {', server.indexOf('pub async fn dispatch(')));
   const methods = {};
   // "a" | "b" => handler,
   const arm = /\n\s*((?:"[a-z_.]+"\s*\|?\s*)+)=>\s*/g;
@@ -99,6 +99,15 @@ export function generate() {
   const conn = server.slice(server.indexOf('"event.subscribe" =>'), server.indexOf('"event.unsubscribe" =>'));
   methods['event.subscribe'] = { owner: false, params: { ...paramsOf(conn.replace(/P\(&params\)/g, 'p')), since: { type: 'number', required: false } } };
   methods['event.unsubscribe'] = { owner: false, params: { subscription_id: { type: 'string', required: true } } };
+  // Methods dispatch_as answers itself, because they need the caller's role.
+  for (const m of server.matchAll(/if method == "([a-z_.]+)" \{\s*return (?:(\w+)\(state|Ok\()/g)) {
+    methods[m[1]] = { owner: false, params: m[2] ? paramsDeep(server, 'server', fnBody(server, m[2]) || '') : {} };
+  }
+  // Endpoint registration and answers, handled on the endpoint's own connection: "endpoint.x" by endpoint_x.
+  const arms = /\n\s*((?:"endpoint\.[a-z_]+"\s*\|?\s*)+)=>/.exec(server);
+  for (const n of arms ? [...arms[1].matchAll(/"(endpoint\.[a-z_]+)"/g)].map((x) => x[1]) : []) {
+    methods[n] = { owner: false, params: paramsDeep(server, 'server', fnBody(server, n.replace('.', '_')) || '') };
+  }
 
   const owner = [];
   for (const special of server.matchAll(/role != Role::Owner && method == "([a-z_.]+)"\s*\{\s*return Err/g)) owner.push(special[1]);

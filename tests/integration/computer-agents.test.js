@@ -87,8 +87,8 @@ test('browser agents work in parallel, each in its own browser context', { skip:
   const worker = await browserWorker(agent, { anthropic: model.client, router, home, capacity: 2 }).start();
   t.after(async () => { await worker.stop({ graceMs: 1000 }); await d.stop(); server.closeAllConnections(); server.close(); await rm(home, { recursive: true, force: true }); });
 
-  const t1 = await owner.call('task.create', { kind: 'browser', goal: '[B1] Press Confirm on page B1' });
-  const t2 = await owner.call('task.create', { kind: 'browser', goal: '[B2] Press Confirm on page B2' });
+  const t1 = await owner.call('task.create', { kind: 'browser', goal: '[B1] Press Confirm on page B1', input: { isolated: true } });
+  const t2 = await owner.call('task.create', { kind: 'browser', goal: '[B2] Press Confirm on page B2', input: { isolated: true } });
   const { tasks } = await owner.call('task.wait', { ids: [t1.id, t2.id], wait_ms: 60000 });
   for (const task of tasks) assert.equal(task.status, 'completed', task.error);
   assert.ok(overlap(model.spans.B1, model.spans.B2), `ran concurrently: ${JSON.stringify(model.spans)}`);
@@ -143,7 +143,7 @@ test('a named browser profile keeps sign-ins between tasks and is held by one ta
   assert.equal((await run('P1', { profile: 'work' })).status, 'completed');
   assert.equal((await run('P2', { profile: 'work' })).status, 'completed');
   // A task without a profile gets a fresh context and arrives signed out.
-  assert.equal((await run('P3', {})).status, 'completed');
+  assert.equal((await run('P3', { isolated: true })).status, 'completed');
   const cookie = (tag) => seen.find((c) => c.task === tag)?.cookie;
   assert.equal(cookie('P1'), '', 'the profile starts signed out');
   assert.equal(cookie('P2'), 'session=signed-in', 'the sign-in survived into the next task');

@@ -152,7 +152,8 @@ const ACTIONS = () => [
   { label: state.halted ? 'Resume Operator' : 'Stop every agent now', kind: 'Action', run: () => toggleStop() },
   { label: 'Open the command window', kind: 'Action', run: () => native('command_window', { open: true }) },
   { label: 'Check for updates', kind: 'Action', run: () => act(() => rpc('update', { kind: 'check' }), 'Checking for updates') },
-  { label: 'Show the agent browser', kind: 'Action', run: () => act(() => rpc('browser.show'), 'Browser shown') },
+  { label: 'Connect Chrome', kind: 'Action', run: () => navigate('connections', { action: 'connect-chrome', force: true }) },
+  { label: 'Show the separate agent browser', kind: 'Action', run: () => act(() => rpc('browser.show'), 'Browser shown') },
   { label: 'New window', kind: 'Action', run: () => native('open_window', {}) },
   { label: 'Theme: obsidian', kind: 'Theme', run: () => setTheme('obsidian') },
   { label: 'Theme: dark', kind: 'Theme', run: () => setTheme('dark') },
@@ -267,12 +268,24 @@ function renderState() {
   lines.push(el('div', { class: 'line' }, el('span', { class: `dot ${state.halted ? 'bad' : coreOk ? 'ok' : state.host === 'starting' ? 'wait' : 'bad'}` }),
     state.halted ? 'Stopped' : coreOk ? (state.counts.running ? `${state.counts.running} working` : 'Ready') : state.host === 'starting' ? 'Starting' : 'Core unavailable'));
   if (state.counts.approvals) lines.push(el('div', { class: 'line' }, el('span', { class: 'dot gilt' }), `${state.counts.approvals} ${state.counts.approvals === 1 ? 'decision' : 'decisions'} waiting`));
-  if (state.browser) lines.push(el('div', { class: 'line' }, el('span', { class: `dot ${state.browser.state === 'running' ? 'ok' : state.browser.state === 'unavailable' ? '' : 'wait'}` }),
-    `Browser ${state.browser.state === 'running' ? (state.browser.visible ? 'visible' : 'in background') : state.browser.state}`));
+  // The owner's Chrome, where browser tasks run (Connections → Connect Chrome sets it up once).
+  if (state.chrome) lines.push(el('a', { class: 'line', href: '#connections', style: { color: 'inherit', textDecoration: 'none' }, title: 'Google Chrome, where browser tasks run' },
+    el('span', { class: `dot ${state.chrome.connected ? 'ok' : state.chrome.installed ? 'wait' : ''}` }),
+    state.chrome.connected ? 'Chrome connected' : state.chrome.installed ? 'Chrome not running' : 'Connect Chrome'));
+  // The separate agent browser only when it runs (it is optional since v17.1).
+  if (state.browser?.state === 'running') lines.push(el('div', { class: 'line' }, el('span', { class: 'dot ok' }),
+    `Separate browser ${state.browser.visible ? 'visible' : 'in background'}`));
   if (state.info?.version) lines.push(el('div', { class: 'line muted' }, `Version ${state.info.version}${state.info.channel && state.info.channel !== 'stable' ? ` (${state.info.channel})` : ''}`));
   fill($('#state'), lines);
   setCount('overview', state.counts.approvals);
   setCount('agents', state.counts.running, true);
+}
+
+let chromeTimer = null;
+async function refreshChrome() {
+  if (!connected) return;
+  state.chrome = await rpc('chrome.status').catch(() => state.chrome);
+  renderState();
 }
 
 async function refreshCounts() {
@@ -294,6 +307,7 @@ on('event', (msg) => {
     if (t === 'control.halted') setHalted(true, ev.data?.data?.reason || '');
     else if (t === 'control.resumed') setHalted(false);
     if (/^(task|approval)\./.test(t)) { clearTimeout(countTimer); countTimer = setTimeout(refreshCounts, 250); }
+    if (/^endpoint\./.test(t)) { clearTimeout(chromeTimer); chromeTimer = setTimeout(refreshChrome, 300); }
   }
   dispatch(ev);
 });
@@ -312,7 +326,7 @@ document.addEventListener('visibilitychange', () => { if (connected) rpc('ui.vis
 
 // --------------------------------------------------------------------------------- start
 
-export const ctx = { rpc, core, native, on, state, navigate, subscribe, showReceipt, applyTheme, prettyKeys, refreshCounts, setTheme, sections: SECTIONS,
+export const ctx = { rpc, core, native, on, state, navigate, subscribe, renderState, showReceipt, applyTheme, prettyKeys, refreshCounts, setTheme, sections: SECTIONS,
   STATUS_TEXT, STATUS_TONE };
 
 let booted = false;
@@ -326,6 +340,7 @@ async function boot(ready) {
     state.host = 'ready';
     if (ready?.browser) state.browser = ready.browser;
     else state.browser = await rpc('browser.status').catch(() => null);
+    state.chrome = await rpc('chrome.status').catch(() => null);
     applyTheme();
     updateCommandKey();
     setHalted(Boolean(info.halted));

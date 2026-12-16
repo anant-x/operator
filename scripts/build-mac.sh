@@ -69,7 +69,7 @@ PLIST
 swiftc -parse-as-library apps/desktop/Mac.swift -o "$contents/Helpers/OperatorMac"
 # The bundled host and core must load from inside the app, on the bundled runtime (no reach back
 # into the source tree or a Node installed on the Mac).
-"$contents/Helpers/node" --input-type=module -e "await import('$contents/Resources/apps/desktop/shell.js'); await import('$contents/Resources/apps/core/launch.js'); await import('$contents/Resources/apps/core/host.js'); await import('$contents/Resources/apps/core/mcpServer.js')"
+"$contents/Helpers/node" --input-type=module -e "await import('$contents/Resources/apps/desktop/shell.js'); await import('$contents/Resources/apps/core/launch.js'); await import('$contents/Resources/apps/core/host.js'); await import('$contents/Resources/apps/core/mcpServer.js'); await import('$contents/Resources/apps/chrome/install.js'); await import('$contents/Resources/apps/chrome/host.js')"
 test "$("$contents/Helpers/operatord" build | node -p 'JSON.parse(require("fs").readFileSync(0)).build')" = "$build"
 # One signing identity for every build keeps macOS permissions across updates (scripts/sign-mac.sh).
 bash scripts/sign-mac.sh "$app"

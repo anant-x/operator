@@ -32,7 +32,8 @@ test('the launcher starts the daemon, which supervises the agent host and reload
 
   const running = await until(async () => (await core.owner.call('process.list')).find((p) => p.name === HOST_NAME && p.status === 'running'), { timeoutMs: 15000, message: 'host running' });
   const started = await until(async () => (await core.owner.call('event.list', { types: ['host.started'] })).at(-1), { timeoutMs: 15000, message: 'host.started' });
-  assert.deepEqual(started.data.workers, []);
+  // Without any model key only the browser worker runs: scripted browser tasks in Chrome need no model.
+  assert.deepEqual(started.data.workers.map((w) => w.name), ['browser-agents']);
   assert.ok(started.data.notes.some((n) => /model provider key/.test(n)));
 
   // A second launch with a changed setting: the running daemon reloads, the host restarts.

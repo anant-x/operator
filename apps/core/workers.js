@@ -1,6 +1,9 @@
 // Agent workers. Each registers with operatord for some task kinds and runs leased tasks
 // concurrently up to its capacity:
-//   browser  – computer-use on an isolated Playwright browser context per task (parallel);
+//   browser  – Chrome first: background tabs of the owner's own Google Chrome through the Chrome
+//              bridge (parallel, their signed-in sessions); or, when asked for (a named profile,
+//              isolated: true) or allowed as a fallback, computer use on an isolated Playwright
+//              browser context per task;
 //   desktop  – computer-use on a display: one of the Linux virtual displays (parallel, one agent
 //              per display) or the owner's physical display (serialized by the input:physical lock);
 //   tool     – api / research / communication / development tasks on any model provider (parallel).
@@ -13,6 +16,7 @@ import { linuxDriver, macDriver } from '../desktop/autopilot/drivers.js';
 import { runAutopilotTask } from './autopilotTask.js';
 import { pageDriver } from './pageDriver.js';
 import { runToolTask } from './toolAgent.js';
+import { chromeConnected, runChromeTask } from './chromeAgent.js';
 
 export const TOOL_KINDS = ['api', 'research', 'communication', 'development'];
 export const PHYSICAL_INPUT = 'input:physical';
@@ -32,13 +36,20 @@ const launchOptions = (env = process.env) => ({
   executablePath: env.OPERATOR_CHROMIUM || undefined, channel: env.OPERATOR_CHROMIUM ? undefined : 'chromium',
 });
 
+const CHROME_WAIT = 'Waiting for Google Chrome: open Chrome and the Operator extension connects by itself (Connections → Connect Chrome sets it up once).';
+
 /**
- * Browser agents. Without a profile a task gets a fresh context (cookies, storage, downloads) in
+ * Browser agents, Chrome first. A task runs in background tabs of the owner's own Google Chrome
+ * when it is connected (chromeAgent.js). When it is not, the task waits for Chrome, unless the
+ * owner allowed the isolated browser as a fallback (settings.browserFallback = 'isolated') and
+ * the task did not ask for Chrome itself.
+ *
+ * Isolated browser: without a profile a task gets a fresh context (cookies, storage, downloads) in
  * one shared browser, so tasks run in parallel and never see each other's state. A task whose
- * input names a profile ({profile: "work"}) runs in that persistent profile instead, where the
- * owner's sign-ins are kept; one task at a time holds a profile, through a daemon lock.
+ * input names a profile ({profile: "work"}) runs in that persistent profile instead; one task at a
+ * time holds a profile, through a daemon lock. {isolated: true} asks for the isolated browser.
  */
-export function browserWorker(client, { anthropic, router, home = homedir(), profiles = profilesRoot(home), capacity = 3, launch, launchPersistent, viewport = { width: 1280, height: 800 }, settings = {}, memory = true } = {}) {
+export function browserWorker(client, { anthropic, router, home = homedir(), profiles = profilesRoot(home), capacity = 3, launch, launchPersistent, viewport = { width: 1280, height: 800 }, settings = {}, memory = true, chromePollMs = 3000 } = {}) {
   // One shared browser, launched once even when several tasks start at the same moment.
   let launching = null;
   const getBrowser = async () => {
@@ -52,6 +63,9 @@ export function browserWorker(client, { anthropic, router, home = homedir(), pro
     return launching;
   };
   const persistent = launchPersistent || (async (dir, opts) => (await import('playwright-core')).chromium.launchPersistentContext(dir, { ...launchOptions(), ...opts }));
+  const needsComputerUse = () => {
+    if (!anthropic) throw Object.assign(Error('The isolated browser uses computer use, which needs an Anthropic key. Browser tasks in your Chrome work with any provider.'), { retryable: false });
+  };
   const run = (ctx, page, systemExtra) => {
     const opener = async (target) => {
       if (!/^https?:\/\//i.test(target)) throw Error('Browser agents open web addresses (https://…) only. Delegate desktop apps to a desktop agent.');
@@ -60,34 +74,52 @@ export function browserWorker(client, { anthropic, router, home = homedir(), pro
     return runAutopilotTask(ctx, { client: anthropic, driver: pageDriver(page), router, home, opener, settings, memory, systemExtra });
   };
   const worker = new Worker(client, {
-    name: 'browser-agents', kinds: ['browser'], capabilities: ['browser', 'computer-use'], capacity,
-    meta: { isolation: 'browser-context', profiles: true },
+    name: 'browser-agents', kinds: ['browser'], capabilities: ['browser', 'chrome', 'computer-use'], capacity,
+    meta: { isolation: 'chrome-tabs, browser-context', profiles: true, chrome: true },
     handler: async (ctx) => {
-      const name = ctx.task.input?.profile;
-      if (name != null && name !== '') {
-        if (typeof name !== 'string' || !PROFILE_RE.test(name)) throw Object.assign(Error('A browser profile name uses lowercase letters, digits and dashes.'), { retryable: false });
-        // A profile directory can be open in one browser at a time, across every process.
-        const held = await ctx.lock([`browser-profile:${name}`]);
-        let context = null;
-        try {
-          const dir = join(profiles, name);
-          await mkdir(dir, { recursive: true, mode: 0o700 });
-          context = await persistent(dir, { viewport, acceptDownloads: true });
-          const page = context.pages()[0] || await context.newPage();
-          return await run(ctx, page, PROFILE_NOTE(name));
-        } finally {
-          await context?.close().catch(() => {});
-          await held.release();
+      const input = ctx.task.input || {};
+      const name = input.profile;
+      const wantsChrome = (ctx.task.requirements?.capabilities || []).includes('chrome') || input.browser === 'chrome';
+      const isolatedAsked = !wantsChrome && ((name != null && name !== '') || input.isolated === true);
+      if (!isolatedAsked) {
+        let up = await chromeConnected(ctx.client);
+        if (!up && !wantsChrome && settings.browserFallback === 'isolated' && anthropic) return isolated(ctx);
+        if (!up) {
+          await ctx.whileBlocked(CHROME_WAIT, async () => {
+            while (!up) { ctx.throwIfCancelled(); await new Promise((r) => setTimeout(r, chromePollMs)); up = await chromeConnected(ctx.client); }
+          });
         }
+        return runChromeTask(ctx, { router, home, memory });
       }
-      const context = await (await getBrowser()).newContext({ viewport, acceptDownloads: true });
-      try {
-        return await run(ctx, await context.newPage(), BROWSER_NOTE);
-      } finally {
-        await context.close().catch(() => {});
-      }
+      return isolated(ctx);
     },
   });
+  async function isolated(ctx) {
+    needsComputerUse();
+    const name = ctx.task.input?.profile;
+    if (name != null && name !== '') {
+      if (typeof name !== 'string' || !PROFILE_RE.test(name)) throw Object.assign(Error('A browser profile name uses lowercase letters, digits and dashes.'), { retryable: false });
+      // A profile directory can be open in one browser at a time, across every process.
+      const held = await ctx.lock([`browser-profile:${name}`]);
+      let context = null;
+      try {
+        const dir = join(profiles, name);
+        await mkdir(dir, { recursive: true, mode: 0o700 });
+        context = await persistent(dir, { viewport, acceptDownloads: true });
+        const page = context.pages()[0] || await context.newPage();
+        return await run(ctx, page, PROFILE_NOTE(name));
+      } finally {
+        await context?.close().catch(() => {});
+        await held.release();
+      }
+    }
+    const context = await (await getBrowser()).newContext({ viewport, acceptDownloads: true });
+    try {
+      return await run(ctx, await context.newPage(), BROWSER_NOTE);
+    } finally {
+      await context.close().catch(() => {});
+    }
+  }
   const stop = worker.stop.bind(worker);
   worker.stop = async (o) => { await stop(o); const b = await launching?.catch(() => null); await b?.close().catch(() => {}); };
   return worker;

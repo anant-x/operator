@@ -24,7 +24,7 @@ function serve() {
   return new Promise((r) => server.listen(0, '127.0.0.1', () => r(server)));
 }
 
-export async function startHarness({ env: extraEnv = {} } = {}) {
+export async function startHarness({ env: extraEnv = {}, prepare = null } = {}) {
   const bin = daemonBinary();
   if (!bin) throw Error('operatord is not built');
   const home = mkdtempSync('/tmp/opvis-');
@@ -33,6 +33,8 @@ export async function startHarness({ env: extraEnv = {} } = {}) {
     OPERATOR_PROACTIVE: '0', OPERATOR_INTELLIGENCE: '0', OPERATOR_MONITOR_SECONDS: '0', OPERATOR_APP_BUNDLE: '', OPERATOR_APP_PID: String(process.pid), ...extraEnv,
   };
   for (const k of ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'DEEPSEEK_API_KEY', 'XAI_API_KEY', 'MISTRAL_API_KEY', 'OPENROUTER_API_KEY', 'PERPLEXITY_API_KEY']) delete env[k];
+  // Files the owner would already have (for example ~/.operator/providers.json), before the app starts.
+  if (prepare) await prepare(env);
   const stdin = new PassThrough();
   const pending = new Map();
   const pages = new Set();
@@ -58,7 +60,8 @@ export async function startHarness({ env: extraEnv = {} } = {}) {
     pending.set(n, (m) => (m.ok ? res(m.result) : rej(Error(m.error))));
     stdin.write(JSON.stringify({ id: n, method, params }) + '\n');
   });
-  const r = await Promise.race([readyP, new Promise((_, rej) => setTimeout(() => rej(Error('host not ready:\n' + logs.join('\n'))), 60000))]);
+  let readyTimer;
+  const r = await Promise.race([readyP, new Promise((_, rej) => { readyTimer = setTimeout(() => rej(Error('host not ready:\n' + logs.join('\n'))), 60000); })]).finally(() => clearTimeout(readyTimer));
   if (!r.core) throw Error('core not running:\n' + logs.join('\n'));
   const owner = await connect({ role: 'owner', env, reconnect: false, client: { name: 'visual-test' } });
   const server = await serve();
@@ -102,7 +105,7 @@ export async function startHarness({ env: extraEnv = {} } = {}) {
     server.close();
     owner.close?.();
     stdin.end();
-    await Promise.race([done, new Promise((r) => setTimeout(r, 15000))]);
+    await Promise.race([done, new Promise((r) => setTimeout(r, 15000).unref())]);
     await stopDaemon({ env, paths: daemonPaths(env) }).catch(() => {});
     rmSync(home, { recursive: true, force: true });
   }
