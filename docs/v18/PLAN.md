@@ -3,7 +3,8 @@
 This document was written before any v18 code. It records what the v17.1 source shows about the
 failures the owner reported, what v18 reuses, the health and recovery contracts, and the order of
 work. Each confirmed cause names the code that produces it and the regression test that now
-covers it.
+covers it. (The test file names were updated once the tests existed; where the implementation
+differs from the plan, the difference is noted in place.)
 
 ## 1. Root causes found in the v17.1 source
 
@@ -73,9 +74,10 @@ resolves the canonical app at start (`~/.operator/install/current.json`, then
 translocated or temporary path; it reports a clear error to the extension when no valid app is
 found. The health engine checks `workers.json`, the host manifest and the LaunchAgent against
 the canonical app and repairs them.
-Tests: `tests/unit/install-manager.test.js`, `tests/integration/chrome-host.test.js` (launcher
-survives the app moving), `tests/integration/update-v18.test.js` (Downloads copy updates the
-canonical copy, not itself).
+Tests: `tests/unit/install-manager.test.js`, `tests/integration/chrome-v18.test.js` (the launcher
+finds the installed app, survives a move, never uses a translocated copy),
+`tests/desktop/install.test.js` (a Downloads copy uses the core without taking it over and does
+not update itself; the installed copy updates).
 
 ### C4. Model changes do not reach running workers (confirmed)
 
@@ -94,7 +96,8 @@ from their checkpoint. Model ids come from discovery, not constants; the only bu
 fallbacks used when discovery is impossible, and they are shown as such. The extension asks the
 core for the effective configuration when connected and only uses its own settings when the app
 is not installed.
-Tests: `tests/unit/provider-registry.test.js`, `tests/integration/config-sync.test.js`.
+Tests: `tests/unit/providers-v18.test.js` (discovery, configuration documents, live changes),
+`tests/integration/config-sync.test.js`.
 
 ### C5. A permanently unavailable model fails the task instead of being replaced (confirmed)
 
@@ -109,7 +112,8 @@ refresh discovery and choose a compatible replacement under the owner's policy (
 expensive tier without permission), honour `Retry-After`, ask for credential repair, reroute
 images to a vision-capable authorised model. A permanently unavailable model is marked
 unavailable and never retried until discovery says otherwise.
-Tests: `tests/unit/provider-errors.test.js`, `tests/integration/model-recovery.test.js`.
+Tests: `tests/unit/providers-v18.test.js` (classification, retired-model replacement and the
+price rule, refused keys, 404 and 429 through a real adapter).
 
 ### C6. Gemini tool calls lose their thought signatures (confirmed by the API schema)
 
@@ -118,7 +122,8 @@ opaque value the model needs back on later turns; `packages/providers/gemini.js`
 also drops `functionCall.id`. Newer Gemini models reject or degrade multi-turn tool use without
 it.
 Fix: keep the signature and id on the neutral `tool_call` part and send them back.
-Test: `tests/unit/gemini-adapter.test.js`.
+Test: `tests/unit/providers-v18.test.js` ("Gemini: thought signatures and provider ids go back
+exactly").
 
 ### C7. Errors do not say what to do (confirmed)
 
@@ -135,7 +140,8 @@ registration whose process is gone or translocated. Several copies with the same
 `operator://` deep link and the installer's `open -n` can resolve to any of them, and `-n` starts
 a second instance on purpose. v18: the installer opens the canonical path without `-n`; archived
 copies are unregistered (`lsregister -u`) and the canonical one re-registered (`lsregister -f`);
-the diagnostic report lists LaunchServices registrations for the bundle id.
+the diagnostic report lists every copy of Operator found on disk. (As built, the report does not
+include LaunchServices' own registration list.)
 
 ### C9. A task that runs while the network drops or the Mac sleeps fails for good (confirmed during stage 8, added after the plan)
 

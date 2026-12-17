@@ -1,0 +1,83 @@
+# Updates
+
+Operator updates itself through a signed update feed (the
+[`updates` branch](https://github.com/anant-x/operator/tree/updates)). An update is a transaction:
+it either completes with the new version proven healthy, or the previous version is put back with
+your data as it was.
+
+## When it updates
+
+The installed app checks the feed 20 seconds after it starts and then every 15 minutes, downloads
+the newest build for your channel in the background (an interrupted download resumes), and
+installs it when Operator is idle: no agent task running, no Autopilot run open and no keyboard or
+mouse input for ten minutes. After three days it installs even with agent tasks running (they are
+handed back and continue afterwards); an open Autopilot run still waits. **Install Update Now**
+(menu, or Settings → Updates) installs at once.
+
+- **Stable** gets a release when the version is raised, or weekly when anything changed.
+- **Nightly** gets every change merged to `main`.
+
+Both only ever see builds that passed the full test suite on Linux and macOS and, from v18, the
+acceptance gate ([testing](TESTING.md)). The release workflow publishes nothing else.
+
+## Only the installed copy updates
+
+A copy that is not the installed one (one in Downloads next to the copy in Applications, a second
+copy) does not update itself; it says that the installed one does, and the Health Center offers
+**Open the installed Operator**. A copy macOS runs from a temporary location, or one on a disk
+image, cannot update until it is moved to Applications.
+
+## The update transaction
+
+1. **Verify.** The feed is signed (Ed25519) and numbered, so an old feed cannot be replayed. Each
+   archive is signed and bound to its build number and checksum. On macOS the app inside must
+   carry the same code-signing identity as the installed one (`codesign`), which is also what keeps
+   Screen Recording and Accessibility granted across updates. A build for another processor is
+   refused before anything is stopped.
+2. **Check space.** Room for the download, the staged copy, a backup of your data and a copy of the
+   current version for going back. If there is not enough, nothing is downloaded or stopped, and
+   the update waits with the reason shown.
+3. **Rehearse.** The new version's database migrations run on a copy of your data. An update whose
+   migration would fail is never installed.
+4. **Hand back work.** Running agent tasks go back to the queue with their checkpoints; an open
+   Autopilot run is saved as interrupted. The background service stops cleanly and the database is
+   backed up (`~/.operator/updates/backups`).
+5. **Swap.** An installer outside the app replaces the bundle and starts the new version.
+6. **Prove.** The new version must report, within three minutes: the right build is running, its
+   background service is up with migrations applied, the agents are back, every pending task is
+   still there, and the Chrome extension kept its identity.
+7. **Commit or go back.** If every check passes, the update is committed. If a check fails because
+   of this version, the installer puts the previous version back, restores the database backup if
+   the new version had already changed its format, and never offers that build again.
+
+Each step is written to a transaction record (`~/.operator/updates/txn`) before it is taken, so
+an update interrupted by a power cut or restart is finished or undone on the next launch.
+
+## What does not cause a rollback
+
+Going back only helps when the new version is at fault. v18 keeps the new version, and tells you,
+when a check fails for a reason outside it: another process holds Operator's background service
+and is not one Operator may stop, or a newer Operator core is already running. Before v18 these
+cases rolled back for nothing.
+
+## Going back yourself
+
+**Go Back to Previous Version** (menu, or Settings → Updates) reinstalls the version kept from the
+last update, through the same transaction, keeping your data (tasks and memories written since the
+update included). The update history in Settings → Updates lists what was downloaded, installed,
+refused or rolled back.
+
+## Signing
+
+Releases are signed in GitHub Actions with the update key and code-signing certificate stored as
+repository secrets (set up once with `scripts/release/setup-signing.sh`). The private key never
+leaves those secrets and the owner's offline backup. Operator never installs an unsigned or
+differently signed update, and there is no setting to allow one.
+
+## Tests
+
+`tests/integration/update-install.test.js` (install, health-check failure, crash on launch, the
+"held by another process" case, an interrupted install, low disk space, a failing migration,
+tampering and replay, macOS code-signing identity), `tests/integration/update-v17.test.js` (an
+installed v16 updates to a v17-style bundle and back) and `tests/integration/update-17_1.test.js`
+(an installed 17.1, with its own updater, updates to this build, keeps its data, and goes back).

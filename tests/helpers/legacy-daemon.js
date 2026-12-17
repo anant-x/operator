@@ -64,7 +64,7 @@ export function legacySource(version) {
 /** Why the released builds are not available here, or null. */
 export function legacyUnavailable() {
   for (const r of RELEASED) {
-    if (existsSync(join(cacheDir(), r.version, 'operatord'))) continue;
+    if (existsSync(join(cacheDir(), r.version, `build-${r.build}`, 'operatord'))) continue;
     if (spawnSync('git', ['-C', ROOT, 'cat-file', '-e', `${r.ref}^{commit}`]).status !== 0) return `needs git history with ${r.ref} (operatord ${r.version})`;
     if (spawnSync('cargo', ['--version']).status !== 0) return 'needs a Rust toolchain';
   }
