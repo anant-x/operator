@@ -6,10 +6,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFile } from 'node:child_process';
-import { copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DaemonClient, describeBinary, stopDaemon } from '../../packages/daemon-client/index.js';
 import { daemonBinary, skipWithoutDaemon, startDaemon, until } from '../helpers/daemon.js';
+import { placeSleeper } from '../helpers/sleeper.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
@@ -125,9 +126,7 @@ test('a lock held by something that is not operatord is never signalled, even un
   t.after(() => { rmSync(dir, { recursive: true, force: true }); rmSync(bindir, { recursive: true, force: true }); });
   // An unrelated long-running process whose executable is called "operatord".
   const decoyExe = join(bindir, 'operatord');
-  copyFileSync('/bin/sleep', decoyExe);
-  chmodSync(decoyExe, 0o755);
-  const decoy = spawn(decoyExe, ['120'], { stdio: 'ignore' });
+  const decoy = spawn(decoyExe, placeSleeper(decoyExe, 120), { stdio: 'ignore' });
   t.after(() => decoy.kill('SIGKILL'));
   await sleep(200);
   // The lock is held by python, and its record points at the decoy with a start time that is not the decoy's.

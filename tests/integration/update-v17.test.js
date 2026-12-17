@@ -170,7 +170,10 @@ test('an installed v16 updates itself to v17, v17\'s own host commits it, and th
   assert.ok(existsSync(join(app, 'Contents/Helpers/node')) && existsSync(join(app, 'Contents/Resources/apps/desktop/shell.js')));
 
   // The core v17 started is v17's, with the v16 data: the pending task, settings and the profile.
-  const owner = await connect({ role: 'owner', client: { name: 'test' }, env, paths: daemonPaths(env), reconnect: false });
+  // This connection stands in for v17's own updater below, so it says which version it is, as the
+  // app's connection does: a v18 core (the operatord this test builds as "17.0.0") does not let a
+  // client that names no version, like Operator 16 to 17.1, stop it while an app is registered.
+  const owner = await connect({ role: 'owner', client: { name: 'test', version: V17, build: '101' }, env, paths: daemonPaths(env), reconnect: false });
   const health = await owner.call('health');
   assert.equal(health.build, '101');
   const task = await owner.call('task.get', { id });

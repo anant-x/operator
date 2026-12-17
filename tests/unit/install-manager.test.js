@@ -5,9 +5,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { copyFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { InstallManager, classifyProcess, locationOf, programArguments, BUNDLE_ID } from '../../apps/desktop/install/manager.js';
+import { placeSleeper, sleeperArgs } from '../helpers/sleeper.js';
 
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -19,17 +20,17 @@ function world(t) {
   for (const d of Object.values(roots)) mkdirSync(d, { recursive: true });
   const procs = [];
   t.after(() => { for (const p of procs) { try { p.kill('SIGKILL'); } catch { /* gone */ } } rmSync(base, { recursive: true, force: true }); });
-  /** A bundle with the files the updater requires, an executable and a node helper (copies of /bin/sleep). */
+  /** A bundle with the files the updater requires, an executable and a node helper (copies of sleep; tests/helpers/sleeper.js). */
   const app = (dir, name, version, build, { id = BUNDLE_ID } = {}) => {
     const p = join(dir, name);
     for (const sub of ['Contents/MacOS', 'Contents/Helpers', 'Contents/Resources/apps/desktop/update', 'Contents/Resources/apps/core', 'Contents/Resources/apps/extension']) mkdirSync(join(p, sub), { recursive: true });
     writeFileSync(join(p, 'Contents/Info.plist'), `<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>${id}</string><key>CFBundleShortVersionString</key><string>${version}</string><key>CFBundleVersion</key><string>${build}</string></dict></plist>`);
-    for (const f of ['Contents/MacOS/Operator', 'Contents/Helpers/node', 'Contents/Helpers/operatord']) { copyFileSync('/bin/sleep', join(p, f)); chmodSync(join(p, f), 0o755); }
+    for (const f of ['Contents/MacOS/Operator', 'Contents/Helpers/node', 'Contents/Helpers/operatord']) placeSleeper(join(p, f));
     for (const f of ['Contents/Resources/update.json', 'Contents/Resources/package.json', 'Contents/Resources/apps/desktop/start.js', 'Contents/Resources/apps/desktop/update/install.sh', 'Contents/Resources/apps/core/host.js', 'Contents/Resources/apps/extension/manifest.json']) writeFileSync(join(p, f), '{}');
     return p;
   };
   /** Runs a bundle's executable so it shows up in ps like a running copy. */
-  const launch = async (bundle, exe = 'Contents/MacOS/Operator', args = ['300']) => {
+  const launch = async (bundle, exe = 'Contents/MacOS/Operator', args = sleeperArgs(300)) => {
     const p = spawn(join(bundle, exe), args, { stdio: 'ignore' });
     procs.push(p);
     await sleep(150);
@@ -136,9 +137,7 @@ test('only verified Operator processes are signalled', async (t) => {
   const p1 = await w.launch(impostor);
   // A program named Operator outside any bundle.
   mkdirSync(join(w.base, 'bin'));
-  copyFileSync('/bin/sleep', join(w.base, 'bin', 'Operator'));
-  chmodSync(join(w.base, 'bin', 'Operator'), 0o755);
-  const p2 = spawn(join(w.base, 'bin', 'Operator'), ['300'], { stdio: 'ignore' });
+  const p2 = spawn(join(w.base, 'bin', 'Operator'), placeSleeper(join(w.base, 'bin', 'Operator'), 300), { stdio: 'ignore' });
   w.procs.push(p2);
   // The shared daemon of another copy.
   const v17 = w.app(w.roots.userApplications, 'Operator.app', '17.1.0', 95);
