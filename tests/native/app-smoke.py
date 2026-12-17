@@ -84,8 +84,15 @@ def daemon_pid(env, home):
     if not daemon.is_file():
         return None
     r = subprocess.run([str(daemon), "status", "--dir", os.path.join(home, ".operator/daemon")], env=env, capture_output=True, text=True)
-    m = re.search(r'"pid":\s*(\d+)', r.stdout)
-    return int(m.group(1)) if r.returncode == 0 and m else None
+    if r.returncode != 0:
+        return None
+    # The core's own pid is the top-level field. (Nested objects carry pids too: since v18 the
+    # registered app, `owner_app`, which sorts before `pid`, holds the desktop host's.)
+    try:
+        pid = json.loads(r.stdout).get("pid")
+    except ValueError:
+        return None
+    return pid if isinstance(pid, int) else None
 
 
 def launch(env):
