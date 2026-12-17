@@ -1,0 +1,14 @@
+name: Updater investigation (temporary)
+# Throwaway: runs the published 17.1.0 updater against the real feed on Apple silicon.
+on:
+  push:
+    branches: [claude/ditto-investigation]
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash investigation/run.sh 2>&1
