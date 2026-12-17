@@ -105,6 +105,20 @@ only to that build: 18.0.1 is a new build, so they download, verify and install 
 18.0.1 then reads their history, shows the earlier block with its reason, and treats an unpack
 failure as temporary.
 
+On a Mac with enough space and one copy of Operator, the published 18.0.0 archive unpacks
+cleanly with 17.1's own updater. In testing on macOS 26 (Apple silicon), two conditions made
+`ditto` fail, and 17.1 then blocked the release:
+
+- **Two unpacks at the same time into the same folder.** This happens when two copies of
+  Operator are running, for example a translocated copy and the one in Applications. `ditto`
+  reports `File exists`.
+- **A volume without room for the unpacked app**, about 180 MB. `ditto` reports `No space left
+  on device`.
+
+18.0.1 prevents both. Only one copy unpacks at a time, each unpack goes into its own folder, and
+free space is checked before the unpack starts. The reason 17.1 or 18.0.0 recorded on your Mac is
+in `~/.operator/updates/history.json`, in the entry whose event is `rejected`.
+
 ## What does not cause a rollback
 
 Going back only helps when the new version is at fault. v18 keeps the new version, and tells you,

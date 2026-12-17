@@ -293,6 +293,13 @@ test('the update lock: a live holder is respected, a dead one is taken over', { 
 });
 
 test('reasons recorded by earlier versions are read conservatively', () => {
+  // Recorded on macOS 26 (Apple silicon) with the published 17.1.0 updater and the published 18.0.0
+  // archive: two unpacks into one folder at once, and a volume too small for the unpacked app.
+  const observed = [
+    'Command failed: /usr/bin/ditto -x -k /tmp/opinv/pub/Operator-v18-mac-arm64.zip /tmp/opinv/x-two-1\nditto: /private/tmp/opinv/x-two-1/Operator.app/Contents: File exists\n',
+    'Command failed: /usr/bin/ditto -x -k /tmp/opinv/vol/h-full/.operator/updates/downloads/Operator-96-mac-arm64.zip /tmp/opinv/vol/h-full/.operator/updates/staged/96\nditto: /private/tmp/opinv/vol/h-full/.operator/updates/staged/96/Operator.app/Contents/Helpers/node: No space left on device\nditto: Couldn\'t read pkzip signature.\n',
+  ];
+  for (const r of observed) assert.equal(legacyRejectionKind(r), 'temporary', r);
   for (const r of ['Command failed: /usr/bin/ditto -x -k a b\nditto: b: No space left on device', 'The update archive does not contain one app.', 'Command failed: /usr/bin/ditto -x -k a b', 'stdout maxBuffer length exceeded', "The update's core reports build unknown, not 96.", 'The update is missing Contents/Helpers/operatord.']) {
     assert.equal(legacyRejectionKind(r), 'temporary', r);
   }
