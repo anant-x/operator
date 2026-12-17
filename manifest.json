@@ -1,8 +1,31 @@
 {
   "schema": 1,
   "product": "dev.anant-x.operator",
-  "sequence": 3,
+  "sequence": 4,
   "releases": [
+    {
+      "version": "18.0.0",
+      "build": 96,
+      "channel": "stable",
+      "tag": "v18.0.0",
+      "notes": "Operator 18.0.0. Installed copies of Operator update to it automatically.\n\n### Changes\n- Operator 18.0.0: reliability, self-healing and adaptive recovery (#13) (2a00cb3)\n\n[All changes since v17.1.0](https://github.com/anant-x/operator/compare/v17.1.0...v18.0.0)\n",
+      "notes_url": "https://github.com/anant-x/operator/releases/tag/v18.0.0",
+      "published_at": "2026-12-17T11:27:48.599Z",
+      "min_os": "14.0",
+      "assets": {
+        "mac-arm64": {
+          "url": "https://github.com/anant-x/operator/releases/download/v18.0.0/Operator-v18-mac-arm64.zip",
+          "size": 57084643,
+          "sha256": "fffb9401ec356693928c9a900c3d9e556d13ec5b04a2c505f05a5ce2f5d583e6",
+          "signature": "TmmRSwV/ziO3ApltdhI+NmWsHdpI+QVh2ROb9UnMj7VGdJ/sRQmtLwvkV4QOhe8H41cZnuPXYgVif1MsdyLdAw=="
+        }
+      },
+      "ci": {
+        "passed": true,
+        "run_id": 50034877565,
+        "run_url": "https://github.com/anant-x/operator/actions/runs/50034877565"
+      }
+    },
     {
       "version": "17.1.0",
       "build": 95,
@@ -73,6 +96,6 @@
       }
     }
   ],
-  "generated_at": "2026-12-16T12:52:36.682Z",
+  "generated_at": "2026-12-17T11:27:48.599Z",
   "key_id": "ab7cf8226a42ce91"
 }
