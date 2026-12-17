@@ -50,7 +50,9 @@ mkdir -p "$W/dl" && /usr/bin/ditto "$W/Applications/Operator.app" "$W/dl/Operato
 xattr -w com.apple.quarantine "0081;$(printf %x "$(date +%s)");Safari;" "$W/dl/Operator.app"
 mine() { ps -axo pid=,args= | grep -E "(AppTranslocation|$W)/[^ ]*Operator.app/Contents/(MacOS|Helpers)" | grep -v grep; }
 open "$W/dl/Operator.app"; sleep 20; echo "-- after opening the quarantined copy in dl/:"; mine
-open "$W/Applications/Operator.app"; sleep 15; echo "-- after then opening the Applications copy:"; mine
+echo "-- translocation mounts:"; /sbin/mount | grep -i transloc || echo "(none)"
+open "$W/Applications/Operator.app"; sleep 15; echo "-- after then opening the Applications copy (translocated copy still running):"; mine
+echo "-- open -n of the Applications copy:"; open -n "$W/Applications/Operator.app"; sleep 15; mine
 for p in $(mine | awk '{print $1}'); do kill "$p" 2>/dev/null; done; sleep 5
 echo "-- moved with mv (not Finder) to dl2/, then opened:"; mkdir -p "$W/dl2" && mv "$W/dl/Operator.app" "$W/dl2/" && open "$W/dl2/Operator.app"; sleep 15; mine
 for p in $(mine | awk '{print $1}'); do kill "$p" 2>/dev/null; done; sleep 3
