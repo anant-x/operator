@@ -11,6 +11,7 @@ import { generateKeys, keyId } from '../../apps/desktop/update/crypto.js';
 import { addRelease, signArchive, signManifest } from '../../apps/desktop/update/manifest.js';
 import { renderPlist } from '../../apps/desktop/update/plist.js';
 import { stage } from '../../scripts/stage-bundle.js';
+import { placeCopy, withBuildLock } from './build-lock.js';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const CRATE = join(ROOT, 'native/operatord');
@@ -39,22 +40,23 @@ function newestSource() {
  */
 export function daemonVariant({ version, build, schemaBump = false }) {
   const out = join(VARIANTS, 'bin', `operatord-${build}${schemaBump ? '-schema' : ''}`);
-  if (existsSync(out) && statSync(out).mtimeMs > newestSource()) {
+  // Other test files build variants at the same time, in the same target directory.
+  return withBuildLock(VARIANTS, () => {
+    if (existsSync(out) && statSync(out).mtimeMs > newestSource()) {
+      try {
+        const b = JSON.parse(execFileSync(out, ['build'], { encoding: 'utf8' }));
+        if (b.version === version && b.build === String(build)) return out;
+      } catch { /* rebuild */ }
+    }
     try {
-      const b = JSON.parse(execFileSync(out, ['build'], { encoding: 'utf8' }));
-      if (b.version === version && b.build === String(build)) return out;
-    } catch { /* rebuild */ }
-  }
-  try {
-    execFileSync('cargo', ['build', '--release', '--manifest-path', join(CRATE, 'Cargo.toml'), ...(schemaBump ? ['--features', 'update-test'] : [])], {
-      stdio: 'ignore', timeout: 900000,
-      env: { ...process.env, CARGO_TARGET_DIR: join(VARIANTS, 'target'), OPERATOR_VERSION: version, OPERATOR_BUILD: String(build) },
-    });
-  } catch { return null; }
-  mkdirSync(dirname(out), { recursive: true });
-  copyFileSync(join(VARIANTS, 'target/release/operatord'), out);
-  chmodSync(out, 0o755);
-  return out;
+      execFileSync('cargo', ['build', '--release', '--manifest-path', join(CRATE, 'Cargo.toml'), ...(schemaBump ? ['--features', 'update-test'] : [])], {
+        stdio: 'ignore', timeout: 900000,
+        env: { ...process.env, CARGO_TARGET_DIR: join(VARIANTS, 'target'), OPERATOR_VERSION: version, OPERATOR_BUILD: String(build) },
+      });
+    } catch { return null; }
+    placeCopy(join(VARIANTS, 'target/release/operatord'), out);
+    return out;
+  });
 }
 
 const write = (file, body, mode) => {
