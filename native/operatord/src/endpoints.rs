@@ -42,9 +42,11 @@ pub fn valid_method(s: &str) -> bool {
 }
 
 /// Error codes an endpoint may answer with; anything else becomes `endpoint_error`.
+/// `unavailable`: the call never reached the endpoint. `interrupted` and `timeout`: it did, and
+/// its answer was lost, so an action may have happened (callers record it as uncertain).
 const CODES: &[&str] = &[
-    "bad_request", "not_found", "forbidden", "conflict", "unavailable", "timeout", "halted", "not_authorized", "not_visible", "unverified", "failed", "busy",
-    "cancelled",
+    "bad_request", "not_found", "forbidden", "conflict", "unavailable", "interrupted", "timeout", "halted", "not_authorized", "not_visible", "unverified",
+    "failed", "busy", "cancelled",
 ];
 
 fn static_code(s: &str) -> &'static str {
@@ -83,7 +85,7 @@ impl Endpoints {
         let gone: Vec<u64> = self.pending.lock().unwrap().iter().filter(|(_, (c, _))| *c == conn).map(|(id, _)| *id).collect();
         for id in gone {
             if let Some((_, tx)) = self.pending.lock().unwrap().remove(&id) {
-                let _ = tx.send(Err(RpcError::new("unavailable", "The browser disconnected before answering.")));
+                let _ = tx.send(Err(RpcError::new("interrupted", "The browser disconnected before answering.")));
             }
         }
         names
@@ -125,7 +127,7 @@ impl Endpoints {
         }
         match timeout(Duration::from_millis(timeout_ms.clamp(100, MAX_TIMEOUT_MS) as u64), rx).await {
             Ok(Ok(r)) => r,
-            Ok(Err(_)) => Err(RpcError::new("unavailable", format!("{} disconnected before answering.", label(name)))),
+            Ok(Err(_)) => Err(RpcError::new("interrupted", format!("{} disconnected before answering.", label(name)))),
             Err(_) => {
                 self.pending.lock().unwrap().remove(&id);
                 Err(RpcError::new("timeout", format!("{} did not answer {method} within {} s.", label(name), timeout_ms / 1000)))
@@ -197,7 +199,7 @@ mod tests {
         let caller = tokio::spawn(async move { e3.call("chrome", "page.read", json!({}), "read", "agent", "t", 5000).await });
         let _ = rx.recv().await.unwrap();
         assert_eq!(e.connection_closed(7), vec!["chrome".to_string()]);
-        assert_eq!(caller.await.unwrap().unwrap_err().code, "unavailable");
+        assert_eq!(caller.await.unwrap().unwrap_err().code, "interrupted", "it reached the browser: its outcome is unknown");
         assert!(!e.is_connected("chrome"));
     }
 

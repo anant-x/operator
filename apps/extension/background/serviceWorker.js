@@ -1,7 +1,7 @@
 // @ts-check
 import { MSG_TYPE, TASK_STATUS } from '../shared/types.js';
 import { defaultStore } from '../shared/storage.js';
-import { checkBackendHealth, requestNextStep, classifyIntent, critiqueCompletion } from './apiClient.js';
+import { checkBackendHealth, requestNextStep, classifyIntent, critiqueCompletion, applyCoreModels, setRetiredModels, onModelRetired } from './apiClient.js';
 import { looksLikeChatReply, extractContact, hasLiveHint } from './router.js';
 import { ProjectManager } from './projects.js';
 import { runMigrationIfNeeded } from './migration.js';
@@ -26,6 +26,15 @@ chrome.storage.local.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' }).catch
 // The bridge to the Operator app (native messaging), so the app and its agents work in this Chrome.
 const bridge = new NativeBridge().start();
 bridge.onChange((state) => chrome.runtime.sendMessage({ type: 'OPERATOR_BRIDGE_STATE', state }).catch(() => {}));
+// One model configuration: while the app is connected, its shared settings choose the models;
+// retired models (learned from provider errors) are remembered across restarts.
+const RETIRED_KEY = 'operator_retired_models';
+bridge.onConfig = (cfg) => applyCoreModels(cfg);
+chrome.storage.local.get(RETIRED_KEY).then((v) => setRetiredModels(v[RETIRED_KEY])).catch(() => {});
+onModelRetired(({ provider, model, replacement, retired }) => {
+  chrome.storage.local.set({ [RETIRED_KEY]: retired }).catch(() => {});
+  console.info(`[Operator] ${provider} retired ${model}; using ${replacement}`);
+});
 
 const KEEPALIVE_ALARM = 'operator_keepalive';
 const MONITOR_ALARM = 'operator_monitor';

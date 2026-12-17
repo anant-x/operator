@@ -24,7 +24,7 @@ function serve() {
   return new Promise((r) => server.listen(0, '127.0.0.1', () => r(server)));
 }
 
-export async function startHarness({ env: extraEnv = {}, prepare = null } = {}) {
+export async function startHarness({ env: extraEnv = {}, keys = {}, prepare = null } = {}) {
   const bin = daemonBinary();
   if (!bin) throw Error('operatord is not built');
   const home = mkdtempSync('/tmp/opvis-');
@@ -33,6 +33,8 @@ export async function startHarness({ env: extraEnv = {}, prepare = null } = {}) 
     OPERATOR_PROACTIVE: '0', OPERATOR_INTELLIGENCE: '0', OPERATOR_MONITOR_SECONDS: '0', OPERATOR_APP_BUNDLE: '', OPERATOR_APP_PID: String(process.pid), ...extraEnv,
   };
   for (const k of ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'DEEPSEEK_API_KEY', 'XAI_API_KEY', 'MISTRAL_API_KEY', 'OPENROUTER_API_KEY', 'PERPLEXITY_API_KEY']) delete env[k];
+  // Keys a screen needs (tests build fake ones at run time); the owner's own keys never reach the harness.
+  Object.assign(env, keys);
   // Files the owner would already have (for example ~/.operator/providers.json), before the app starts.
   if (prepare) await prepare(env);
   const stdin = new PassThrough();

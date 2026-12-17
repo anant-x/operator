@@ -56,11 +56,12 @@ test('the daemon relays calls to a connected endpoint and applies the owner\'s s
   await assert.rejects(agent.call('event.publish', { type: 'endpoint.connected', data: {} }), (e) => e.code === 'forbidden');
   await assert.rejects(agent.call('event.publish', { type: 'control.resumed', data: {} }), (e) => e.code === 'forbidden');
 
-  // A call in flight fails at once when the endpoint's connection drops; the caller is told.
+  // A call in flight fails at once when the endpoint's connection drops; the caller is told that
+  // it reached the browser (interrupted: its outcome is unknown), not that it never got there.
   const pending = agent.callEndpoint('chrome', 'slow', {}, { timeoutMs: 10000 });
   await until(() => seen.some((s) => s.method === 'slow'), { message: 'slow call delivered' });
   bridge.close();
-  await assert.rejects(pending, (e) => e.code === 'unavailable');
+  await assert.rejects(pending, (e) => e.code === 'interrupted');
   await until(() => events.some((e) => e.type === 'endpoint.disconnected'), { message: 'endpoint.disconnected' });
   assert.deepEqual(await owner.call('endpoint.list'), []);
 });

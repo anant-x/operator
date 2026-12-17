@@ -14,7 +14,7 @@ import { checkIdle, userIdleMs } from '../../apps/desktop/update/idle.js';
 import { UpdateStore, updatePaths } from '../../apps/desktop/update/store.js';
 import { codeSignature, installBlocker, verifyBundle } from '../../apps/desktop/update/bundle.js';
 import { decide, readTxn } from '../../apps/desktop/update/health.js';
-import { startFeed } from '../helpers/update-fixtures.js';
+import { BUNDLE_ID, makeBundle, startFeed } from '../helpers/update-fixtures.js';
 
 const keys = generateKeys();
 const tmp = () => mkdtempSync(join(tmpdir(), 'opu-unit-'));
@@ -231,6 +231,14 @@ test('bundle checks: identity, build, signature and where Operator runs from', a
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   assert.equal(await installBlocker(join(dir, 'Operator.app')), null);
   await assert.rejects(verifyBundle(join(dir, 'Missing.app'), { id: 'x' }, { build: 1, version: '1.0.0' }), /missing Contents\/Info.plist/);
+
+  // An update whose core cannot run on this processor says so (not "reports build unknown").
+  const next = join(dir, 'Next.app');
+  makeBundle(next, { version: '1.0.1', build: 2, daemon: '/bin/true', publicKey: keys.public, feed: 'http://127.0.0.1:1/feed' });
+  const current = { id: BUNDLE_ID, path: join(dir, 'Current.app') };
+  await assert.rejects(verifyBundle(next, current, { build: 2, version: '1.0.1' }, { platform: 'linux', exec: async () => { throw Object.assign(new Error('spawn ENOEXEC'), { stderr: 'Bad CPU type in executable' }); } }),
+    /not built for this Mac's processor/);
+  await assert.rejects(verifyBundle(next, current, { build: 2, version: '1.0.1' }, { platform: 'linux', exec: async () => ({ stdout: '{"build":"3","schema":7}' }) }), /reports build 3, not 2/);
 });
 
 test('the installer script is valid POSIX shell', async () => {

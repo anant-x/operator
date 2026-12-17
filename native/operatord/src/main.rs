@@ -6,6 +6,7 @@
 mod db;
 mod endpoints;
 mod error;
+mod lifecycle;
 mod params;
 mod remote;
 mod server;
@@ -60,7 +61,7 @@ fn paths(dir_flag: Option<String>) -> Paths {
 
 fn usage() -> ! {
     eprintln!(
-        "operatord {}\n\nUsage:\n  operatord run [--dir DIR] [--remote ADDR]  run the daemon in the foreground; --remote also accepts\n                                             paired agents on other machines over TLS (e.g. 0.0.0.0:7443)\n  operatord status [--dir DIR]               print health as JSON (exit 1 when not running)\n  operatord stop [--dir DIR]                 ask a running daemon to shut down\n  operatord halt [REASON] [--dir DIR]        stop all agent activity at once (survives restarts)\n  operatord resume [--dir DIR]               lift the stop\n  operatord paths [--dir DIR]                print socket, token and database paths\n  operatord remote pair NAME [--host HOST] [--kinds a,b]  pair a device; prints its one-time pairing JSON\n  operatord remote list                      list paired devices\n  operatord remote revoke DEVICE_ID          revoke a device (closes its sessions, requeues its tasks)\n  operatord schema [--db FILE]               the schema this build supports, and a database's (exit 3 when newer)\n  operatord migrate --db FILE                bring a database (e.g. a copy) to this build's schema\n  operatord backup [--db FILE] --to FILE     consistent copy of the database, safe while running\n  operatord version",
+        "operatord {}\n\nUsage:\n  operatord run [--dir DIR] [--remote ADDR]  run the daemon in the foreground; --remote also accepts\n                                             paired agents on other machines over TLS (e.g. 0.0.0.0:7443)\n  operatord run … --takeover                 if a verified operatord holds the lock but does not answer,\n                                             stop it (SIGTERM, then SIGKILL) and start in its place\n  operatord run … --safe-mode                start without workers (also automatic after repeated crashes)\n  operatord status [--dir DIR]               print health as JSON (exit 1 when not running)\n  operatord inspect [--dir DIR]              who holds the daemon directory and in what state, without\n                                             needing the daemon to answer (exit 0 healthy, 1 startable,\n                                             4 hung or unreachable, 5 held by something else)\n  operatord stop [--dir DIR]                 ask a running daemon to shut down\n  operatord terminate [--grace MS] [--dir DIR]  stop the verified lock holder when it does not stop on\n                                             request: SIGTERM, wait, then SIGKILL (exit 5 if unverified)\n  operatord halt [REASON] [--dir DIR]        stop all agent activity at once (survives restarts)\n  operatord resume [--dir DIR]               lift the stop\n  operatord paths [--dir DIR]                print socket, token and database paths\n  operatord remote pair NAME [--host HOST] [--kinds a,b]  pair a device; prints its one-time pairing JSON\n  operatord remote list                      list paired devices\n  operatord remote revoke DEVICE_ID          revoke a device (closes its sessions, requeues its tasks)\n  operatord schema [--db FILE]               the schema this build supports, and a database's (exit 3 when newer)\n  operatord migrate --db FILE                bring a database (e.g. a copy) to this build's schema\n  operatord backup [--db FILE] --to FILE     consistent copy of the database, safe while running\n  operatord version",
         util::VERSION
     );
     std::process::exit(2)
@@ -81,9 +82,18 @@ fn main() {
     let kinds = take_flag(&mut args, "--kinds");
     let db_flag = take_flag(&mut args, "--db").map(PathBuf::from);
     let to_flag = take_flag(&mut args, "--to").map(PathBuf::from);
+    let takeover = take_switch(&mut args, "--takeover");
+    let safe_mode = take_switch(&mut args, "--safe-mode");
+    let grace = take_flag(&mut args, "--grace").and_then(|g| g.parse::<u64>().ok());
     let p = paths(dir);
     match args.first().map(String::as_str) {
-        Some("run") => std::process::exit(run(p, remote)),
+        Some("run") => std::process::exit(run(p, remote, takeover, safe_mode)),
+        Some("inspect") => {
+            let i = lifecycle::inspect(&p.lock, &p.socket, &p.owner_token, inspect_timeout());
+            println!("{}", serde_json::to_string_pretty(&i.json).unwrap_or_default());
+            std::process::exit(i.code)
+        }
+        Some("terminate") => std::process::exit(terminate_cmd(&p, grace)),
         Some("status") => std::process::exit(client_call(&p, "health", json!({}), true)),
         Some("stop") => std::process::exit(client_call(&p, "daemon.shutdown", json!({}), false)),
         // The global stop, usable when every other part of Operator is unresponsive.
@@ -126,6 +136,37 @@ fn main() {
     }
 }
 
+/// The escalation after a graceful `daemon.shutdown` did not finish in time: stops the process
+/// holding this directory's instance lock, but only once it is verified as the operatord that
+/// wrote the lock (never a reused pid or another program with the same name).
+/// Exit 0 when the lock is free afterwards, 5 when the holder cannot be verified, 1 on failure.
+fn terminate_cmd(p: &Paths, grace: Option<u64>) -> i32 {
+    let i = lifecycle::inspect(&p.lock, &p.socket, &p.owner_token, inspect_timeout());
+    if !i.json["lock"]["held"].as_bool().unwrap_or(false) {
+        println!("{}", json!({ "stopped": false, "verdict": i.verdict, "summary": "operatord is not running." }));
+        return 0;
+    }
+    let refused = |why: String| {
+        println!("{}", json!({ "stopped": false, "refused": why, "inspect": i.json }));
+        5
+    };
+    let Some(rec) = i.record.clone() else { return refused("the lock has no holder record".into()) };
+    if let Err(e) = &i.holder_verified {
+        return refused(e.clone());
+    }
+    let grace = grace.or_else(|| std::env::var("OPERATOR_TAKEOVER_GRACE_MS").ok().and_then(|v| v.parse::<u64>().ok())).unwrap_or(8000);
+    match lifecycle::terminate_holder(&p.lock, &rec, std::time::Duration::from_millis(grace.clamp(200, 120_000))) {
+        Ok(how) => {
+            println!("{}", json!({ "stopped": true, "how": how, "previous": rec.to_json(), "verdict": i.verdict }));
+            0
+        }
+        Err(e) => {
+            println!("{}", json!({ "stopped": false, "error": e, "inspect": i.json }));
+            1
+        }
+    }
+}
+
 /// Exit 0 when this build can open the database, 3 when it is from a newer build, 1 on error.
 fn schema_cmd(db_path: Option<PathBuf>) -> i32 {
     let Some(path) = db_path else {
@@ -160,6 +201,22 @@ fn migrate_cmd(db_path: Option<PathBuf>) -> i32 {
     }
 }
 
+fn take_switch(args: &mut Vec<String>, name: &str) -> bool {
+    match args.iter().position(|a| a == name) {
+        Some(i) => {
+            args.remove(i);
+            true
+        }
+        None => false,
+    }
+}
+
+/// How long a probe waits for hello and health before calling the daemon unresponsive.
+fn inspect_timeout() -> std::time::Duration {
+    let ms = std::env::var("OPERATOR_INSPECT_TIMEOUT_MS").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(3000);
+    std::time::Duration::from_millis(ms.clamp(200, 30_000))
+}
+
 fn take_flag(args: &mut Vec<String>, name: &str) -> Option<String> {
     let i = args.iter().position(|a| a == name)?;
     if i + 1 >= args.len() {
@@ -183,16 +240,67 @@ fn prepare_dir(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Single instance: an exclusive flock held for the life of the process.
+/// Single instance: an exclusive flock held for the life of the process. The file records who
+/// holds it (lifecycle::LockRecord), so another start can tell a hung holder from a healthy one.
 fn take_lock(path: &Path) -> Result<Option<std::fs::File>, String> {
     use std::os::unix::io::AsRawFd;
-    let mut f = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).mode(0o600).open(path).map_err(|e| e.to_string())?;
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).mode(0o600).open(path).map_err(|e| e.to_string())?;
     if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Ok(None);
     }
-    f.set_len(0).map_err(|e| e.to_string())?;
-    let _ = writeln!(f, "{}", std::process::id());
     Ok(Some(f))
+}
+
+fn write_lock_record(f: &mut std::fs::File, rec: &lifecycle::LockRecord) {
+    use std::io::Seek;
+    let _ = f.set_len(0);
+    let _ = f.seek(std::io::SeekFrom::Start(0));
+    let _ = writeln!(f, "{}", rec.to_json());
+    let _ = f.sync_all();
+}
+
+/// The lock is held. Healthy holder: nothing to do (exit 0). Hung or unreachable holder: with
+/// --takeover and a verified identity, stop it and take its place; otherwise explain (exit 4/5).
+fn held_elsewhere(p: &Paths, takeover: bool) -> Result<Option<(std::fs::File, Value)>, i32> {
+    let i = lifecycle::inspect(&p.lock, &p.socket, &p.owner_token, inspect_timeout());
+    match i.verdict {
+        "healthy" | "stopping" | "starting" => {
+            eprintln!("operatord: already running ({}): {}", p.socket.display(), i.json["summary"].as_str().unwrap_or(""));
+            println!("{}", json!({ "already_running": true, "inspect": i.json }));
+            Err(0)
+        }
+        "hung" | "unreachable" if takeover => {
+            let Some(rec) = i.record.clone() else { return Err(4) };
+            if let Err(e) = &i.holder_verified {
+                eprintln!("operatord: not taking over: {e}");
+                return Err(5);
+            }
+            let grace = std::env::var("OPERATOR_TAKEOVER_GRACE_MS").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(8000);
+            eprintln!("operatord: {} Stopping it (pid {}).", i.json["summary"].as_str().unwrap_or(""), rec.pid);
+            match lifecycle::terminate_holder(&p.lock, &rec, std::time::Duration::from_millis(grace.clamp(200, 60_000))) {
+                Ok(how) => match take_lock(&p.lock) {
+                    Ok(Some(f)) => Ok(Some((f, json!({ "previous": rec.to_json(), "verdict": i.verdict, "stopped": how, "evidence": i.json["evidence"] })))),
+                    Ok(None) => {
+                        eprintln!("operatord: another start took the lock first");
+                        Err(0)
+                    }
+                    Err(e) => {
+                        eprintln!("operatord: lock {}: {e}", p.lock.display());
+                        Err(1)
+                    }
+                },
+                Err(e) => {
+                    eprintln!("operatord: takeover failed: {e}");
+                    Err(4)
+                }
+            }
+        }
+        _ => {
+            eprintln!("operatord: cannot start: {}", i.json["summary"].as_str().unwrap_or(""));
+            println!("{}", json!({ "already_running": false, "inspect": i.json }));
+            Err(if i.code == 0 { 4 } else { i.code })
+        }
+    }
 }
 
 /// A fresh token each start, written atomically with mode 0600.
@@ -207,7 +315,7 @@ fn write_token(path: &Path) -> Result<String, String> {
     Ok(token)
 }
 
-fn run(p: Paths, remote: Option<String>) -> i32 {
+fn run(p: Paths, remote: Option<String>, takeover: bool, force_safe_mode: bool) -> i32 {
     unsafe { libc::umask(0o077) }; // database, WAL, logs and tokens are private to this user
     if let Err(e) = prepare_dir(&p.dir) {
         eprintln!("operatord: {e}");
@@ -217,17 +325,19 @@ fn run(p: Paths, remote: Option<String>) -> i32 {
         eprintln!("operatord: socket path {} is too long for a Unix socket; set OPERATOR_DAEMON_SOCKET", p.socket.display());
         return 1;
     }
-    let lock = match take_lock(&p.lock) {
-        Ok(Some(f)) => f,
-        Ok(None) => {
-            eprintln!("operatord: already running ({})", p.socket.display());
-            return 0;
-        }
+    let (mut lock, recovered) = match take_lock(&p.lock) {
+        Ok(Some(f)) => (f, None),
+        Ok(None) => match held_elsewhere(&p, takeover) {
+            Ok(Some((f, how))) => (f, Some(how)),
+            Ok(None) => return 1,
+            Err(code) => return code,
+        },
         Err(e) => {
             eprintln!("operatord: lock {}: {e}", p.lock.display());
             return 1;
         }
     };
+    write_lock_record(&mut lock, &lifecycle::LockRecord::current(&p.socket, force_safe_mode));
     let specs = match supervisor::load(&p.workers) {
         Ok(s) => s,
         Err(e) => {
@@ -257,12 +367,14 @@ fn run(p: Paths, remote: Option<String>) -> i32 {
             return 1;
         }
     };
-    let code = rt.block_on(serve(p, database, token, owner_token, specs, remote));
+    let code = rt.block_on(serve(p, database, token, owner_token, specs, remote, recovered, force_safe_mode, &mut lock));
     drop(lock);
     code
 }
 
-async fn serve(p: Paths, database: db::Db, token: String, owner_token: String, specs: Vec<supervisor::ProcSpec>, remote: Option<String>) -> i32 {
+#[allow(clippy::too_many_arguments)]
+async fn serve(p: Paths, database: db::Db, token: String, owner_token: String, specs: Vec<supervisor::ProcSpec>, remote: Option<String>,
+    recovered: Option<Value>, force_safe_mode: bool, lock: &mut std::fs::File) -> i32 {
     let _ = std::fs::remove_file(&p.socket); // stale: we hold the instance lock
     let listener = match tokio::net::UnixListener::bind(&p.socket) {
         Ok(l) => l,
@@ -276,20 +388,49 @@ async fn serve(p: Paths, database: db::Db, token: String, owner_token: String, s
 
     // Record how the previous run ended; leases and journal entries it left behind are recovered
     // by the reaper (expired leases requeue, their in-flight actions become uncertain).
+    let rec = recovered.clone();
     let previous = state
-        .write("daemon", |tx| {
+        .write("daemon", move |tx| {
             let clean = db::kv_get(tx.c, "daemon:clean_shutdown")?.unwrap_or(Value::Null);
             let last_alive = db::kv_get(tx.c, "daemon:last_alive")?.unwrap_or(Value::Null);
+            let started_before = db::kv_get(tx.c, "daemon:started_at")?.is_some();
+            // Crash-loop detection: starts that follow an unclean end within ten minutes.
+            let mut unclean: Vec<i64> = db::kv_get(tx.c, "daemon:unclean_starts")?
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+            unclean.retain(|t| tx.now - t < 10 * 60_000);
+            if started_before && clean != json!(true) {
+                unclean.push(tx.now);
+            }
+            db::kv_set(tx.c, "daemon:unclean_starts", &json!(unclean), tx.now)?;
             db::kv_set(tx.c, "daemon:clean_shutdown", &json!(false), tx.now)?;
             db::kv_set(tx.c, "daemon:started_at", &json!(tx.now), tx.now)?;
-            let previous = json!({ "clean_shutdown": clean, "last_alive": last_alive });
-            tx.emit("daemon.started", None, json!({ "version": util::VERSION, "pid": std::process::id(), "previous": previous }))?;
+            if let Some(r) = &rec {
+                db::kv_set(tx.c, "daemon:last_takeover", &json!({ "at": tx.now, "detail": r }), tx.now)?;
+                tx.emit("daemon.recovered", None, json!({ "action": "takeover", "detail": r }))?;
+            }
+            let previous = json!({ "clean_shutdown": clean, "last_alive": last_alive, "unclean_starts": unclean.len() });
+            tx.emit("daemon.started", None, json!({ "version": util::VERSION, "build": util::BUILD, "pid": std::process::id(), "previous": previous }))?;
             Ok(previous)
         })
         .await;
-    if let Err(e) = previous {
-        eprintln!("operatord: startup: {e}");
-        return 1;
+    let previous = match previous {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("operatord: startup: {e}");
+            return 1;
+        }
+    };
+    let crash_loop = previous["unclean_starts"].as_u64().unwrap_or(0) >= 3 && std::env::var("OPERATOR_NO_SAFE_MODE").is_err();
+    if force_safe_mode || crash_loop {
+        let reason = if force_safe_mode {
+            "Started in safe mode on request.".to_string()
+        } else {
+            format!("The core ended without shutting down cleanly {} times in ten minutes, so it started without its workers.", previous["unclean_starts"])
+        };
+        eprintln!("operatord: safe mode: {reason}");
+        server::enter_safe_mode(&state, &reason, previous["unclean_starts"].as_u64().unwrap_or(0)).await;
+        write_lock_record(lock, &lifecycle::LockRecord::current(&p.socket, true));
     }
     if let Err(e) = server::load_control(&state).await {
         eprintln!("operatord: startup: {e}");
@@ -331,6 +472,7 @@ async fn serve(p: Paths, database: db::Db, token: String, owner_token: String, s
 
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let ctx = Arc::new(supervisor::Context { socket: p.socket.clone(), token_file: p.token.clone(), logs: p.logs.clone() });
+    let specs = if server::safe_mode_on(&state) { Vec::new() } else { specs };
     let sup = tokio::spawn(supervisor::run(state.clone(), p.workers.clone(), specs, ctx, stop_rx));
 
     // SIGHUP re-reads workers.json, like the owner's process.reload call.
@@ -354,6 +496,7 @@ async fn serve(p: Paths, database: db::Db, token: String, owner_token: String, s
         _ = state.shutdown.notified() => "requested",
     };
 
+    state.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
     let _ = stop_tx.send(true);
     // Each supervised process has its own stop timeout (agent hosts release their tasks first).
     let _ = tokio::time::timeout(Duration::from_secs(70), sup).await;
@@ -396,7 +539,7 @@ fn client_call(p: &Paths, method: &str, params: Value, print: bool) -> i32 {
         Ok(w) => w,
         Err(_) => return 1,
     };
-    let hello = json!({ "id": 1, "method": "hello", "params": { "token": token, "protocol": util::PROTOCOL, "client": { "name": "operatord-cli" } } });
+    let hello = json!({ "id": 1, "method": "hello", "params": { "token": token, "protocol": util::PROTOCOL, "client": { "name": "operatord-cli", "version": util::VERSION, "build": util::BUILD } } });
     let req = json!({ "id": 2, "method": method, "params": params });
     if writeln!(w, "{hello}\n{req}").is_err() {
         return 1;

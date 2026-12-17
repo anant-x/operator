@@ -31,6 +31,9 @@ export async function archiveTxn(paths) {
   await rename(paths.txn, join(paths.archive, new Date().toISOString().replace(/[:.]/g, '-')));
 }
 
+// Lifecycle verdicts that are not this version's doing: going back would meet the same holder.
+const EXTERNAL_CORE = new Set(['foreign_holder', 'foreign_listener']);
+
 async function within(ms, fn, every = 250) {
   const end = Date.now() + ms;
   let last;
@@ -47,10 +50,13 @@ async function within(ms, fn, every = 250) {
  */
 export async function runHealthChecks({ plan, bundle, core, extensionId = null, waitMs = 30000 }) {
   const checks = [];
-  const add = (name, ok, detail = '') => checks.push({ name, ok: Boolean(ok), detail });
+  // `external`: the failure has a cause outside this version, which going back would not fix.
+  const add = (name, ok, detail = '', external = null) => checks.push({ name, ok: Boolean(ok), detail, ...(external && !ok ? { external } : {}) });
   add('bundle', bundle.build === plan.to.build && bundle.version === plan.to.version, `${bundle.version} (${bundle.build})`);
   if (!core?.available) {
-    add('core', false, core?.reason || 'The core did not start.');
+    add('core', false, core?.reason || 'The core did not start.', EXTERNAL_CORE.has(core?.code) ? 'another process holds Operator\'s background service, and Operator does not stop a process it cannot verify as its own.' : null);
+  } else if (core.relation === 'newer_running') {
+    add('core', false, `a newer core (${core.daemon?.version} build ${core.daemon?.build}) is running`, `a newer Operator core (${core.daemon?.version}) than this version is running.`);
   } else {
     const h = await within(waitMs, async () => {
       const health = await core.owner.call('health');
@@ -76,7 +82,8 @@ export async function runHealthChecks({ plan, bundle, core, extensionId = null, 
   }
   if (plan.extension_id) add('extension', !extensionId || extensionId === plan.extension_id, extensionId ? `extension ${extensionId}` : 'headless');
   if (plan.profile) add('profile', Boolean(await stat(plan.profile).catch(() => null)), plan.profile);
-  return { ok: checks.every((c) => c.ok), checks };
+  const failing = checks.filter((c) => !c.ok);
+  return { ok: failing.length === 0, checks, external: failing.length && failing.every((c) => c.external) ? failing.map((c) => c.external).join(' ') : null };
 }
 
 /** Records the new version's processes so the installer can stop them when rolling back. */

@@ -4,15 +4,15 @@
 use crate::db::{Event, Tx};
 use crate::error::{RpcError, R};
 use crate::params::{parse_json, P};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
 /// Event namespaces only the daemon itself may emit, so clients cannot forge task or approval state.
 // The intelligence layer acts on problem., objective., skill., world. and outcome. events, so
 // only the daemon may emit them too.
-pub const RESERVED: [&str; 18] = [
+pub const RESERVED: [&str; 19] = [
     "task.", "worker.", "lock.", "journal.", "approval.", "memory.", "daemon.", "automation.", "item.", "authz.", "remote.",
-    "problem.", "objective.", "skill.", "world.", "outcome.", "control.", "endpoint.",
+    "problem.", "objective.", "skill.", "world.", "outcome.", "control.", "endpoint.", "config.",
 ];
 
 pub fn matches(e: &Event, types: &[String], task_id: Option<&str>) -> bool {
@@ -72,6 +72,15 @@ pub fn list(c: &Connection, since: i64, types: &[String], task_id: Option<&str>,
         if done {
             return Ok(out);
         }
+    }
+}
+
+/// The sequence number just before the first event at or after `at` (ms); the latest when none is.
+pub fn seq_before(c: &Connection, at: i64) -> R<i64> {
+    let first: Option<i64> = c.query_row("SELECT seq FROM events WHERE at >= ?1 ORDER BY seq LIMIT 1", params![at], |r| r.get(0)).optional()?;
+    match first {
+        Some(s) => Ok(s - 1),
+        None => latest_seq(c),
     }
 }
 

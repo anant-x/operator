@@ -13,12 +13,13 @@ const ICON = {
   knowledge: 'M5 4h10l4 4v12H5zM15 4v4h4M8 12h8M8 16h6',
   skills: 'M12 3l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.4 6.8 19.1l1-5.8L3.5 9.2l5.9-.9z',
   connections: 'M9 15l6-6M8 11l-2 2a3 3 0 0 0 4.2 4.2l2-2M16 13l2-2a3 3 0 0 0-4.2-4.2l-2 2',
+  health: 'M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6zM9 12l2 2 4-4',
   activity: 'M3 12h4l3-7 4 14 3-7h4',
   settings: 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM19 12l2-1-1-3-2 .3-1.4-1.4.3-2-3-1-1 2h-1.8l-1-2-3 1 .3 2L6 7.3 4 7 3 10l2 1v2l-2 1 1 3 2-.3 1.4 1.4-.3 2 3 1 1-2h1.8l1 2 3-1-.3-2 1.4-1.4 2 .3 1-3-2-1z',
 };
 export const SECTIONS = [
   ['overview', 'Overview'], ['command', 'Command'], ['autopilot', 'Autopilot'], ['agents', 'Agents'], ['automations', 'Automations'],
-  ['life', 'Life'], ['knowledge', 'Knowledge'], ['skills', 'Skills'], ['connections', 'Connections'], ['activity', 'Activity'], ['settings', 'Settings'],
+  ['life', 'Life'], ['knowledge', 'Knowledge'], ['skills', 'Skills'], ['connections', 'Connections'], ['health', 'Health'], ['activity', 'Activity'], ['settings', 'Settings'],
 ];
 const LABEL = Object.fromEntries(SECTIONS);
 const mac = platform === 'macos';
@@ -58,8 +59,9 @@ export function prettyKeys(accel = '') {
 const nav = $('#nav');
 for (const [i, [id, label]] of SECTIONS.entries()) {
   if (id === 'settings') nav.append(el('div', { class: 'gap' }));
-  const key = id === 'settings' ? (mac ? '⌘,' : 'Ctrl+,') : i < 9 ? `${mac ? '⌘' : 'Ctrl+'}${i + 1}` : `${mac ? '⌘' : 'Ctrl+'}0`;
-  nav.append(el('a', { href: `#${id}`, dataset: { section: id }, title: `${label} (${key})` },
+  // ⌘1–⌘9 and ⌘0 for the first ten sections, ⌘, for Settings; the rest by click or the palette.
+  const key = id === 'settings' ? (mac ? '⌘,' : 'Ctrl+,') : i < 9 ? `${mac ? '⌘' : 'Ctrl+'}${i + 1}` : i === 9 ? `${mac ? '⌘' : 'Ctrl+'}0` : null;
+  nav.append(el('a', { href: `#${id}`, dataset: { section: id }, title: key ? `${label} (${key})` : label },
     el('svg', { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.6', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' }, el('path', { d: ICON[id] })),
     el('span', {}, label), el('span', { class: 'count', hidden: true, dataset: { count: id } })));
 }
@@ -153,6 +155,10 @@ const ACTIONS = () => [
   { label: 'Open the command window', kind: 'Action', run: () => native('command_window', { open: true }) },
   { label: 'Check for updates', kind: 'Action', run: () => act(() => rpc('update', { kind: 'check' }), 'Checking for updates') },
   { label: 'Connect Chrome', kind: 'Action', run: () => navigate('connections', { action: 'connect-chrome', force: true }) },
+  { label: 'Repair Chrome Connection', kind: 'Action', run: () => navigate('connections', { action: 'repair-chrome', force: true }) },
+  { label: 'Open Health', kind: 'Action', run: () => navigate('health') },
+  { label: 'Repair All', kind: 'Action', run: () => navigate('health', { action: 'repair-all' }) },
+  { label: 'Export a diagnostic report', kind: 'Action', run: () => navigate('health', { action: 'export' }) },
   { label: 'Show the separate agent browser', kind: 'Action', run: () => act(() => rpc('browser.show'), 'Browser shown') },
   { label: 'New window', kind: 'Action', run: () => native('open_window', {}) },
   { label: 'Theme: obsidian', kind: 'Theme', run: () => setTheme('obsidian') },
@@ -279,6 +285,14 @@ function renderState() {
   fill($('#state'), lines);
   setCount('overview', state.counts.approvals);
   setCount('agents', state.counts.running, true);
+  setCount('health', state.health ? state.health.needs : 0);
+}
+
+// The Health count: issues that need the owner (Operator's own repairs and notes are not counted).
+function noteHealth(h) {
+  if (!h?.issues) return;
+  state.health = { overall: h.overall, checked_at: h.checked_at, needs: h.issues.filter((i) => !i.automatic && i.severity !== 'info').length };
+  renderState();
 }
 
 let chromeTimer = null;
@@ -309,6 +323,7 @@ on('event', (msg) => {
     if (/^(task|approval)\./.test(t)) { clearTimeout(countTimer); countTimer = setTimeout(refreshCounts, 250); }
     if (/^endpoint\./.test(t)) { clearTimeout(chromeTimer); chromeTimer = setTimeout(refreshChrome, 300); }
   }
+  if (ev.kind === 'health' && ev.data?.issues) noteHealth(ev.data);
   dispatch(ev);
 });
 on('halted', (p) => { setHalted(Boolean(p?.halted), p?.reason || ''); refreshCounts(); });
@@ -345,6 +360,8 @@ async function boot(ready) {
     updateCommandKey();
     setHalted(Boolean(info.halted));
     await refreshCounts();
+    // A light check for the Health count; the engine repeats it every minute and sends changes.
+    rpc('health.report').then(noteHealth).catch(() => {});
     rpc('ui.visible', { visible: !document.hidden }).catch(() => {});
     finishBoot();
     navigate(location.hash.slice(1) || 'overview', { force: true });

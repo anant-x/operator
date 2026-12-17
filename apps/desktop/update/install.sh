@@ -18,7 +18,8 @@
 #   OPU_HEALTH_TIMEOUT seconds the new version has to report healthy
 #   OPU_NEW_BUILD      build being installed (recorded as bad when rolled back)
 #   OPU_BAD_FILE       file listing bad builds
-#   OPU_LAUNCH         command that starts the app (default: open -n "$OPU_APP" on macOS)
+#   OPU_LAUNCH         command that starts the app (default on macOS: open "$OPU_APP", as Finder
+#                      does; see open_app)
 #   OPU_MODE           "install" (default) or "rollback": only restore the previous version (used
 #                      when the new version failed its checks and the first installer is gone,
 #                      for example after a restart of the Mac in the middle of an update)
@@ -31,9 +32,24 @@ status() {
   log "status $1${2:+: $2}"
 }
 copy() { if [ "$(uname)" = Darwin ]; then /usr/bin/ditto "$1" "$2"; else cp -pR "$1" "$2"; fi; }
+# Opens the installed app as Finder does: without -n, so a copy that is already running is brought
+# forward instead of a second one starting. When LaunchServices refuses (-600 and similar: its
+# record of the bundle is stale after the swap), the bundle is registered again and opened once
+# more; as a last resort its executable is started directly.
+# (OPU_OPEN, OPU_LSREGISTER and OPU_PLATFORM stand in for the system's in tests.)
+open_app() {
+  open_bin=${OPU_OPEN:-/usr/bin/open}
+  lsregister=${OPU_LSREGISTER:-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister}
+  if out=$("$open_bin" "$OPU_APP" 2>&1); then log "opened $OPU_APP"; return 0; fi
+  log "open failed: $out; registering the app with LaunchServices again"
+  "$lsregister" -f "$OPU_APP" >> "$OPU_TXN/app.log" 2>&1
+  if out=$("$open_bin" "$OPU_APP" 2>&1); then log "opened after registering"; return 0; fi
+  log "open failed again: $out; starting the executable directly"
+  ("$OPU_APP/Contents/MacOS/Operator" >> "$OPU_TXN/app.log" 2>&1 &)
+}
 launch() {
   if [ -n "${OPU_LAUNCH:-}" ]; then (sh -c "$OPU_LAUNCH" >> "$OPU_TXN/app.log" 2>&1 &)
-  elif [ "$(uname)" = Darwin ]; then /usr/bin/open -n "$OPU_APP"
+  elif [ "${OPU_PLATFORM:-$(uname)}" = Darwin ]; then open_app
   fi
 }
 # Whoever creates decided/ first (this script on timeout, or the new app) settles the outcome.

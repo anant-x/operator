@@ -97,8 +97,13 @@ test('the release workflow publishes only after the full test suite passes', () 
   assert.match(job('plan'), /name: Check release signing[\s\S]*manifest\.js check/, 'signing is checked before anything is built');
   const verify = readFileSync(new URL('../../.github/workflows/verify.yml', import.meta.url), 'utf8');
   assert.match(verify, /workflow_call:/);
-  assert.match(verify, /npm test/);
+  // The full suite: every file `npm test` runs, with results recorded for the acceptance gate.
+  const suite = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).scripts.test.replace(/^node --test /, '');
+  assert.ok(verify.includes(`bash scripts/ci-test.sh linux suite ${suite}`), 'verify runs every file npm test runs');
   assert.match(verify, /update-install\.test\.js/);
+  // The acceptance gate runs after every job, even failed ones, and fails the run (so the release) when a criterion is unmet.
+  assert.match(verify, /\n {2}acceptance:\n {4}needs: \[browser, app-linux, native\]\n {4}if: always\(\)/);
+  assert.match(verify, /node scripts\/acceptance\.mjs --results artifacts\/results/);
 });
 
 test('release signing is checked before a build: missing, foreign and malformed keys are refused', () => {

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import {
   Router, openaiAdapter, geminiAdapter, anthropicAdapter, applyBoundary, redactText, createRouter,
-  assistantMessage, toolResults, parseJsonAnswer, HttpError, agreement, textOf,
+  assistantMessage, toolResults, parseJsonAnswer, HttpError, agreement, textOf, ModelRegistry,
 } from '../../packages/providers/index.js';
 
 const fakeFetch = (handler) => {
@@ -108,14 +108,21 @@ test('the router falls back on outages, opens a circuit breaker, and records cos
   const daemon = { call: async (m, p) => { if (m === 'metrics.record') metrics.push(p); return {}; } };
   const a = scripted('a', [new HttpError(529, 'overloaded'), new HttpError(503, 'down'), new HttpError(503, 'down')]);
   const b = scripted('b', [{ text: 'from b' }, { text: 'again b' }, { text: 'third b' }, { text: 'fourth b' }]);
-  const router = new Router({ providers: { a, b }, routes: { reasoning: [['a', 'm'], ['b', 'm']] }, daemon, breakerThreshold: 3 });
+  let clock = 1_000_000;
+  const now = () => clock;
+  const registry = new ModelRegistry({ file: null, now });
+  const router = new Router({ providers: { a, b }, routes: { reasoning: [['a', 'm'], ['b', 'm']] }, daemon, breakerThreshold: 3, registry, now });
   const r = await router.chat({ messages: [{ role: 'user', content: 'hi' }] });
   assert.equal(r.provider, 'b');
   assert.equal(r.text, 'from b');
   assert.equal(r.attempts[0].status, 529);
   assert.equal(r.costUsd, (1000 * 1 + 500 * 2) / 1e6);
   assert.equal(metrics.filter((x) => x.ok === false).length, 1);
+  // An overloaded model cools down briefly: it moves behind the others instead of being retried at once.
+  assert.deepEqual(router.candidates().map(([p]) => p), ['b', 'a']);
+  clock += 21000;
   await router.chat({ messages: [{ role: 'user', content: 'hi' }] });
+  clock += 21000;
   await router.chat({ messages: [{ role: 'user', content: 'hi' }] });
   assert.equal(router.available('a'), false, 'breaker opens after repeated failures');
   const before = a.calls.length;

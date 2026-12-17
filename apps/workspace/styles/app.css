@@ -251,3 +251,48 @@ body.cmd { display: block; background: transparent; overflow: hidden; }
 .cmd-results .result { padding: var(--s-2) var(--s-3); border-radius: var(--r-row); border: 1px solid var(--line-soft); }
 .cmd-results .result p { margin: 4px 0 0; }
 .cmd .toasts { bottom: 16px; right: 16px; }
+
+/* --------------------------------------------------------------------------- v18: Health, setup, provider facts */
+.dot.warn { background: var(--warn); }
+.chip.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
+.verdict { display: flex; gap: var(--s-3); align-items: baseline; margin: 0 0 var(--s-6); max-width: 920px; }
+.verdict .dot { width: 10px; height: 10px; transform: translateY(-3px); }
+.verdict .line { font: 300 var(--t-xl)/1.25 var(--font-display); margin: 0 0 4px; }
+.verdict p.muted { margin: 0; max-width: var(--measure); }
+.issues { display: grid; gap: var(--s-4); max-width: 920px; }
+.issue { border-left: 2px solid var(--line); padding: 2px 0 2px var(--s-4); }
+.issue.error { border-left-color: var(--bad); }
+.issue.warning { border-left-color: var(--warn); }
+.issue.info { border-left-color: var(--line); }
+.issue h3 { font: 500 var(--t-md)/1.35 var(--font-ui); margin: 0 0 4px; }
+.issue p { margin: 0 0 6px; max-width: var(--measure); }
+.issue .todo b { font-weight: 500; }
+.issue .auto { color: var(--text-3); font-size: var(--t-sm); }
+.issue .inline { margin-top: 8px; }
+.issue details { margin-top: 8px; color: var(--text-3); font-size: var(--t-sm); }
+.issue details summary { cursor: pointer; width: max-content; }
+.issue details ul { margin: 6px 0; padding-left: 18px; overflow-wrap: anywhere; }
+.drawer h3.sub, .setup h3.sub { font: 500 var(--t-base) var(--font-ui); margin: 0 0 6px; color: var(--text-2); }
+ul.plain { margin: 0; padding-left: 18px; }
+.setup { border: 1px solid var(--line-soft); border-radius: var(--r-row); padding: var(--s-4) var(--s-5); margin: 0 0 var(--s-6); max-width: 920px; }
+.setup header { display: flex; align-items: baseline; gap: var(--s-3); margin-bottom: var(--s-3); }
+.setup header h2 { font: 400 var(--t-lg)/1.3 var(--font-display); margin: 0; }
+.setup header .muted { margin-left: auto; font-size: var(--t-sm); }
+.setup ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.setup li { display: grid; grid-template-columns: 22px 1fr auto; gap: var(--s-3); align-items: center; padding: 6px 0; }
+.setup li .mark { width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--line); display: grid; place-items: center; font-size: 10px; color: var(--bg); }
+.setup li.done .mark { background: var(--ok); border-color: var(--ok); }
+.setup li.done .title b { color: var(--text-3); font-weight: 400; }
+.setup li .title b { font-weight: 500; display: block; }
+.setup li .title span { color: var(--text-3); font-size: var(--t-sm); }
+.facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: var(--s-2) var(--s-4); margin: 8px 0 0; }
+.facts div { font-size: var(--t-sm); color: var(--text-3); display: flex; gap: 6px; align-items: center; min-width: 0; }
+.facts div b { color: var(--text-2); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.provider { padding: var(--s-3) var(--s-2); border-bottom: 1px solid var(--line-soft); }
+.provider .head { display: flex; align-items: center; gap: var(--s-3); }
+.provider .head b { font-weight: 500; }
+.provider .head .meta { margin-left: auto; display: flex; gap: var(--s-2); align-items: center; }
+.provider .problem { margin: 8px 0 0; font-size: var(--t-sm); }
+.provider .problem b { font-weight: 500; }
+.provider .actions { margin-top: 8px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

@@ -1,6 +1,65 @@
 // @ts-check
 import { API_PROVIDERS } from '../shared/types.js';
 
+// ---- Which model to call (v18) ----
+// When the Operator app is connected, its shared configuration names the model for each provider
+// (the same settings the app and its agents use); a model the owner picked here explicitly still
+// wins. A model the provider retired is replaced by the one its error names, only when that is not
+// a more expensive tier, and never retried. The built-in defaults are used only standalone.
+const modelState = { core: {}, retired: {} };
+let retiredListener = null;
+
+/** The app's configuration (from the bridge's `config` message). */
+export function applyCoreModels(config) {
+  modelState.core = {};
+  for (const [p, v] of Object.entries(config?.providers || {})) if (v && typeof v.model === 'string' && v.model) modelState.core[p] = v.model.replace(/^models\//, '');
+}
+/** Retirements remembered across restarts: {"gemini/gemini-2.5-pro": "gemini-3.8-flash"}. */
+export function setRetiredModels(map) { modelState.retired = map && typeof map === 'object' ? { ...map } : {}; }
+export function onModelRetired(fn) { retiredListener = fn; }
+
+// Relative price tier from whole name parts ("gemini" contains "mini": substring tests put every
+// Gemini model in the cheapest tier). Lower is cheaper; null when the name says nothing.
+const tier = (model) => {
+  const parts = String(model || '').toLowerCase().split(/[-_.:/@\s]+/);
+  const has = (...words) => parts.some((p) => words.includes(p));
+  if (has('lite', 'nano', 'tiny', 'mini', 'haiku', 'small', '8b')) return 1;
+  if (has('flash', 'sonnet', 'medium', 'turbo', 'chat', 'fast')) return 2;
+  if (has('pro', 'opus', 'large', 'ultra', 'fable', 'mythos', 'reasoner') || parts.some((p) => /^o\d$/.test(p))) return 3;
+  return null;
+};
+
+/** The replacement a provider names when it retires a model ("…update your code to use models/x"). */
+export function replacementFrom(text) {
+  const m = /(?:update your code to use|please use|migrate to|switch to|replaced by|(?:deprecated|retired|discontinued)[^.]{0,40}?\buse)\s+[`'"]?(?:models\/)?([a-z][a-z0-9]*(?:[-.][a-z0-9]+)+)/i.exec(String(text || ''));
+  return m && /\d/.test(m[1]) ? m[1].replace(/[.,;:]+$/, '') : null;
+}
+export function isRetirement(status, text) {
+  return (status === 404 || status === 400) && /no longer available|not found for api version|is not found|deprecated|retired|discontinued|does not exist/i.test(String(text || ''));
+}
+
+// Built-in defaults of earlier versions, which settings saved as if the owner had chosen them.
+// They still mean "no choice made": the app's model, else today's default, applies.
+const FORMER_DEFAULTS = { gemini: ['gemini-2.5-flash', 'gemini-2.5-flash-lite'], backend: ['gemini-2.5-flash'] };
+
+export function resolveModel(providerId, requested, meta = API_PROVIDERS[providerId] || API_PROVIDERS.custom) {
+  let m = String(requested || '').trim().replace(/^models\//, '');
+  const former = (FORMER_DEFAULTS[providerId] || []).includes(m);
+  const builtIn = !m || former || [meta.defaultModel, meta.fastModel, meta.reasoningModel, meta.visionModel].includes(m);
+  if (builtIn && modelState.core[providerId]) m = modelState.core[providerId];
+  else if (!m || former) m = meta.defaultModel;
+  for (let i = 0; i < 3 && modelState.retired[`${providerId}/${m}`]; i++) m = modelState.retired[`${providerId}/${m}`];
+  return m;
+}
+
+function noteRetired(providerId, model, replacement) {
+  const t0 = tier(model), t1 = tier(replacement);
+  if (!replacement || replacement === model || (t0 != null && t1 != null && t1 > t0) || (t0 == null && t1 != null)) return false;
+  modelState.retired[`${providerId}/${model}`] = replacement;
+  try { retiredListener?.({ provider: providerId, model, replacement, retired: { ...modelState.retired } }); } catch { /* listener gone */ }
+  return true;
+}
+
 const DIRECT_SYSTEM_PROMPT = `You are Operator, an autonomous, general-purpose AI agent operating a real Chrome browser on behalf of the user. You can research, shop, fill forms, book, compare, extract data, monitor pages and carry out long multi-step workflows across tabs and sites. There is NO fixed step limit: keep working until the goal is truly achieved, but never loop pointlessly.
 Use an Observe -> Plan -> Act -> Verify loop. One action per turn.
 
@@ -411,7 +470,7 @@ async function fetchWithRetry(url, init, fetchImpl, maxRetries = 2) {
   return lastErr;
 }
 
-async function callProviderRaw(settings, systemPrompt, userPrompt, fetchImpl, imageDataUrl = null, modelOverride = '') {
+async function callProviderRaw(settings, systemPrompt, userPrompt, fetchImpl, imageDataUrl = null, modelOverride = '', retried = false) {
   const imgB64 = imageDataUrl && /^data:image\/\w+;base64,/.test(imageDataUrl) ? imageDataUrl.split(',')[1] : null;
   const imgMime = imgB64 ? imageDataUrl.slice(5, imageDataUrl.indexOf(';')) : 'image/jpeg';
   const providerId = settings?.provider || 'gemini';
@@ -421,7 +480,7 @@ async function callProviderRaw(settings, systemPrompt, userPrompt, fetchImpl, im
     throw new Error(`API key is not set for ${providerMeta.label}. Add it in Settings.`);
   }
 
-  const model = (modelOverride || settings?.apiModel || providerMeta.defaultModel).trim();
+  const model = resolveModel(providerId, modelOverride || settings?.apiModel || providerMeta.defaultModel, providerMeta);
   const baseUrl = (settings?.apiBaseUrl || providerMeta.defaultBaseUrl).replace(/\/+$/, '');
 
   if (providerMeta.format === 'gemini') {
@@ -443,10 +502,20 @@ async function callProviderRaw(settings, systemPrompt, userPrompt, fetchImpl, im
     );
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
-      throw new Error(`Gemini API error (${res.status}): ${errText.slice(0, 200)}`);
+      let message = errText;
+      try { message = JSON.parse(errText)?.error?.message || errText; } catch { /* not JSON */ }
+      if (isRetirement(res.status, message)) {
+        const repl = replacementFrom(message);
+        // Once: the request is resent with the same choice, which now resolves to the replacement.
+        if (repl && !retried && noteRetired(providerId, model, repl)) {
+          return callProviderRaw(settings, systemPrompt, userPrompt, fetchImpl, imageDataUrl, modelOverride, true);
+        }
+        throw new Error(`${model} is no longer available to this account${repl ? ` (Google suggests ${repl}${tier(repl) > (tier(model) ?? 0) ? ', which may cost more: choose it in Settings to use it' : ''})` : ''}. ${message.slice(0, 160)}`);
+      }
+      throw new Error(`Gemini API error (${res.status}): ${message.slice(0, 200)}`);
     }
     const data = await res.json();
-    return data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+    return (data?.candidates?.[0]?.content?.parts || []).filter((p) => typeof p.text === 'string' && !p.thought).map((p) => p.text).join('') || '';
   }
 
   if (providerMeta.format === 'anthropic') {

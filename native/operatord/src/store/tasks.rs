@@ -399,22 +399,55 @@ pub fn complete(tx: &mut Tx, p: P) -> R<Value> {
     must_get(tx.c, id)
 }
 
+/// Retries of transient failures one task may have (each spaced out by the worker, up to 15 min).
+pub const MAX_TRANSIENT_RETRIES: i64 = 12;
+const MAX_TRANSIENT_DELAY_MS: i64 = 15 * 60_000;
+
 pub fn fail(tx: &mut Tx, p: P) -> R<Value> {
     let id = p.str("id")?;
     let worker = p.str("worker_id")?;
     let task = owned(tx, id, worker)?;
     let error = truncate(p.opt_str("error").unwrap_or("failed"), 4000);
+    // What kind of failure the worker found (network, rate_limit, auth...), for the owner and
+    // the Health Center's failure knowledge.
+    let kind = p.opt_str("kind").map(|k| truncate(k, 40));
     let attempts = task["attempts"].as_i64().unwrap_or(1);
     let max_attempts = task["max_attempts"].as_i64().unwrap_or(1);
+    // A transient failure (the network, the Mac sleeping, a provider's rate limit or outage) is
+    // not the task's own: it does not use one of the task's attempts, and has its own bound so a
+    // task cannot wait forever.
+    let transient = p.bool_or("transient", false);
+    let transient_used: i64 = if transient {
+        tx.c.query_row(
+            "SELECT COUNT(*) FROM events WHERE task_id = ?1 AND type = 'task.retry_scheduled' AND json_extract(data, '$.transient') = 1",
+            params![id],
+            |r| r.get(0),
+        )?
+    } else {
+        0
+    };
     locks::release_task(tx, id)?;
-    if p.bool_or("retryable", false) && attempts < max_attempts {
-        let delay = p.opt_i64("retry_in_ms").unwrap_or_else(|| (1000i64 << attempts.min(6)).min(60_000)).clamp(0, 3_600_000);
+    let retry = p.bool_or("retryable", false) && if transient { transient_used < MAX_TRANSIENT_RETRIES } else { attempts < max_attempts };
+    if retry {
+        // A transient failure waits longer each time it repeats (the network may be down for a
+        // while): retry_in_ms is the first wait, doubled per earlier transient retry, at most 15 min.
+        let delay = if transient {
+            let base = p.opt_i64("retry_in_ms").unwrap_or(30_000).clamp(1_000, MAX_TRANSIENT_DELAY_MS);
+            base.saturating_mul(1i64 << transient_used.clamp(0, 10)).min(MAX_TRANSIENT_DELAY_MS)
+        } else {
+            p.opt_i64("retry_in_ms").unwrap_or_else(|| (1000i64 << attempts.min(6)).min(60_000)).clamp(0, 3_600_000)
+        };
         tx.c.execute(
             "UPDATE tasks SET status = 'queued', error = ?1, lease_owner = NULL, lease_expires = NULL, not_before = ?2,
-               updated_at = ?3 WHERE id = ?4",
-            params![error, tx.now + delay, tx.now, id],
+               updated_at = ?3, attempts = CASE WHEN ?5 THEN MAX(attempts - 1, 0) ELSE attempts END WHERE id = ?4",
+            params![error, tx.now + delay, tx.now, id, transient],
         )?;
-        tx.emit("task.retry_scheduled", Some(id), json!({ "error": error, "attempt": attempts, "retry_in_ms": delay }))?;
+        let mut data = json!({ "error": error, "attempt": attempts, "retry_in_ms": delay, "kind": kind });
+        if transient {
+            data["transient"] = json!(true);
+            data["transient_retries"] = json!(transient_used + 1);
+        }
+        tx.emit("task.retry_scheduled", Some(id), data)?;
     } else {
         tx.c.execute(
             "UPDATE tasks SET status = 'failed', error = ?1, lease_owner = NULL, lease_expires = NULL, finished_at = ?2,
@@ -422,7 +455,7 @@ pub fn fail(tx: &mut Tx, p: P) -> R<Value> {
             params![error, tx.now, id],
         )?;
         record_outcome(tx, &task, false, None)?;
-        tx.emit("task.failed", Some(id), json!({ "kind": task["kind"], "error": error }))?;
+        tx.emit("task.failed", Some(id), json!({ "kind": task["kind"], "error": error, "failure_kind": kind, "transient_retries": transient_used }))?;
         cascade_fail(tx, id)?;
     }
     must_get(tx.c, id)

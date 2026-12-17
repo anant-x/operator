@@ -5,6 +5,8 @@
 //   commit     report healthy (the default)
 //   unhealthy  report an extension whose identity changed, so the checks fail
 //   crash      start the core, then exit before any check (the installer's timeout rolls back)
+//   external   find the core's lock held by a process it cannot verify (as startCore reports it):
+//              a cause outside this version, so the update is kept and nothing rolls back
 // It writes what happened to $out/app-<build>-<pid>.json and runs until it is stopped.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -25,7 +27,9 @@ process.on('SIGTERM', () => { if (reported) { core?.close?.(); process.exit(0); 
 const updater = new Updater({ app: cfg.app, env, core: () => core, waitPids: [], launchCommand: cfg.launch, healthTimeoutS: cfg.healthTimeoutS, profile: cfg.profile });
 const settle = await updater.init();
 let core = null;
-core = await startCore({ env: { ...env, OPERATOR_BUNDLED_DAEMON: bundle.daemon }, spec: cfg.spec });
+core = mode === 'external' && settle.verify
+  ? { available: false, code: 'foreign_holder', reason: 'operatord.lock is held by pid 4242 (not an operatord this copy can verify).' }
+  : await startCore({ env: { ...env, OPERATOR_BUNDLED_DAEMON: bundle.daemon }, spec: cfg.spec });
 if (mode === 'crash' && settle.verify) process.exit(1);
 let result = null;
 if (settle.verify) {

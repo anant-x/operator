@@ -49,6 +49,10 @@ const CHROME_WAIT = 'Waiting for Google Chrome: open Chrome and the Operator ext
  * input names a profile ({profile: "work"}) runs in that persistent profile instead; one task at a
  * time holds a profile, through a daemon lock. {isolated: true} asks for the isolated browser.
  */
+// Each task runs on the configuration revision it started with: a settings change applies to the
+// next task, never halfway through a running one.
+const pinned = (router) => (typeof router?.pin === 'function' ? router.pin() : router);
+
 export function browserWorker(client, { anthropic, router, home = homedir(), profiles = profilesRoot(home), capacity = 3, launch, launchPersistent, viewport = { width: 1280, height: 800 }, settings = {}, memory = true, chromePollMs = 3000 } = {}) {
   // One shared browser, launched once even when several tasks start at the same moment.
   let launching = null;
@@ -71,7 +75,7 @@ export function browserWorker(client, { anthropic, router, home = homedir(), pro
       if (!/^https?:\/\//i.test(target)) throw Error('Browser agents open web addresses (https://…) only. Delegate desktop apps to a desktop agent.');
       await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 30000 });
     };
-    return runAutopilotTask(ctx, { client: anthropic, driver: pageDriver(page), router, home, opener, settings, memory, systemExtra });
+    return runAutopilotTask(ctx, { client: anthropic, driver: pageDriver(page), router: pinned(router), home, opener, settings, memory, systemExtra });
   };
   const worker = new Worker(client, {
     name: 'browser-agents', kinds: ['browser'], capabilities: ['browser', 'chrome', 'computer-use'], capacity,
@@ -89,7 +93,7 @@ export function browserWorker(client, { anthropic, router, home = homedir(), pro
             while (!up) { ctx.throwIfCancelled(); await new Promise((r) => setTimeout(r, chromePollMs)); up = await chromeConnected(ctx.client); }
           });
         }
-        return runChromeTask(ctx, { router, home, memory });
+        return runChromeTask(ctx, { router: pinned(router), home, memory });
       }
       return isolated(ctx);
     },
@@ -158,11 +162,11 @@ export function desktopWorker(client, { anthropic, router, home = homedir(), poo
       const usePhysical = physical && (want === 'physical' || !pool?.displays.length);
       if (want === 'physical' && !physical) throw Object.assign(Error('This task needs the owner\'s physical display, which this host does not control.'), { retryable: false });
       if (usePhysical) {
-        return runAutopilotTask(ctx, { client: anthropic, driver: physical.driver, opener: physical.opener, router, home, settings, memory, lock: PHYSICAL_INPUT,
+        return runAutopilotTask(ctx, { client: anthropic, driver: physical.driver, opener: physical.opener, router: pinned(router), home, settings, memory, lock: PHYSICAL_INPUT,
           systemExtra: 'You are using the owner\'s own screen. Other agents wait while you hold the mouse and keyboard: work efficiently.' });
       }
       return runAutopilotTask(ctx, {
-        client: anthropic, router, home, settings, memory, lock: pool.resources,
+        client: anthropic, router: pinned(router), home, settings, memory, lock: pool.resources,
         makeDriver: (resource) => linuxDriver({ display: pool.byResource(resource).display }),
         openerFor: (resource) => displayOpener(pool.byResource(resource).display),
         systemExtra: 'You are on a private virtual display (not the owner\'s screen). Open apps with the open tool (an application name or a URL).',
@@ -185,6 +189,10 @@ export function toolWorker(client, { router, home = homedir(), capacity = 4, max
   return new Worker(client, {
     name: 'tool-agents', kinds, capabilities: ['http', 'files', 'commands', ...(actions ? ['app-actions'] : []), ...Object.keys(router.providers).map((p) => 'model:' + p)], capacity,
     meta: { providers: Object.keys(router.providers), memory, actions: actions ? actions.describe().map((a) => a.name) : [] },
-    handler: (ctx) => runToolTask(ctx, { router, home, memory, actions, ...(maxCostUsd ? { maxCostUsd } : {}), ...(fetchImpl ? { fetchImpl } : {}) }),
+    handler: (ctx) => {
+      // The owner's per-task limit from the current configuration, unless the caller set one.
+      const cap = maxCostUsd ?? router.limits?.per_task_usd;
+      return runToolTask(ctx, { router: pinned(router), home, memory, actions, ...(cap ? { maxCostUsd: cap } : {}), ...(fetchImpl ? { fetchImpl } : {}) });
+    },
   });
 }

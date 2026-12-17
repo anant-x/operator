@@ -9,6 +9,11 @@ const STATE_TEXT = {
   connecting: 'Connecting to the Operator app…',
   disconnected: 'The Operator app is not running. Open it and this connects by itself.',
   not_installed: 'Not connected. In the Operator app, open Connections and click Connect Chrome.',
+  host_missing: 'Chrome has no connection to Operator set up. In the Operator app, open Connections and click Connect Chrome.',
+  host_forbidden: 'This copy of the extension is not the one Operator set up. In the Operator app, click Connect Chrome and load the folder it shows.',
+  app_missing: 'Chrome could not find the Operator app (it was moved or deleted). Open Operator from Applications, then click Repair Chrome Connection.',
+  host_failed: 'Operator\'s Chrome connection stopped unexpectedly. It retries by itself; if this stays, click Repair Chrome Connection in Operator.',
+  stale: 'Operator\'s Chrome connection stopped answering. Reconnecting…',
   unpaired: 'Waiting for you: in the Operator app, click Connect Chrome to allow this browser.',
   refused: 'The Operator app refused this extension. Click Connect Chrome in the app and load the folder it shows.',
 };
@@ -37,7 +42,7 @@ async function activeOrigin() {
 function describe() {
   let text = STATE_TEXT[bridge.state] || STATE_TEXT.disconnected;
   if (bridge.state === 'connected') {
-    if (bridge.core !== 'connected') text = 'Connected to the Operator app, which is starting its core…';
+    if (bridge.core !== 'connected') text = bridge.core_detail?.message ? `Connected to Chrome's Operator bridge, but: ${bridge.core_detail.message}` : 'Connected to the Operator app, which is starting its core…';
     if (bridge.halted) text = `Operator is stopped in the app (${bridge.halted.reason || 'by you'}). Resume it there to let it act.`;
     if (bridge.replaced) text = 'Another Chrome profile is connected to Operator now. This one stands by.';
   }

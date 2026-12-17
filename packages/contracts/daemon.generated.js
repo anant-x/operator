@@ -19,7 +19,8 @@ export const DAEMON_CONTRACT = {
   "world.",
   "outcome.",
   "control.",
-  "endpoint."
+  "endpoint.",
+  "config."
  ],
  "memory_types": [
   "episodic",
@@ -44,6 +45,39 @@ export const DAEMON_CONTRACT = {
   "followup"
  ],
  "methods": {
+  "app.get": {
+   "owner": false,
+   "params": {}
+  },
+  "app.register": {
+   "owner": true,
+   "params": {
+    "build": {
+     "type": "string",
+     "required": false
+    },
+    "channel": {
+     "type": "string",
+     "required": false
+    },
+    "executable": {
+     "type": "string",
+     "required": false
+    },
+    "path": {
+     "type": "string",
+     "required": false
+    },
+    "pid": {
+     "type": "number",
+     "required": false
+    },
+    "version": {
+     "type": "string",
+     "required": false
+    }
+   }
+  },
   "approval.decide": {
    "owner": true,
    "params": {
@@ -284,6 +318,31 @@ export const DAEMON_CONTRACT = {
     }
    }
   },
+  "config.get": {
+   "owner": false,
+   "params": {}
+  },
+  "config.history": {
+   "owner": true,
+   "params": {}
+  },
+  "config.set": {
+   "owner": true,
+   "params": {
+    "base_revision": {
+     "type": "number",
+     "required": false
+    },
+    "by": {
+     "type": "string",
+     "required": false
+    },
+    "patch": {
+     "type": "any",
+     "required": false
+    }
+   }
+  },
   "connector.get": {
    "owner": false,
    "params": {
@@ -438,6 +497,10 @@ export const DAEMON_CONTRACT = {
     }
    }
   },
+  "daemon.safe_mode": {
+   "owner": true,
+   "params": {}
+  },
   "daemon.shutdown": {
    "owner": true,
    "params": {}
@@ -518,6 +581,10 @@ export const DAEMON_CONTRACT = {
      "required": false
     },
     "since": {
+     "type": "number",
+     "required": false
+    },
+    "since_at": {
      "type": "number",
      "required": false
     },
@@ -1834,11 +1901,19 @@ export const DAEMON_CONTRACT = {
      "type": "string",
      "required": true
     },
+    "kind": {
+     "type": "string",
+     "required": false
+    },
     "retry_in_ms": {
      "type": "number",
      "required": false
     },
     "retryable": {
+     "type": "boolean",
+     "required": false
+    },
+    "transient": {
      "type": "boolean",
      "required": false
     },

@@ -12,6 +12,7 @@
 import { appendFileSync, mkdirSync, readFileSync, statSync, renameSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { connect, daemonPaths } from '../../packages/daemon-client/index.js';
 import { isMain } from '../core/entry.js';
 import { ENDPOINT, EXTENSION_ID } from './identity.js';
@@ -19,7 +20,43 @@ import { FrameReader, encode } from './framing.js';
 import { Pairings } from './pairing.js';
 
 const CALL_TIMEOUT_MS = 11 * 60 * 1000; // the daemon's own limit (10 min) answers the caller first
-const REQUESTS = new Set(['task.create', 'task.get', 'task.list', 'task.cancel', 'memory.search', 'memory.import', 'control.status']);
+const REQUESTS = new Set(['task.create', 'task.get', 'task.list', 'task.cancel', 'memory.search', 'memory.import', 'control.status', 'config.get']);
+// Bridge protocol: 2 adds heartbeats (ping/pong with the core's state), core error details,
+// the shared model configuration and launch_failed from the launcher. Version-1 extensions work.
+export const PROTOCOL = 2;
+export const MIN_PROTOCOL = 1;
+
+/** Why the core cannot be reached, in words the owner can act on. */
+export function coreProblem(e) {
+  const code = String(e?.code || '');
+  const msg = String(e?.message || e || '');
+  if (/ENOENT|ECONNREFUSED|not_running/.test(code + msg)) return { code: 'not_running', message: 'Operator\'s background service is not running. Open the Operator app.' };
+  if (/unauthorized|EACCES|token/i.test(code + msg)) return { code: 'refused', message: 'Operator\'s background service refused this connection. Click Repair Chrome Connection in Operator.' };
+  if (/timeout|ETIMEDOUT/i.test(code + msg)) return { code: 'not_answering', message: 'Operator\'s background service is not answering. Operator repairs this when it opens.' };
+  if (/conflict|protocol|version/i.test(code + msg)) return { code: 'incompatible', message: 'This Chrome bridge and Operator\'s background service are different versions. Click Repair Chrome Connection in Operator.' };
+  return { code: code || 'unreachable', message: `Operator's background service could not be reached (${msg.slice(0, 120)}).` };
+}
+
+/**
+ * `host.js --probe`: what the app's Repair runs through the launcher. Checks that the host
+ * starts on this Node and can reach operatord as an agent, prints one JSON line and exits.
+ */
+export async function probe({ env = process.env, connectCore = (o) => connect(o), timeoutMs = 4000 } = {}) {
+  const out = { ok: false, protocol: PROTOCOL, node: process.versions.node, host: fileURLToPath(import.meta.url), app: env.OPERATOR_CHROME_APP || null, core: null };
+  try {
+    const c = await Promise.race([
+      connectCore({ role: 'agent', client: { name: 'chrome-bridge-probe', kind: 'chrome' }, env, paths: daemonPaths(env), reconnect: false }),
+      new Promise((_, rej) => setTimeout(() => rej(Object.assign(Error('timeout'), { code: 'timeout' })), timeoutMs).unref?.()),
+    ]);
+    const h = await c.call('health').catch(() => null);
+    c.close();
+    out.core = { reachable: true, version: h?.version || null };
+    out.ok = true;
+  } catch (e) {
+    out.core = { reachable: false, ...coreProblem(e) };
+  }
+  return out;
+}
 
 export function chromePaths(env = process.env, home = env.HOME || homedir()) {
   const operatorHome = env.OPERATOR_HOME || join(home, '.operator');
@@ -64,20 +101,21 @@ export async function runHost({
   const send = (msg) => { try { stdout.write(encode(msg)); } catch (e) { log(`not sent: ${e.message}`); } };
 
   let hello = null, paired = false, client = null, endpoint = null, closed = false;
-  let core = 'waiting', halted = null, replaced = false;
+  let core = 'waiting', halted = null, replaced = false, coreDetail = null, lastSeenSent = 0;
   const calls = new Map();
   let seq = 0;
   let resolveDone;
   const done = new Promise((r) => { resolveDone = r; });
 
   log(`started for ${caller || 'an unknown caller'} (Node ${process.versions.node})`);
-  const status = () => send({ type: 'status', core, halted, replaced, paired });
+  const status = () => send({ type: 'status', core, halted, replaced, paired, ...(coreDetail && core !== 'connected' ? { core_detail: coreDetail } : {}) });
 
   const info = () => ({
     extension_id: hello?.id, version: hello?.version, instance: hello?.instance,
     browser: String(hello?.browser || '').slice(0, 120), profile: String(hello?.profile || '').slice(0, 80),
-    host_pid: process.pid, connected_at: Date.now(),
+    host_pid: process.pid, connected_at: connectedAt, protocol: hello?.protocol || 1, app: env.OPERATOR_CHROME_APP || null,
   });
+  const connectedAt = Date.now();
 
   // The owner can disconnect this browser from the app at any time (Disconnect, or forgetting the
   // pairing): the live connection ends then, not at Chrome's next restart.
@@ -109,7 +147,8 @@ export async function runHost({
       try {
         client = await connectCore({ role: 'agent', client: { name: 'chrome-bridge', kind: 'chrome' }, env, paths: daemonPaths(env) });
       } catch (e) {
-        if (core !== 'waiting') { core = 'waiting'; status(); }
+        const p = coreProblem(e);
+        if (core !== 'waiting' || coreDetail?.code !== p.code) { core = 'waiting'; coreDetail = { ...p, since: coreDetail?.since || Date.now() }; status(); }
         log(`Operator core not reachable (${e.code || e.message}); retrying`);
         await new Promise((r) => setTimeout(r, delay));
         delay = Math.min(delay * 2, 5000);
@@ -131,12 +170,20 @@ export async function runHost({
     const c = await client.call('control.status').catch(() => null);
     halted = c?.halted ? { reason: c.reason || 'Stopped by you.' } : null;
     core = 'connected';
+    coreDetail = null;
     status();
     log(`registered the ${ENDPOINT} endpoint for ${hello.id} ${hello.version}`);
+    // The shared model configuration (owned by operatord) for the extension's own model calls.
+    const sendConfig = async () => {
+      const doc = await client.call('config.get', {}).catch(() => null);
+      if (doc && typeof doc.revision === 'number') send({ type: 'config', revision: doc.revision, mode: doc.config?.routing?.mode || null, providers: Object.fromEntries(Object.entries(doc.config?.providers || {}).map(([k, v]) => [k, { model: typeof v?.model === 'string' ? v.model : null, enabled: v?.enabled !== false }])) });
+    };
+    await sendConfig();
+    await client.subscribe({ types: ['config.changed'] }, () => { sendConfig().catch(() => {}); }).catch(() => {});
   }
 
   async function onHello(h) {
-    hello = { id: String(h.id || ''), version: String(h.version || ''), instance: String(h.instance || ''), browser: h.browser, profile: h.profile };
+    hello = { id: String(h.id || ''), version: String(h.version || ''), instance: String(h.instance || ''), browser: h.browser, profile: h.profile, protocol: Number(h.protocol) || 1 };
     if (!caller || hello.id !== caller || !allowed.has(caller)) {
       log(`refused ${hello.id} (origin ${caller})`);
       send({ type: 'refused', message: 'This extension is not the Operator extension the app set up. Click Connect Chrome in Operator.' });
@@ -160,7 +207,7 @@ export async function runHost({
     try { onDisk = JSON.parse(readFileSync(join(config.extension_dir || '', 'manifest.json'), 'utf8')).version; } catch { /* not installed by the app */ }
     pairingWatch = setInterval(() => { stillPaired().then((ok) => { if (!ok) revoked(); }, () => {}); }, pairingCheckMs);
     pairingWatch.unref?.();
-    send({ type: 'welcome', instance: hello.instance, operator_version: config.operator_version || null, extension_on_disk: onDisk });
+    send({ type: 'welcome', instance: hello.instance, operator_version: config.operator_version || null, extension_on_disk: onDisk, protocol: PROTOCOL, min_protocol: MIN_PROTOCOL });
     status();
     joinCore().catch((e) => log(`could not join the core: ${e.message}`));
   }
@@ -215,14 +262,19 @@ export async function runHost({
     } else if (m.type === 'request') onRequest(m);
     else if (m.type === 'event') onEvent(m);
     else if (m.type === 'info') endpoint?.update({ ...info(), ...(m.info && typeof m.info === 'object' ? { tabs: m.info.tabs, sites: m.info.sites } : {}) }).catch(() => {});
-    else if (m.type === 'ping') send({ type: 'pong', core });
+    else if (m.type === 'ping') {
+      send({ type: 'pong', core, t: m.t ?? null });
+      // The heartbeat reaches the app through the endpoint record (at most every 20 s).
+      if (endpoint && Date.now() - lastSeenSent > 20000) { lastSeenSent = Date.now(); endpoint.update({ ...info(), last_seen: lastSeenSent }).catch(() => {}); }
+    }
   }
 
   function finish() {
     if (closed) return;
     closed = true;
     clearInterval(pairingWatch);
-    for (const c of calls.values()) { clearTimeout(c.timer); c.reject(Object.assign(Error('Chrome closed the connection.'), { code: 'unavailable' })); }
+    // These calls reached Chrome: whatever they did is unknown, not undone.
+    for (const c of calls.values()) { clearTimeout(c.timer); c.reject(Object.assign(Error('Chrome closed the connection before answering.'), { code: 'interrupted' })); }
     calls.clear();
     client?.close();
     log('Chrome closed the connection');
@@ -254,5 +306,6 @@ export async function importMemories(client, records, instance = '') {
 }
 
 if (isMain(import.meta.url)) {
-  runHost().then(() => process.exit(0), () => process.exit(1));
+  if (process.argv.includes('--probe')) probe().then((r) => { process.stdout.write(JSON.stringify(r) + '\n'); process.exit(r.ok ? 0 : 2); });
+  else runHost().then(() => process.exit(0), () => process.exit(1));
 }

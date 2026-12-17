@@ -1,9 +1,11 @@
 // Starts Operator's core from the desktop launcher: operatord (when it is built or bundled),
 // supervising the agent host. Both keep running after the browser panel closes; the next launch
 // reconnects to them. Without a daemon binary the launcher keeps its in-process Autopilot.
-import { readFile, rename, writeFile, mkdir } from 'node:fs/promises';
+import { readFile, rename, writeFile, mkdir, copyFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { connect, daemonPaths, describeBinary, ensureDaemon, findDaemonBinary, stopDaemon } from '../../packages/daemon-client/index.js';
+import { connect, daemonPaths, describeBinary, ensureDaemon, findDaemonBinary, isNewer, isRunning, stopDaemon } from '../../packages/daemon-client/index.js';
 import { ingestRecords } from './ingest.js';
 
 export const HOST_NAME = 'agent-host';
@@ -28,12 +30,39 @@ export function hostSpec({ env = process.env, node = process.execPath } = {}) {
   return { name: HOST_NAME, command: node, args: [HOST], env: passEnv, restart: 'always', max_restarts: 10, enabled: true, stop_timeout_ms: 20000 };
 }
 
+/**
+ * Reads workers.json and checks each entry against the disk: a worker whose program or script
+ * no longer exists (an app copy that was moved, replaced or translocated) would only crash-loop.
+ * A file that does not parse is kept as workers.json.corrupt-<time> rather than overwritten.
+ * Returns {list, exists, corrupt, preserved?, problems: [{name, problem, path}]}.
+ */
+export async function checkWorkersFile(paths) {
+  const file = `${paths.dir}/workers.json`;
+  let text = null;
+  try { text = await readFile(file, 'utf8'); } catch { return { list: [], exists: false, corrupt: false, problems: [] }; }
+  let list;
+  try { list = JSON.parse(text); } catch { list = null; }
+  if (!Array.isArray(list)) {
+    const preserved = `${file}.corrupt-${Date.now()}`;
+    await copyFile(file, preserved).catch(() => {});
+    return { list: [], exists: true, corrupt: true, preserved, problems: [{ name: null, problem: 'workers.json does not parse', path: file }] };
+  }
+  const problems = [];
+  for (const w of list) {
+    if (!w || typeof w !== 'object' || !w.name) { problems.push({ name: null, problem: 'entry without a name', path: file }); continue; }
+    if (w.enabled === false) continue;
+    if (typeof w.command === 'string' && isAbsolute(w.command) && !existsSync(w.command)) problems.push({ name: w.name, problem: 'program missing', path: w.command });
+    const script = Array.isArray(w.args) ? w.args.find((a) => typeof a === 'string' && isAbsolute(a) && /\.(m?js|cjs)$/.test(a)) : null;
+    if (script && !existsSync(script)) problems.push({ name: w.name, problem: 'script missing', path: script });
+    if (/\/AppTranslocation\/|^\/Volumes\//.test(`${w.command} ${script || ''}`)) problems.push({ name: w.name, problem: 'points into a temporary copy of the app', path: w.command });
+  }
+  return { list, exists: true, corrupt: false, problems };
+}
+
 /** Puts the agent host into workers.json (keeping other entries). Returns true when the file changed. */
 export async function ensureWorkersFile(paths, spec) {
   const file = `${paths.dir}/workers.json`;
-  let list = [];
-  try { list = JSON.parse(await readFile(file, 'utf8')); } catch { /* new file */ }
-  if (!Array.isArray(list)) list = [];
+  const { list } = await checkWorkersFile(paths); // a corrupt file is preserved before it is replaced
   const i = list.findIndex((w) => w?.name === spec.name);
   if (i >= 0 && list[i].enabled === false) return false; // the owner turned it off
   if (i >= 0 && JSON.stringify(list[i]) === JSON.stringify(spec)) return false;
@@ -46,31 +75,74 @@ export async function ensureWorkersFile(paths, spec) {
 }
 
 /**
- * @returns {Promise<{available:false, reason:string} | {available:true, owner:any, started:boolean, close:()=>void}>}
+ * Starts or connects to Operator's core.
+ *
+ * Which daemon runs is decided by version, never by who launched last (v16 to v17.1 replaced any
+ * daemon that differed from their own, so two installed copies kept replacing each other):
+ *   - none running, or a hung / unreachable one: start this app's (a hung holder is verified and
+ *     taken over by `operatord run --takeover`);
+ *   - an older one: stop it gracefully (with verified escalation) and start this app's;
+ *   - the same version: keep it;
+ *   - a newer one: keep it, and leave its workers alone. This copy is outdated (`relation:
+ *     'newer_running'`) and says so instead of downgrading the core.
+ * `mayOwn: false` (a non-canonical copy while the canonical app exists) connects without
+ * rewriting workers.json or registering as the owning app.
+ * @returns {Promise<{available:false, reason:string, code?:string, inspect?:any} |
+ *   {available:true, owner:any, started:boolean, relation:string, daemon:any, recovered?:any, close:()=>void}>}
  */
-export async function startCore({ env = process.env, spec = hostSpec({ env }), log = () => {} } = {}) {
+export async function startCore({ env = process.env, spec = hostSpec({ env }), log = () => {}, mayOwn = true } = {}) {
   const paths = daemonPaths(env);
   const binary = findDaemonBinary(env);
   if (!binary) return { available: false, reason: 'operatord is not built (cargo build --release in native/operatord).' };
-  const changed = await ensureWorkersFile(paths, spec);
-  let { started } = await ensureDaemon({ env, paths, binary });
-  let owner = await connect({ role: 'owner', client: { name: 'launcher', pid: process.pid }, env, paths });
-  // A daemon left running by an earlier version of the app is replaced by this one's, after it
-  // hands its running tasks back (they resume from their checkpoints).
   const want = await describeBinary(binary);
-  const health = await owner.call('health');
-  if (!started && want && (health.version !== want.version || (want.build !== null && String(health.build ?? '0') !== want.build))) {
-    log(`Operator core ${health.version} (${health.build ?? '?'}) is not this app's ${want.version} (${want.build ?? '?'}); restarting it.`);
-    await stopDaemon({ env, paths, client: owner });
+  const client = { name: 'launcher', pid: process.pid, ...(want?.version ? { version: want.version } : {}), ...(want?.build ? { build: want.build } : {}) };
+  const integrity = await checkWorkersFile(paths);
+  if (integrity.corrupt) log(`workers.json did not parse; kept a copy at ${integrity.preserved} and wrote a fresh one.`);
+  for (const p of integrity.problems) if (p.name) log(`Worker ${p.name}: ${p.problem} (${p.path}).`);
+  let changed = false;
+  // Written before a start so the supervisor reads it at once.
+  if (mayOwn && !(await isRunning({ paths, timeoutMs: 2000 }))) changed = await ensureWorkersFile(paths, spec);
+  let ensured;
+  try { ensured = await ensureDaemon({ env, paths, binary }); }
+  catch (e) { return { available: false, reason: e.message, code: e.code, inspect: e.inspect }; }
+  let { started } = ensured;
+  if (ensured.recovered) log(`Operator core was ${ensured.recovered.from} (pid ${ensured.recovered.holder ?? '?'}); replaced it.`);
+  let owner = await connect({ role: 'owner', client, env, paths });
+  let daemon = await owner.call('health');
+  let relation = 'same';
+  if (want && isNewer(want.version, want.build, daemon.version, daemon.build)) relation = 'older_running';
+  else if (want && isNewer(daemon.version, daemon.build, want.version, want.build)) relation = 'newer_running';
+  if (relation === 'older_running' && !started && mayOwn) {
+    log(`Operator core ${daemon.version} (build ${daemon.build ?? '?'}) is older than this app's ${want.version} (build ${want.build ?? '?'}); replacing it.`);
+    try { await stopDaemon({ env, paths, client: owner, binary }); }
+    catch (e) { owner.close(); return { available: false, reason: e.message, code: e.code }; }
     owner.close();
-    ({ started } = await ensureDaemon({ env, paths, binary }));
-    owner = await connect({ role: 'owner', client: { name: 'launcher', pid: process.pid }, env, paths });
+    changed = await ensureWorkersFile(paths, spec);
+    try { ({ started } = await ensureDaemon({ env, paths, binary })); }
+    catch (e) { return { available: false, reason: e.message, code: e.code, inspect: e.inspect }; }
+    owner = await connect({ role: 'owner', client, env, paths });
+    daemon = await owner.call('health');
+    relation = 'replaced_older';
   }
-  // A daemon that was already running reads the new entry now; a host that had given up retries.
-  const host = (await owner.call('process.list')).find((p) => p.name === HOST_NAME);
-  if (!started && (changed || !host || ['failed', 'exited'].includes(host.status))) await owner.call('process.reload');
+  if (relation === 'newer_running') {
+    log(`A newer Operator core ${daemon.version} (build ${daemon.build ?? '?'}) is running; this copy (${want.version}) is outdated and leaves it and its workers as they are.`);
+    return { available: true, owner, started: false, relation, daemon, mayOwn: false, close: () => owner.close() };
+  }
+  if (mayOwn) {
+    // Re-checked right before the reload, so a worker never restarts from a path that is gone.
+    changed = (await ensureWorkersFile(paths, spec)) || changed;
+    const host = (await owner.call('process.list')).find((p) => p.name === HOST_NAME);
+    if (!started && (changed || !host || ['failed', 'exited'].includes(host.status))) await owner.call('process.reload');
+    const register = () => owner.call('app.register', {
+      version: want?.version, build: want?.build ?? undefined, pid: process.pid,
+      ...(env.OPERATOR_APP_BUNDLE ? { path: env.OPERATOR_APP_BUNDLE } : {}), ...(env.OPERATOR_APP_EXECUTABLE ? { executable: env.OPERATOR_APP_EXECUTABLE } : {}),
+      ...(env.OPERATOR_CHANNEL ? { channel: env.OPERATOR_CHANNEL } : {}),
+    }).catch(() => null); // a daemon from before v18 does not know app.register
+    await register();
+    owner.on('connected', register); // the registration belongs to the connection: renew it after a reconnect
+  }
   log(`Operator core ${started ? 'started' : 'connected'} (${paths.socket}).`);
-  return { available: true, owner, started, close: () => owner.close() };
+  return { available: true, owner, started, relation, daemon, mayOwn, recovered: ensured.recovered, close: () => owner.close() };
 }
 
 // What the side panel may do with the owner's credentials. Everything else (shutdown, rule

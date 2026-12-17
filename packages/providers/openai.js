@@ -3,7 +3,39 @@
 import { alternate, parts } from './messages.js';
 
 export class HttpError extends Error {
-  constructor(status, message, provider) { super(message); this.status = status; this.provider = provider; this.name = 'HttpError'; }
+  /** `code` is the provider's own error code (insufficient_quota, NOT_FOUND…); `retryAfterMs` from Retry-After. */
+  constructor(status, message, provider, { code = null, retryAfterMs = null } = {}) {
+    super(message);
+    Object.assign(this, { status, provider, code, retryAfterMs, name: 'HttpError' });
+  }
+}
+
+/** Retry-After as milliseconds (seconds or an HTTP date), or null. */
+/**
+ * The body as JSON, or null when it is empty or not JSON (a captive portal's or proxy's HTML page,
+ * an answer cut off mid-way). v17 read such a body as {}, which looked like an empty answer.
+ */
+export async function readJson(res) {
+  if (typeof res.text === 'function') {
+    const raw = await res.text().catch(() => '');
+    try { return raw ? JSON.parse(raw) : null; } catch { return null; }
+  }
+  return res.json().catch(() => null);
+}
+
+/** A successful status with a body that holds no answer: the provider's (or the network's) fault, not the owner's. */
+export function malformedResponse(provider, status, json) {
+  const why = json === null ? 'not JSON' : 'no answer in it';
+  return new HttpError(status, `${provider} answered with a response Operator could not read (${why}).`, provider, { code: 'malformed_response' });
+}
+
+export function retryAfter(headers) {
+  const v = headers?.get?.('retry-after');
+  if (!v) return null;
+  const n = Number(v);
+  if (Number.isFinite(n)) return Math.max(0, n * 1000);
+  const t = Date.parse(v);
+  return Number.isFinite(t) ? Math.max(0, t - Date.now()) : null;
 }
 
 function toOpenAI(messages, system) {
@@ -54,9 +86,14 @@ export function openaiAdapter({ apiKey, baseURL = 'https://api.openai.com/v1', n
         body: JSON.stringify(body),
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok) throw new HttpError(res.status, json?.error?.message || `${name} returned ${res.status}`, name);
-      const choice = json.choices?.[0] || {};
+      const json = await readJson(res);
+      if (!res.ok) {
+        const err = json?.error;
+        const message = typeof err === 'string' ? err : err?.message || json?.message || `${name} returned ${res.status}`;
+        throw new HttpError(res.status, message, name, { code: (typeof err === 'object' && (err?.code || err?.type)) || null, retryAfterMs: retryAfter(res.headers) });
+      }
+      if (!json || typeof json !== 'object' || !Array.isArray(json.choices) || !json.choices.length) throw malformedResponse(name, res.status, json);
+      const choice = json.choices[0] || {};
       const msg = choice.message || {};
       const toolCalls = (msg.tool_calls || []).map((c) => {
         let input = {};

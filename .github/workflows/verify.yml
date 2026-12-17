@@ -8,11 +8,23 @@ on:
 permissions:
   contents: read
 jobs:
+  # Results of every job go to artifacts/results/<job>; the acceptance job below checks them
+  # against tests/acceptance.json (docs/v18/ACCEPTANCE.md) and fails the run if any is missing.
   browser:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 75
+    env:
+      # The upgrade tests run against operatord as released in 16.0, 17.0 and 17.1, built from
+      # their commits (hence the full history); without them they would fail, not skip.
+      OPERATOR_REQUIRE_LEGACY: 1
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/operator-legacy/*/build-*
+          key: operator-legacy-${{ runner.os }}-${{ hashFiles('tests/helpers/legacy-daemon.js') }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -21,9 +33,12 @@ jobs:
         with:
           workspaces: native/operatord
       - name: Build and test operatord
+        shell: bash
         run: |
+          set -o pipefail
+          mkdir -p artifacts/results/linux
           cargo build --release --locked --manifest-path native/operatord/Cargo.toml
-          cargo test --release --locked --manifest-path native/operatord/Cargo.toml
+          cargo test --release --locked --manifest-path native/operatord/Cargo.toml 2>&1 | tee artifacts/results/linux/cargo.txt
       - run: npm ci --ignore-scripts
       - run: npm run check
       - name: Daemon contract matches the Rust source
@@ -31,8 +46,14 @@ jobs:
       # Displays and a browser first, so the computer-use agent tests run instead of skipping.
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg xvfb xdotool imagemagick tesseract-ocr
       - run: npx --no-install playwright-core install --with-deps chromium
-      - run: npm test
-      - run: node --test --test-concurrency=2 tests/e2e/*.test.js
+      - name: Unit, security, extension, integration and desktop tests
+        run: bash scripts/ci-test.sh linux suite tests/unit/*.test.js tests/security/*.test.js tests/extension/*.test.js tests/integration/*.test.js tests/desktop/*.test.js
+      - name: End-to-end tests
+        run: bash scripts/ci-test.sh linux e2e --test-concurrency=2 tests/e2e/*.test.js
+      - name: Resources against the released 17.1 (fails when this build is materially heavier or slower)
+        run: node scripts/measure-resources.mjs --out artifacts/results/linux/resources.json
+      - name: An accelerated week of faults (fails on a false completion, a duplicate or missing message, an unplanned crash or an unresolved task)
+        run: node scripts/evaluate-v18.mjs --out artifacts/results/linux/evaluation
       - name: Agent benchmark (fails on false completions, duplicate side effects or failed recoveries)
         run: npm run bench:agents
       - uses: actions/upload-artifact@v4
@@ -48,6 +69,12 @@ jobs:
         with:
           name: week-evaluation
           path: artifacts/week
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-linux
+          path: artifacts/results/
           if-no-files-found: ignore
   # The native app on Linux: it builds, starts its host and Operator's core under a display, and an
   # installed v16 updates to a bundle with this app and goes back again.
@@ -72,24 +99,32 @@ jobs:
           cargo build --release --locked --manifest-path native/operatord/Cargo.toml
           cargo build --release --locked --features custom-protocol --manifest-path native/app/Cargo.toml
       - name: The app starts, idles, quits and restarts (with measurements)
-        run: xvfb-run -a python3 tests/native/app-smoke.py native/app/target/release/operator-app --report artifacts/app-benchmark-linux.json
+        run: |
+          mkdir -p artifacts/results/linux-app
+          xvfb-run -a python3 tests/native/app-smoke.py native/app/target/release/operator-app --report artifacts/results/linux-app/app-benchmark-linux.json
       - name: v16 updates itself to v17 and goes back
         timeout-minutes: 15
-        run: xvfb-run -a node --test --test-force-exit tests/integration/update-v17.test.js
+        run: xvfb-run -a bash scripts/ci-test.sh linux-app update-v17 --test-force-exit tests/integration/update-v17.test.js
         env:
           CI: true
           OPERATOR_REQUIRE_APP: 1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: app-benchmark-linux
-          path: artifacts/app-benchmark-linux.json
+          name: results-linux-app
+          path: artifacts/results/
           if-no-files-found: ignore
   native:
     runs-on: macos-latest
-    timeout-minutes: 60
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/operator-legacy/*/build-*
+          key: operator-legacy-${{ runner.os }}-${{ hashFiles('tests/helpers/legacy-daemon.js') }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -106,17 +141,20 @@ jobs:
           set -o pipefail
           bash scripts/build-mac.sh | tee "$RUNNER_TEMP/build.log"
           echo "app=$(tail -n1 "$RUNNER_TEMP/build.log")" >> "$GITHUB_OUTPUT"
-      - name: The built app starts on its bundled Node, idles, quits and restarts (with measurements)
-        run: python3 tests/native/app-smoke.py "${{ steps.build.outputs.app }}/Contents/MacOS/Operator" --report artifacts/app-benchmark-mac.json
-      - uses: actions/upload-artifact@v4
+      # Installed as the owner would: dragged to /Applications. The app must recognise that copy
+      # as its canonical installation (and start, idle, quit and restart on its bundled Node).
+      - name: The app, installed in /Applications, starts on its bundled Node, idles, quits and restarts (with measurements)
+        run: |
+          test ! -e /Applications/Operator.app
+          ditto "${{ steps.build.outputs.app }}" /Applications/Operator.app
+          mkdir -p artifacts/results/macos
+          python3 tests/native/app-smoke.py /Applications/Operator.app/Contents/MacOS/Operator --expect-installed --report artifacts/results/macos/app-benchmark-mac.json
+      - name: Remove the installed copy
         if: always()
-        with:
-          name: app-benchmark-mac
-          path: artifacts/app-benchmark-mac.json
-          if-no-files-found: ignore
+        run: rm -rf /Applications/Operator.app
       - name: v16 updates itself to v17 (signed bundles, the native app) and goes back
         timeout-minutes: 20
-        run: node --test --test-force-exit tests/integration/update-v17.test.js
+        run: bash scripts/ci-test.sh macos update-v17 --test-force-exit tests/integration/update-v17.test.js
         env:
           CI: true
           OPERATOR_REQUIRE_APP: 1
@@ -125,12 +163,46 @@ jobs:
       - run: npx --no-install playwright-core install chromium
       - name: Connect Chrome and the app-to-Chrome path on macOS
         timeout-minutes: 15
-        run: node --test --test-concurrency=1 --test-force-exit tests/integration/chrome-host.test.js tests/e2e/chrome-bridge.test.js tests/e2e/chrome-agents.test.js tests/e2e/app-chrome.test.js
+        run: bash scripts/ci-test.sh macos chrome --test-concurrency=1 --test-force-exit tests/integration/chrome-host.test.js tests/e2e/chrome-bridge.test.js tests/e2e/chrome-agents.test.js tests/e2e/app-chrome.test.js tests/e2e/chrome-restart.test.js
         env:
           CI: true
       # The update path on macOS: signed bundles, codesign identity checks, ditto, the installer.
-      - name: Updates install, verify signatures and roll back on macOS
-        timeout-minutes: 25
-        run: node --test --test-concurrency=1 --test-force-exit tests/integration/update-install.test.js
+      - name: Updates install, verify signatures and roll back on macOS; an installed 17.1 updates to this build and back
+        timeout-minutes: 35
+        run: bash scripts/ci-test.sh macos updates --test-concurrency=1 --test-force-exit tests/integration/update-install.test.js tests/integration/update-17_1.test.js
         env:
           CI: true
+          OPERATOR_REQUIRE_LEGACY: 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-macos
+          path: artifacts/results/
+          if-no-files-found: ignore
+  # The release gate: every acceptance criterion and fault case in tests/acceptance.json has its
+  # tests run and passed in the job named for it, and nothing failed anywhere.
+  acceptance:
+    needs: [browser, app-linux, native]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: results-*
+          path: artifacts/results
+          merge-multiple: true
+      - name: Every listed test exists and the acceptance document is current
+        run: node scripts/acceptance.mjs --lint
+      - name: Every acceptance criterion and fault case passed
+        run: node scripts/acceptance.mjs --results artifacts/results --out artifacts/acceptance.md
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: acceptance
+          path: artifacts/acceptance.md
+          if-no-files-found: ignore

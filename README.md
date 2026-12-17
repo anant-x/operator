@@ -1,10 +1,47 @@
-# Operator · 17.1.0
+# Operator · 18.0.0
 
 Your personal AI operator, as a Mac app of its own. **Autopilot** takes over your whole screen and works like you would, with the mouse and keyboard, across any app. Background agents run browser, research, communication, development and tool tasks in parallel. Operator also plans and verifies file operations, inspects Mac apps by name, and checks Mail and Calendar.
 
-[Chrome extension](https://github.com/anant-x/operator/releases/download/v17.1.0/Operator-v17-extension.zip) · [Mac app (Apple silicon)](https://github.com/anant-x/operator/releases/download/v17.1.0/Operator-v17-mac-arm64.zip) · [Full project](https://github.com/anant-x/operator/releases/download/v17.1.0/Operator-v17.zip) · [All releases](https://github.com/anant-x/operator/releases) · [Run the tests](#verify-the-build)
+[Chrome extension](https://github.com/anant-x/operator/releases/download/v18.0.0/Operator-v18-extension.zip) · [Mac app (Apple silicon)](https://github.com/anant-x/operator/releases/download/v18.0.0/Operator-v18-mac-arm64.zip) · [Full project](https://github.com/anant-x/operator/releases/download/v18.0.0/Operator-v18.zip) · [All releases](https://github.com/anant-x/operator/releases) · [Run the tests](#verify-the-build)
 
-**With the Mac app, use Connect Chrome** (Connections → Google Chrome) instead of the zip: it sets up the extension copy that connects to the app and updates with it. The zip is for using the extension on its own: unzip it, open `chrome://extensions`, turn on Developer mode, choose **Load unpacked** and select the unzipped `Operator-v17-extension` folder (the one containing `manifest.json`). Autopilot needs the Mac app or the full project, because the extension alone cannot control your screen.
+**With the Mac app, use Connect Chrome** (Connections → Google Chrome) instead of the zip: it sets up the extension copy that connects to the app and updates with it. The zip is for using the extension on its own: unzip it, open `chrome://extensions`, turn on Developer mode, choose **Load unpacked** and select the unzipped `Operator-v18-extension` folder (the one containing `manifest.json`). Autopilot needs the Mac app or the full project, because the extension alone cannot control your screen.
+
+## Reliability and self-healing (v18)
+
+Open Operator, connect Chrome once, add an AI provider once, then use it. When something breaks,
+Operator finds out what, repairs what it safely can, and explains what is left. v18 adds no new
+agents; it makes the existing ones keep working. What changed, and why ([the investigation](docs/v18/PLAN.md)):
+
+- **One installed copy runs the show.** A second copy (a new download left in Downloads, a copy
+  macOS runs from a temporary location) no longer takes over the background service, repoints
+  Chrome or updates itself instead of the installed app. Extra copies are archived, never deleted.
+- **A stuck or crashed background service recovers by itself.** Its lock records who holds it, so
+  a hung, crashed or stale service is identified and replaced, and only a process proven to be
+  Operator's is ever stopped. Agents no longer outlive a crashed service. After repeated crashes it
+  starts in safe mode and says why.
+- **Models that disappear are replaced, not retried forever.** Operator reads which models your
+  key can use, classifies every provider error (retired model, refused key, quota, rate limit,
+  outage, unreadable reply) and acts on what it means. It never switches to a more expensive model
+  without your permission. Model settings are one shared configuration that running agents pick up
+  without a restart. Gemini tool calls keep their thought signatures.
+- **Chrome stays connected through updates and moves.** The program Chrome starts finds the
+  installed app every time, the extension updates with the app, heartbeats notice a silent
+  connection, and **Repair Chrome Connection** fixes the rest.
+- **Tasks ride out the network dropping, sleep and restarts** without using up their attempts, and
+  an action whose result was lost is never repeated blindly.
+- **Updates are transactions**: verified, space-checked, rehearsed, proven healthy or rolled back.
+  A failure caused by something outside the new version no longer rolls it back.
+- **Health Center**: ten components checked from real state, Repair All, a recovery journal, and a
+  redacted diagnostic report.
+
+Documentation: [Installation](docs/INSTALL.md) · [Architecture](docs/ARCHITECTURE.md) ·
+[Troubleshooting](docs/TROUBLESHOOTING.md) · [AI providers](docs/PROVIDERS.md) ·
+[Chrome](docs/CHROME.md) · [Updates](docs/UPDATES.md) · [Security model](docs/SECURITY.md) ·
+[Testing](docs/TESTING.md) · [Migration](docs/MIGRATION.md) · [Known limitations](docs/LIMITATIONS.md) ·
+[Acceptance criteria and their tests](docs/v18/ACCEPTANCE.md)
+
+All of this is tested against local stand-ins for providers, sites and app copies; no test uses
+your real accounts. See [Testing](docs/TESTING.md) for what is and is not covered.
 
 ## Your own Chrome (v17.1)
 
@@ -211,7 +248,7 @@ To use a model that is not in the picker, set `OPERATOR_AUTOPILOT_MODELS` to a c
 
 ## Install the Mac app
 
-[Download Operator.app for Apple silicon](https://github.com/anant-x/operator/releases/download/v17.1.0/Operator-v17-mac-arm64.zip). It runs on macOS 14 or newer. It is signed with Operator's own release certificate, not notarized by Apple. The first time, open it, then choose System Settings → Privacy & Security → Open Anyway (on macOS 14, right-click → Open also works). From then on it installs signed updates by itself. Node.js is included. Browser agents work in your Google Chrome once you click **Connect Chrome**; the optional separate browser uses Brave from Applications when it is installed, or another Chromium you name with `OPERATOR_CHROMIUM`. The app and a copy run from source share the default profile, so use one at a time. To build it yourself instead, run `npm ci` and `npm run build:mac` from reviewed source (this needs Rust and Xcode's command-line tools).
+[Download Operator.app for Apple silicon](https://github.com/anant-x/operator/releases/download/v18.0.0/Operator-v18-mac-arm64.zip). It runs on macOS 14 or newer. It is signed with Operator's own release certificate, not notarized by Apple. The first time, open it, then choose System Settings → Privacy & Security → Open Anyway (on macOS 14, right-click → Open also works). From then on it installs signed updates by itself. Node.js is included. Browser agents work in your Google Chrome once you click **Connect Chrome**; the optional separate browser uses Brave from Applications when it is installed, or another Chromium you name with `OPERATOR_CHROMIUM`. The app and a copy run from source share the default profile, so use one at a time. To build it yourself instead, run `npm ci` and `npm run build:mac` from reviewed source (this needs Rust and Xcode's command-line tools).
 
 **Settings → Permissions** reports what macOS has granted the running helper. macOS treats builds signed by different identities separately. Use **Screen tools → Test capture** to capture only a generated test window and verify OCR without an AI account. Use **List windows & displays** to choose a monitor or review allowed app destinations for the next task. Screen Recording and Accessibility are controlled by macOS. Only grant them to a build you trust.
 
@@ -223,9 +260,9 @@ The Mac app keeps itself current. It checks the signed update feed shortly after
 - **Signed twice:** every archive is signed with Operator's Ed25519 release key, bound to its build number and checksum, and the feed itself is signed and numbered so an old copy cannot be replayed. The app inside also carries the same code-signing identity as the installed one. The updater checks all of this with `codesign` before installing, and the same identity is what lets macOS keep Screen Recording and Accessibility granted across updates.
 - **Nothing is lost:** API keys (in the macOS keychain or the browser profile), browser sessions, settings, memories and the SQLite databases all live outside the app, in the keychain and `~/.operator`. Before restarting, running agent tasks are handed back to the queue with their checkpoints and an open Autopilot run is saved as interrupted. The core then stops cleanly and the database is backed up. The new build's database migrations are first rehearsed on a copy of your data, so an update whose migration would fail is never installed.
 - **Rolled back if it fails:** an installer outside the app swaps in the new version, then waits for it to prove itself. That means the right build is running, its core is up with its migrations applied, the agent host came back, every pending task is still there and the browser extension kept its identity. If any check fails, or the new version never reports back within three minutes, the installer puts the previous version back. It also restores the database backup when the new version had already moved it to a newer format. That build is then never offered again. **Go Back to Previous Version** in the menu does the same on request.
-- **Update History** in the menu, and the list in **Settings → Updates**, show what was downloaded, installed, refused or rolled back. The feed's own history is on the [`updates` branch](https://github.com/anant-x/operator/tree/updates).
+- The history in **Settings → Updates** shows what was downloaded, installed, refused or rolled back. The feed's own history is on the [`updates` branch](https://github.com/anant-x/operator/tree/updates).
 
-Updating needs Operator in a folder it can write to, such as Applications, and not running from the disk image. Copies from before automatic updates (v14.0.0 and earlier) need one manual install of a newer download. Copies of v14.1 to v16 update to v17 by themselves.
+Updating needs Operator in a folder it can write to, such as Applications, and not running from the disk image. Copies from before automatic updates (v14.0.0 and earlier) need one manual install of a newer download. Copies of v14.1 and later update themselves to the newest version.
 
 For maintainers: run `bash scripts/release/setup-signing.sh` once on your own Mac. It creates the update key and the code-signing certificate, stores them as GitHub Actions secrets, and keeps a backup in a folder you choose. Until then, releases still publish but cannot update installed copies. The private key never leaves the Actions secrets and that backup. Replacing it later would mean everyone reinstalls once.
 

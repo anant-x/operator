@@ -81,6 +81,7 @@ export function toast(text, tone = '') {
   const t = el('div', { class: `toast ${tone}`.trim() }, text);
   box.append(t);
   setTimeout(() => t.remove(), tone === 'bad' ? 7000 : 3500);
+  return t;
 }
 
 /** Runs an action, reports its result in the toast area, and returns its value (or null). */

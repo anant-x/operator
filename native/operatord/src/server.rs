@@ -9,7 +9,7 @@ use crate::db::{Db, Event, Tx};
 use crate::error::{RpcError, R};
 use crate::params::P;
 use crate::store::remote::{self, Device};
-use crate::store::{authz, automation, connectors, events, intel, items, journal, locks, memory, misc, tasks, workers, world};
+use crate::store::{authz, automation, config, connectors, events, intel, items, journal, locks, memory, misc, tasks, workers, world};
 use crate::util::{ct_eq, now_ms, PROTOCOL, VERSION};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -123,6 +123,14 @@ pub struct State {
     /// Clients that serve calls for others (the Chrome bridge), and the calls waiting on them.
     pub endpoints: crate::endpoints::Endpoints,
     pub conn_seq: AtomicU64,
+    /// Set once shutdown begins: health reports it, so a start that finds this daemon waits for
+    /// it instead of calling it hung.
+    pub stopping: AtomicBool,
+    /// Safe mode: {on, reason, since, unclean_starts} or null. Workers do not run while it is on.
+    pub safe_mode: Mutex<Value>,
+    /// The Operator app that manages this daemon ({conn, app info}), while its connection is open.
+    /// Older copies of Operator cannot stop or reconfigure the daemon while a newer app owns it.
+    pub owner_app: Mutex<Option<(u64, Value)>>,
 }
 
 impl State {
@@ -152,6 +160,9 @@ impl State {
             halted: AtomicBool::new(false),
             endpoints: crate::endpoints::Endpoints::default(),
             conn_seq: AtomicU64::new(1),
+            stopping: AtomicBool::new(false),
+            safe_mode: Mutex::new(Value::Null),
+            owner_app: Mutex::new(None),
         })
     }
 
@@ -368,6 +379,26 @@ where
         let params = req.get("params").cloned().unwrap_or(json!({}));
         state.requests.fetch_add(1, Ordering::Relaxed);
         match method.as_str() {
+            "app.register" if device.is_none() => {
+                let result = if role != Role::Owner {
+                    Err(RpcError::forbidden("only the owner's app can register"))
+                } else if let Some(err) = register_refused(&state, conn, &app_info(&client, &params)) {
+                    Err(err)
+                } else {
+                    let info = app_info(&client, &params);
+                    let previous = state.owner_app.lock().unwrap().replace((conn, info.clone())).map(|(_, a)| a);
+                    let data = json!({ "app": info, "previous": previous });
+                    let _ = state.write("daemon", move |tx| tx.emit("app.registered", None, data)).await;
+                    Ok(json!({ "ok": true, "app": info, "daemon": { "version": VERSION, "build": crate::util::BUILD } }))
+                };
+                let _ = out.send(reply(&id, result)).await;
+            }
+            "daemon.shutdown" | "process.reload" if device.is_none() && change_refused(&state, conn, &client, &method).is_some() => {
+                if let Some((err, detail)) = change_refused(&state, conn, &client, &method) {
+                    let _ = state.write("daemon", move |tx| tx.emit("install.conflict", None, detail)).await;
+                    let _ = out.send(reply(&id, Err(err))).await;
+                }
+            }
             "endpoint.register" | "endpoint.reply" | "endpoint.unregister" => {
                 let result = if device.is_some() {
                     Err(RpcError::forbidden("a remote device cannot serve calls"))
@@ -436,6 +467,17 @@ where
     }
     for (_, h) in subs {
         h.abort();
+    }
+    let gone_app = {
+        let mut owner = state.owner_app.lock().unwrap();
+        if owner.as_ref().map(|(c, _)| *c) == Some(conn) {
+            owner.take().map(|(_, a)| a)
+        } else {
+            None
+        }
+    };
+    if let Some(app) = gone_app {
+        let _ = state.write("daemon", move |tx| tx.emit("app.unregistered", None, json!({ "app": app }))).await;
     }
     for name in state.endpoints.connection_closed(conn) {
         let _ = state.write("daemon", move |tx| tx.emit("endpoint.disconnected", None, json!({ "name": name }))).await;
@@ -595,6 +637,10 @@ pub const OWNER_ONLY: &[&str] = &[
     "connector.set_status",
     "control.halt",
     "control.resume",
+    "app.register",
+    "daemon.safe_mode",
+    "config.set",
+    "config.history",
 ];
 
 pub async fn dispatch_as(state: &Arc<State>, role: Role, source: &str, method: &str, mut params: Value) -> R<Value> {
@@ -727,6 +773,14 @@ pub async fn dispatch(state: &Arc<State>, source: &str, method: &str, params: Va
             state.reload.notify_one();
             Ok(json!({ "ok": true }))
         }
+        "app.get" => Ok(json!({ "app": state.owner_app.lock().unwrap().as_ref().map(|(_, a)| a.clone()) })),
+        "daemon.safe_mode" => {
+            if params.get("on").and_then(Value::as_bool) == Some(false) {
+                leave_safe_mode(state, source).await
+            } else {
+                Err(RpcError::bad("safe mode is entered by starting operatord with --safe-mode; pass {\"on\": false} to leave it"))
+            }
+        }
         // tasks
         "task.create" => write!(state, source, params, tasks::create),
         "task.create_graph" => write!(state, source, params, tasks::create_graph),
@@ -782,7 +836,17 @@ pub async fn dispatch(state: &Arc<State>, source: &str, method: &str, params: Va
         "event.list" => {
             let p = P(&params);
             let (since, types, task, limit) = (p.i64_or("since", 0), p.strs("types"), p.opt_str("task_id").map(str::to_string), p.i64_or("limit", 500).clamp(1, 5000));
-            let list = state.read(move |c| events::list(c, since, &types, task.as_deref(), limit)).await?;
+            // since_at: only events at or after this time (ms), e.g. the last day's task outcomes.
+            let since_at = p.opt_i64("since_at");
+            let list = state
+                .read(move |c| {
+                    let since = match since_at {
+                        Some(at) => since.max(events::seq_before(c, at)?),
+                        None => since,
+                    };
+                    events::list(c, since, &types, task.as_deref(), limit)
+                })
+                .await?;
             Ok(json!(list))
         }
         // journal
@@ -883,6 +947,9 @@ pub async fn dispatch(state: &Arc<State>, source: &str, method: &str, params: Va
         "conversation.list" => read!(state, params, misc::conversation_list),
         "kv.get" => read!(state, params, misc::kv_read),
         "kv.set" => write!(state, source, params, misc::kv_write),
+        "config.get" => read!(state, params, config::get),
+        "config.set" => write!(state, source, params, config::set),
+        "config.history" => read!(state, params, config::history),
         // remote devices
         "remote.pair" => {
             let info = state.remote.lock().unwrap().clone();
@@ -899,6 +966,102 @@ pub async fn dispatch(state: &Arc<State>, source: &str, method: &str, params: Va
         }
         _ => Err(RpcError::new("unknown_method", format!("unknown method {method}"))),
     }
+}
+
+pub fn safe_mode_on(state: &State) -> bool {
+    state.safe_mode.lock().unwrap()["on"].as_bool().unwrap_or(false)
+}
+
+pub async fn enter_safe_mode(state: &Arc<State>, reason: &str, unclean_starts: u64) {
+    let v = json!({ "on": true, "reason": reason, "since": now_ms(), "unclean_starts": unclean_starts });
+    *state.safe_mode.lock().unwrap() = v.clone();
+    let _ = state.write("daemon", move |tx| tx.emit("daemon.safe_mode", None, v)).await;
+}
+
+/// Leaves safe mode: forgets the crash history and starts the workers from workers.json.
+async fn leave_safe_mode(state: &Arc<State>, source: &str) -> R<Value> {
+    let was = safe_mode_on(state);
+    *state.safe_mode.lock().unwrap() = Value::Null;
+    let by = source.to_string();
+    state
+        .write("daemon", move |tx| {
+            crate::db::kv_set(tx.c, "daemon:unclean_starts", &json!([]), tx.now)?;
+            tx.emit("daemon.safe_mode", None, json!({ "on": false, "by": by }))
+        })
+        .await?;
+    if was {
+        state.reload.notify_one();
+    }
+    Ok(json!({ "ok": true, "was_on": was }))
+}
+
+/// The app an owner connection says it is, recorded on `app.register`.
+fn app_info(client: &Value, params: &Value) -> Value {
+    let p = P(params);
+    let t = |v: Option<&str>, max: usize| v.map(|v| crate::util::truncate(v, max));
+    json!({
+        "version": t(p.opt_str("version"), 40), "build": t(p.opt_str("build"), 20), "path": t(p.opt_str("path"), 1024),
+        "executable": t(p.opt_str("executable"), 1024), "channel": t(p.opt_str("channel"), 20),
+        "pid": p.opt_i64("pid").or_else(|| client.get("pid").and_then(Value::as_i64)),
+        "registered_at": now_ms(),
+    })
+}
+
+/// An app may not take the registration from a newer app that is still connected (an outdated
+/// copy reconnecting after the newer one restarted the daemon).
+fn register_refused(state: &State, conn: u64, info: &Value) -> Option<RpcError> {
+    let owner = state.owner_app.lock().unwrap();
+    let (oc, app) = owner.as_ref()?;
+    if *oc == conn {
+        return None;
+    }
+    let ord = crate::lifecycle::newer(info["version"].as_str().unwrap_or("0"), info["build"].as_str(), app["version"].as_str().unwrap_or("0"), app["build"].as_str());
+    (ord == std::cmp::Ordering::Less).then(|| {
+        RpcError::new(
+            "conflict",
+            format!(
+                "Operator {} is managed by the newer Operator {} ({}). This copy is outdated; quit it.",
+                info["version"].as_str().unwrap_or("?"),
+                app["version"].as_str().unwrap_or("?"),
+                app["path"].as_str().unwrap_or("another copy")
+            ),
+        )
+    })
+}
+
+/// A client older than the registered app (or one that does not say its version, as Operator 16
+/// to 17.1 do) may not stop or reload the daemon while that app is connected.
+fn change_refused(state: &State, conn: u64, client: &Value, method: &str) -> Option<(RpcError, Value)> {
+    let owner = state.owner_app.lock().unwrap();
+    let (oc, app) = owner.as_ref()?;
+    if *oc == conn {
+        return None;
+    }
+    let av = app["version"].as_str().unwrap_or("0");
+    let ab = app["build"].as_str();
+    let cv = client.get("version").and_then(Value::as_str);
+    let cb = client.get("build").and_then(Value::as_str);
+    let older = match cv {
+        None => true,
+        Some(v) => crate::lifecycle::newer(v, cb, av, ab) == std::cmp::Ordering::Less,
+    };
+    if !older {
+        return None;
+    }
+    let who = match cv {
+        Some(v) => format!("Operator {v}"),
+        None => "An older copy of Operator (16 to 17.1)".to_string(),
+    };
+    let pid = client.get("pid").and_then(Value::as_i64);
+    let msg = format!(
+        "{who}{} tried to {} Operator's core, which Operator {} ({}) manages. It was not allowed. Quit the older copy; Operator's Health Center can archive it.",
+        pid.map(|p| format!(" (pid {p})")).unwrap_or_default(),
+        if method == "daemon.shutdown" { "stop" } else { "reconfigure" },
+        av,
+        app["path"].as_str().unwrap_or("the app")
+    );
+    let detail = json!({ "method": method, "client": client, "owner": app });
+    Some((RpcError::new("conflict", msg), detail))
 }
 
 async fn health(state: &Arc<State>) -> R<Value> {
@@ -924,6 +1087,9 @@ async fn health(state: &Arc<State>) -> R<Value> {
         "pending_approvals": approvals.as_array().map_or(0, |a| a.len()),
         "halted": state.halted.load(Ordering::SeqCst),
         "endpoints": state.endpoints.list(),
+        "stopping": state.stopping.load(Ordering::SeqCst),
+        "safe_mode": state.safe_mode.lock().unwrap().clone(),
+        "owner_app": state.owner_app.lock().unwrap().as_ref().map(|(_, a)| a.clone()),
         "processes": state.processes.lock().unwrap().values().cloned().collect::<Vec<_>>(),
         "data_dir": state.data_dir.display().to_string()
     }))
