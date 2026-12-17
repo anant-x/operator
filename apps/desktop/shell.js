@@ -12,7 +12,7 @@
 // owner's screen, and the dedicated browser profile, which runs in the background.
 import { createInterface } from 'node:readline';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { mkdir, statfs } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { isMain } from '../core/entry.js';
@@ -35,7 +35,7 @@ import { servers as mcpServers, mcp } from './core/mcp.js';
 import { transcribe, speak } from './shell/voice.js';
 import { BrowserProfiles } from './shell/profiles.js';
 import { ChromeConnector } from '../chrome/install.js';
-import { InstallManager, openApp, reveal } from './install/manager.js';
+import { InstallManager, openAfterExit, openApp, reveal } from './install/manager.js';
 import { readFileSync, existsSync } from 'node:fs';
 import { resolveKey, writeSecret, deleteSecret, keySource, ENV_KEYS, PROVIDER_LABELS, COMPATIBLE, CLI_PROVIDERS, findCli } from '../../packages/providers/index.js';
 import { daemonPaths, journalRecovery, ensureDaemon, stopDaemon, inspectDaemon } from '../../packages/daemon-client/index.js';
@@ -44,6 +44,17 @@ import { HealthEngine, REPAIRS, readJournal } from './health/engine.js';
 import { exportDiagnostics, logFiles, tail } from './health/diagnostics.js';
 
 const run = promisify(execFile);
+
+/** One line on where an update stands, for the Health Center's repair results. */
+function updateDetail(s) {
+  if (!s) return '';
+  if (s.state === 'blocked' && s.blocked) return `${s.blocked.version} is blocked${s.blocked.can_retry ? '' : ' (not retried)'}: ${s.blocked.reason}`;
+  if (s.state === 'ready' && s.ready) return `${s.ready.version} is downloaded and verified`;
+  if (s.state === 'waiting') return String(s.waiting || 'waiting');
+  if (s.state === 'error') return `${s.error}${s.retry ? ` (attempt ${s.retry.attempt} of ${s.retry.max}; tries again later)` : ''}`;
+  if (s.state === 'up_to_date') return 'up to date';
+  return s.available ? `${s.available.version} available` : String(s.state || '');
+}
 export const line = (type, data = {}) => '@operator ' + JSON.stringify({ type, ...data });
 const KEY_PROVIDERS = ['anthropic', 'openai', 'gemini', ...Object.keys(COMPATIBLE), 'github'];
 // Shapes of keys, to catch a pasted wrong value before it is stored (not a validity check).
@@ -108,7 +119,16 @@ export async function runShell({
     if (installState.mayOwn) await install.writeRecord({ copies: installState.copies }).then((r) => { if (r.written) log(`Recorded the installation at ${r.record.app}.`); }).catch((e) => log('Installation record: ' + e.message));
     // Updates go to the installed Operator only; this copy would otherwise keep itself current
     // beside it (two Operators, each updating).
-    if (installState.mayOwn === false && installState.canonical) {
+    // Repair Updater reports the installation problems that keep updates from arriving.
+    updates.updater.installFindings = async () => {
+      installState = await install.assess().catch(() => installState);
+      return (installState?.problems || [])
+        .filter((p) => ['translocated', 'disk_image', 'not_canonical', 'launch_agent'].includes(p.id) || ['duplicate', 'other_instance'].includes(p.kind))
+        .map((p) => `${p.summary}${p.owner_action ? ` ${p.owner_action}` : ''}`);
+    };
+    const translocated = (installState.problems || []).find((p) => p.id === 'translocated');
+    if (translocated) updates.updater.setBlocker?.(`${translocated.summary} ${translocated.owner_action}`);
+    else if (installState.mayOwn === false && installState.canonical) {
       updates.updater.setBlocker?.(`This copy is not the installed Operator (${installState.canonical}); the installed one updates itself. Open Operator from Applications.`);
     }
     if ((installState.problems || []).some((p) => p.id === 'launch_agent' && p.repair?.automatic)) {
@@ -455,7 +475,25 @@ export async function runShell({
       throw Error('Screen capture from the command window needs macOS.');
     },
     'ui.visible': ({ visible: v } = {}) => { visible = Boolean(v); if (visible) { clearTimeout(sampleTimer); sampleLoop(); } return { ok: true }; },
-    'app.quit': () => { quit(); return { ok: true }; },
+    // Another copy of Operator was launched while this one runs (one Operator at a time, so the
+    // app forwarded it here). Typical case: the owner moved Operator to Applications and opened
+    // it there while the temporary copy macOS made from Downloads kept running. Says so; switching
+    // is the owner's choice (Switch to the installed Operator in the Health Center).
+    'app.second_launch': async ({ executable } = {}) => {
+      const app = (/^(.*?\.app)\//.exec(String(executable || '')) || [])[1];
+      if (!app || !install.self || resolve(app) === install.self) return { same: true };
+      if (!(await install.bundle(app))) return { same: false, operator: false };
+      installState = await install.assess().catch(() => installState);
+      const temporary = ['translocated', 'disk_image'].includes(install.where(install.self));
+      log(`Operator was opened from ${app} (${install.where(app)}) while this copy runs from ${install.self}.`);
+      event('install', { problems: installState?.problems || [], canonical: installState?.canonical || null, second_launch: resolve(app) });
+      if (temporary || installState?.mayOwn === false) {
+        shell('notify', { title: 'Another copy of Operator is running', body: `You opened Operator from ${dirname(resolve(app))}, but ${temporary ? 'the temporary copy macOS made' : `the copy in ${dirname(install.self)}`} is still running. Choose Switch to the installed Operator in the Health Center.` });
+      }
+      return { same: false, app: resolve(app), location: install.where(app) };
+    },
+    // The whole app quits (the host alone would be restarted by the app).
+    'app.quit': () => { if (env.OPERATOR_SHELL === 'tauri') shell('quit'); else quit(); return { ok: true }; },
     // The installation manager (v18). Archiving and quitting another copy need `confirm: true`,
     // which the interface sends only after the owner agreed in a dialog naming the copy.
     'install.status': async () => (installState = install.self ? await install.assess() : { self: null, problems: [], mayOwn: true, copies: await install.copies(), instances: await install.instances() }),
@@ -474,8 +512,19 @@ export async function runShell({
         case 'open_canonical': {
           const app = String(target || await install.canonical() || '');
           if (!app || !(await install.bundle(app))) throw Error('There is no installed copy of Operator to open.');
+          if (install.self && resolve(app) === install.self) return { opened: app, detail: 'This is the installed copy.' };
+          const appPid = Number(env.OPERATOR_APP_PID) || null;
+          if (platform === 'darwin' && appPid && env.OPERATOR_SHELL === 'tauri') {
+            // This copy steps aside first. Opening the installed copy while this one runs only
+            // brings this one forward again (one Operator at a time), and quitting the host alone
+            // leaves the app running: the whole app quits, then the installed copy is opened.
+            await openAfterExit(app, appPid);
+            log(`Restarting from ${app}.`);
+            setTimeout(() => shell('quit'), 300);
+            return { opened: app, how: 'after_exit', detail: `Operator restarts from ${app}.` };
+          }
           const r = await openApp(app, { platform });
-          setTimeout(quit, 500); // this copy steps aside once the installed one is starting
+          setTimeout(quit, 500);
           return { ...r, opened: app };
         }
         default: throw Error(`Unknown installation repair ${String(id).slice(0, 40)}.`);
@@ -587,7 +636,12 @@ export async function runShell({
         const m = await migrateProviderConfig(core.owner, join(operatorHome, 'providers.json'));
         return { detail: m.migrated ? `revision ${m.revision}` : 'nothing to move' };
       },
-      'updates.check': async () => { const r = await updates.request({ kind: 'check' }); return { detail: r?.available ? `${r.available.version} available` : 'up to date' }; },
+      'updates.check': async () => { const r = await updates.request({ kind: 'check' }); return { detail: updateDetail(r) }; },
+      'updates.retry': async () => { const r = await updates.request({ kind: 'retry' }); return { detail: updateDetail(r) }; },
+      'updates.repair': async () => {
+        const r = await updates.request({ kind: 'repair' });
+        return { detail: [...r.actions, ...r.findings, updateDetail(r.status)].filter(Boolean).join(' ') || updateDetail(r.status) };
+      },
       'permissions.open': async (issue) => {
         if (platform !== 'darwin' || !issue.data?.target) throw Error('Open System Settings yourself.');
         await run('open', [issue.data.target]);

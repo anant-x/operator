@@ -207,6 +207,65 @@ The fault tests check the state a fault leaves behind, not only that an error wa
 
 - all jobs: every test in every job, with no failure anywhere
 
+**H1. 18.0.1: a temporary failure (unpacking, disk, a check that could not run) is told apart from a permanent one (signature, identity, build, migration), and only a permanent one, confirmed on a fresh unpack, blocks a release**
+
+- linux: integration/update-hotfix.test.js: “a failed unpack is temporary: retried, never blocks the release, and never reads "up to date"”
+- macos: integration/update-hotfix.test.js: “a failed unpack is temporary: retried, never blocks the release, and never reads "up to date"”
+- linux: integration/update-hotfix.test.js: “a permanent failure is confirmed on a fresh unpack, blocks only that release, and Retry Update does not unblock it”
+- macos: integration/update-hotfix.test.js: “a permanent failure is confirmed on a fresh unpack, blocks only that release, and Retry Update does not unblock it”
+- linux: integration/update-hotfix.test.js: “reasons recorded by earlier versions are read conservatively”
+- macos: integration/update-hotfix.test.js: “reasons recorded by earlier versions are read conservatively”
+- linux: integration/update-install.test.js: “an update whose migration fails on a copy of the data is never installed”
+- macos: integration/update-install.test.js: “an update whose migration fails on a copy of the data is never installed”
+
+**H2. 18.0.1: bounded automatic retries, then Retry Update**
+
+- linux: integration/update-hotfix.test.js: “retries are bounded: after the last automatic attempt it stops, says blocked, and Retry Update tries again”
+- macos: integration/update-hotfix.test.js: “retries are bounded: after the last automatic attempt it stops, says blocked, and Retry Update tries again”
+
+**H3. 18.0.1: never "up to date" while a newer compatible release is blocked**
+
+- linux: integration/update-hotfix.test.js: “a release that Operator 17.1/18.0.0 blocked after a failed unpack: shown as blocked, and Retry Update or Repair Updater installs it”
+- macos: integration/update-hotfix.test.js: “a release that Operator 17.1/18.0.0 blocked after a failed unpack: shown as blocked, and Retry Update or Repair Updater installs it”
+- linux: integration/update-install.test.js: “a new version that fails its health checks is rolled back and the database restored”
+- macos: integration/update-install.test.js: “a new version that fails its health checks is rolled back and the database restored”
+
+**H4. 18.0.1: an unpacking failure is recorded whole (command, exit code or signal, timeout, output without a size limit, sizes, free space)**
+
+- linux: integration/update-hotfix.test.js: “a real unpacking failure is captured whole: exit code, output, sizes, free space (no output limit)”
+- macos: integration/update-hotfix.test.js: “a real unpacking failure is captured whole: exit code, output, sizes, free space (no output limit)”
+
+**H5. 18.0.1: storage is checked before downloading, unpacking and installing; waiting for room is not a failure**
+
+- linux: integration/update-hotfix.test.js: “storage is checked before unpacking, from the archive's own size; waiting for room is not a failed attempt”
+- macos: integration/update-hotfix.test.js: “storage is checked before unpacking, from the archive's own size; waiting for room is not a failed attempt”
+- linux: integration/update-install.test.js: “low disk space: nothing is downloaded, nothing is stopped, and the update waits with the reason”
+- macos: integration/update-install.test.js: “low disk space: nothing is downloaded, nothing is stopped, and the update waits with the reason”
+
+**H6. 18.0.1: two copies sharing one home never work on an update at the same time; a lock left by a copy that exited is taken over**
+
+- linux: integration/update-hotfix.test.js: “two copies of Operator sharing one home never stage the same update at the same time”
+- macos: integration/update-hotfix.test.js: “two copies of Operator sharing one home never stage the same update at the same time”
+- linux: integration/update-hotfix.test.js: “the update lock: a live holder is respected, a dead one is taken over”
+- macos: integration/update-hotfix.test.js: “the update lock: a live holder is respected, a dead one is taken over”
+
+**H7. 18.0.1: App Translocation is recognised from the mount table, each case gets its own guidance, switching to the installed copy waits for this one to exit, and nothing about macOS's checks is changed**
+
+- linux: unit/install-manager.test.js: “the original of a translocated app is read from the mount table”
+- linux: unit/install-manager.test.js: “a translocated copy whose original was moved to Applications offers to switch to it (no second problem)”
+- linux: unit/install-manager.test.js: “an Applications copy that macOS still translocates is explained, with Finder as the fix and nothing changed”
+- linux: unit/install-manager.test.js: “a translocated copy from Downloads (not moved yet) points at its original in Finder”
+- linux: unit/install-manager.test.js: “switching copies opens the installed one only after this app has exited”
+
+**H8. 18.0.1: an installed 17.1 or 18.0.0 that blocked the next release after a failed unpack installs 18.0.1 with its own updater, with the data kept**
+
+- linux: integration/update-17_1.test.js: every test matching `^an installed (17\.1\.0|18\.0\.0) that blocked the next release after a failed unpack updates itself to 18\.0\.1` (at least 2)
+- macos: integration/update-17_1.test.js: every test matching `^an installed (17\.1\.0|18\.0\.0) that blocked the next release after a failed unpack updates itself to 18\.0\.1` (at least 2)
+
+**H9. 18.0.1: the exact macOS archive that is published unpacks with the command 17.1 and 18.0.0 run and passes the bundle checks on Apple silicon**
+
+- macos: report `published-archive.json` (ok = true): scripts/release/check-published-mac.mjs --latest: the newest stable archive in the live signed feed, downloaded and verified like the updater, unpacked with ditto -x -k and by this updater, and checked against the release before it
+
 ### Fault injection
 
 **F1. Killing the daemon during a task**

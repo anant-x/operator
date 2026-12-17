@@ -344,6 +344,12 @@ fn refresh_update_items(app: &AppHandle, u: &Value) {
         "ready" => format!("{ready} ready to install"),
         "installing" => format!("Installing {ready}…"),
         "up_to_date" => format!("Operator {current} — up to date"),
+        // A newer release that cannot be installed now is never shown as "up to date".
+        "blocked" => {
+            let v = u.pointer("/blocked/version").and_then(Value::as_str).unwrap_or("An update");
+            format!("{v} could not be installed — see Settings › Updates")
+        }
+        "waiting" => "Update waiting — see Settings › Updates".to_string(),
         "error" => "Update problem — see Check for Updates".to_string(),
         _ => format!("Operator {current}"),
     };
@@ -563,6 +569,8 @@ fn on_host(app: &AppHandle, msg: Inbound) {
                 let _ = app.emit("operator://tray", v.clone());
             }
             "show" => show_main(app),
+            // The host asks the whole app to quit (Restart from Applications, app.quit).
+            "quit" => quit(app),
             "hide-all" => {
                 for (_, w) in app.webview_windows() {
                     let _ = w.hide();
@@ -624,6 +632,15 @@ fn main() {
                 open_url(app, url);
             } else {
                 show_main(app);
+            }
+            // Which copy was launched: another copy (Applications while a temporary one runs)
+            // is reported by the host, which offers to switch to it.
+            if let Some(exe) = args.first().cloned() {
+                let h = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let s = h.state::<Arc<Shell>>().inner().clone();
+                    let _ = s.host.request("app.second_launch", json!({ "executable": exe }), Duration::from_secs(15)).await;
+                });
             }
         }))
         .plugin(tauri_plugin_deep_link::init())

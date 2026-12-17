@@ -1,9 +1,9 @@
 {
   "about": "v18 acceptance: each criterion and fault case, and the tests that show it. scripts/acceptance.mjs checks this against CI's results; a test that is missing, skipped or failing fails the gate.",
   "jobs": {
-    "linux": "Ubuntu: operatord's Rust tests, npm test, the end-to-end tests, the upgrade tests against the released 16.0, 17.0 and 17.1 builds",
+    "linux": "Ubuntu: operatord's Rust tests, npm test, the end-to-end tests, the upgrade tests against the released 16.0, 17.0, 17.1 and 18.0 builds",
     "linux-app": "Ubuntu with a display: the native app, and v16 updating to v17 and back",
-    "macos": "macOS: the signed app bundle from /Applications, signed updates, the Chrome bridge and the 17.1 to v18 upgrade"
+    "macos": "macOS: the signed app bundle from /Applications, signed updates, the Chrome bridge, the 17.1 and 18.0 to this version upgrades, and the published release archive"
   },
   "criteria": [
     {
@@ -637,6 +637,224 @@
         {
           "job": "*",
           "suite": "all"
+        }
+      ]
+    },
+    {
+      "id": "H1",
+      "title": "18.0.1: a temporary failure (unpacking, disk, a check that could not run) is told apart from a permanent one (signature, identity, build, migration), and only a permanent one, confirmed on a fresh unpack, blocks a release",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/integration/update-hotfix.test.js",
+          "test": "a failed unpack is temporary: retried, never blocks the release, and never reads \"up to date\""
+        },
+        {
+          "job": "macos",
+          "file": "tests/integration/update-hotfix.test.js",
+          "test": "a failed unpack is temporary: retried, never blocks the release, and never reads \"up to date\""
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/update-hotfix.test.js",
+          "test": "a permanent failure is confirmed on a fresh unpack, blocks only that release, and Retry Update does not unblock it"
+        },
+        {
+          "job": "macos",
+          "file": "tests/integration/update-hotfix.test.js",
+          "test": "a permanent failure is confirmed on a fresh unpack, blocks only that release, and Retry Update does not unblock it"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/update-hotfix.test.js",
+          "test": "reasons recorded by earlier versions are read conservatively"
+        },
+        {
+          "job": "macos",
+          "file": "tests/integration/update-hotfix.test.js",
+          "test": "reasons recorded by earlier versions are read conservatively"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/update-install.test.js",
+          "test": "an update whose migration fails on a copy of the data is never installed"
+        },
+        {
+          "job": "macos",
+          "file": "tests/integration/update-install.test.js",
+          "test": "an update whose migration fails on a copy of the data is never installed"
+        }
+      ]
+    },
+    {
+      "id": "H2",
+      "title": "18.0.1: bounded automatic retries, then Retry Update",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/integration/update-hotfix.test.js",
+          "test": "retries are bounded: after the last automatic attempt it stops, says blocked, and Retry Update tries again"
+        },
+        {
+          "job": "macos",
+          "file": "tests/integration/update-hotfix.test.js",
+          "test": "retries are bounded: after the last automatic attempt it stops, says blocked, and Retry Update tries again"
+        }
+      ]
+    },
+    {
+      "id": "H3",
+      "title": "18.0.1: never \"up to date\" while a newer compatible release is blocked",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/integration/update-hotfix.test.js",
+          "test": "a release that Operator 17.1/18.0.0 blocked after a failed unpack: shown as blocked, and Retry Update or Repair Updater installs it"
+        },
+        {
+          "job": "macos",
+          "file": "tests/integration/update-hotfix.test.js",
+          "test": "a release that Operator 17.1/18.0.0 blocked after a failed unpack: shown as blocked, and Retry Update or Repair Updater installs it"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/update-install.test.js",
+          "test": "a new version that fails its health checks is rolled back and the database restored"
+        },
+        {
+          "job": "macos",
+          "file": "tests/integration/update-install.test.js",
+          "test": "a new version that fails its health checks is rolled back and the database restored"
+        }
+      ]
+    },
+    {
+      "id": "H4",
+      "title": "18.0.1: an unpacking failure is recorded whole (command, exit code or signal, timeout, output without a size limit, sizes, free space)",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/integration/update-hotfix.test.js",
+          "test": "a real unpacking failure is captured whole: exit code, output, sizes, free space (no output limit)"
+        },
+        {
+          "job": "macos",
+          "file": "tests/integration/update-hotfix.test.js",
+          "test": "a real unpacking failure is captured whole: exit code, output, sizes, free space (no output limit)"
+        }
+      ]
+    },
+    {
+      "id": "H5",
+      "title": "18.0.1: storage is checked before downloading, unpacking and installing; waiting for room is not a failure",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/integration/update-hotfix.test.js",
+          "test": "storage is checked before unpacking, from the archive's own size; waiting for room is not a failed attempt"
+        },
+        {
+          "job": "macos",
+          "file": "tests/integration/update-hotfix.test.js",
+          "test": "storage is checked before unpacking, from the archive's own size; waiting for room is not a failed attempt"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/update-install.test.js",
+          "test": "low disk space: nothing is downloaded, nothing is stopped, and the update waits with the reason"
+        },
+        {
+          "job": "macos",
+          "file": "tests/integration/update-install.test.js",
+          "test": "low disk space: nothing is downloaded, nothing is stopped, and the update waits with the reason"
+        }
+      ]
+    },
+    {
+      "id": "H6",
+      "title": "18.0.1: two copies sharing one home never work on an update at the same time; a lock left by a copy that exited is taken over",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/integration/update-hotfix.test.js",
+          "test": "two copies of Operator sharing one home never stage the same update at the same time"
+        },
+        {
+          "job": "macos",
+          "file": "tests/integration/update-hotfix.test.js",
+          "test": "two copies of Operator sharing one home never stage the same update at the same time"
+        },
+        {
+          "job": "linux",
+          "file": "tests/integration/update-hotfix.test.js",
+          "test": "the update lock: a live holder is respected, a dead one is taken over"
+        },
+        {
+          "job": "macos",
+          "file": "tests/integration/update-hotfix.test.js",
+          "test": "the update lock: a live holder is respected, a dead one is taken over"
+        }
+      ]
+    },
+    {
+      "id": "H7",
+      "title": "18.0.1: App Translocation is recognised from the mount table, each case gets its own guidance, switching to the installed copy waits for this one to exit, and nothing about macOS's checks is changed",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/unit/install-manager.test.js",
+          "test": "the original of a translocated app is read from the mount table"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/install-manager.test.js",
+          "test": "a translocated copy whose original was moved to Applications offers to switch to it (no second problem)"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/install-manager.test.js",
+          "test": "an Applications copy that macOS still translocates is explained, with Finder as the fix and nothing changed"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/install-manager.test.js",
+          "test": "a translocated copy from Downloads (not moved yet) points at its original in Finder"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/install-manager.test.js",
+          "test": "switching copies opens the installed one only after this app has exited"
+        }
+      ]
+    },
+    {
+      "id": "H8",
+      "title": "18.0.1: an installed 17.1 or 18.0.0 that blocked the next release after a failed unpack installs 18.0.1 with its own updater, with the data kept",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/integration/update-17_1.test.js",
+          "match": "^an installed (17\\.1\\.0|18\\.0\\.0) that blocked the next release after a failed unpack updates itself to 18\\.0\\.1",
+          "min": 2
+        },
+        {
+          "job": "macos",
+          "file": "tests/integration/update-17_1.test.js",
+          "match": "^an installed (17\\.1\\.0|18\\.0\\.0) that blocked the next release after a failed unpack updates itself to 18\\.0\\.1",
+          "min": 2
+        }
+      ]
+    },
+    {
+      "id": "H9",
+      "title": "18.0.1: the exact macOS archive that is published unpacks with the command 17.1 and 18.0.0 run and passes the bundle checks on Apple silicon",
+      "evidence": [
+        {
+          "job": "macos",
+          "report": "published-archive.json",
+          "field": "ok",
+          "equals": true,
+          "note": "scripts/release/check-published-mac.mjs --latest: the newest stable archive in the live signed feed, downloaded and verified like the updater, unpacked with ditto -x -k and by this updater, and checked against the release before it"
         }
       ]
     }

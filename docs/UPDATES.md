@@ -24,8 +24,14 @@ acceptance gate ([testing](TESTING.md)). The release workflow publishes nothing 
 
 A copy that is not the installed one (one in Downloads next to the copy in Applications, a second
 copy) does not update itself; it says that the installed one does, and the Health Center offers
-**Open the installed Operator**. A copy macOS runs from a temporary location, or one on a disk
-image, cannot update until it is moved to Applications.
+**Switch to the installed Operator**. A copy macOS runs from a temporary location, or one on a disk
+image, cannot update until it is moved to Applications (see
+[App Translocation](INSTALL.md#app-translocation)).
+
+Two copies of Operator share one `~/.operator`, so only one of them works on an update at a time
+(a lock in `~/.operator/updates/lock`, released when that copy finishes or exits). The other shows
+*waiting* and says which copy is working. While an installer is swapping the app, no copy unpacks
+anything over the copy it is installing.
 
 ## The update transaction
 
@@ -52,6 +58,52 @@ image, cannot update until it is moved to Applications.
 
 Each step is written to a transaction record (`~/.operator/updates/txn`) before it is taken, so
 an update interrupted by a power cut or restart is finished or undone on the next launch.
+
+## When an update cannot be installed (18.0.1)
+
+Every failure is either **temporary** or **permanent**, and Operator says which.
+
+- **Temporary**: unpacking failed (`ditto` or `unzip` exited with an error, was stopped or timed
+  out), the disk filled up, a check could not run (its tool or the new core did not start). The
+  release itself may be fine. Unpacking is tried twice more within seconds, in a fresh folder each
+  time; after that the next try waits 5 minutes, then 30, 2 hours and 8 hours. After five failed
+  tries Operator stops and shows the update as **blocked, can be retried**. **Retry Update**
+  (Settings → Updates, or Health) tries again immediately. A temporary failure never blocks a
+  release for good.
+- **Permanent**: the release is not what its signed feed promised (another app, another build,
+  another processor), its code signature is invalid or made by another identity, or its
+  migrations fail on a copy of your data. A failed bundle check is confirmed on a fresh unpack
+  before the release is blocked, so a damaged unpack cannot block a good release. Retry Update
+  does not unblock it.
+
+Operator never says *up to date* while a newer release is blocked. It says *Operator X could not
+be installed*, the stage (download, unpack, verify, rehearsal, install), the reason, and whether
+it can be retried.
+
+Storage is checked from the release's own sizes before downloading (room for the archive and its
+unpacked copy), again before unpacking (the archive's exact unpacked size), and before installing
+(the new version, a backup of your data, a copy of this version). Not enough room makes the update
+*wait* with the amount needed and free; it is not counted as a failed try.
+
+Every failed unpack is recorded whole in `~/.operator/updates/history.json` (event
+`attempt_failed`): the command, its exit code or signal, whether it timed out, the last 16 KB of
+what it printed, how long it ran, the archive's size and number of files, its unpacked size, and
+the free space where it unpacked. Operator 17.1 and 18.0.0 kept only the first line of the error.
+
+**Repair Updater** (Health → Updates, and Settings → Updates) releases a lock left by a copy that
+has exited, removes half-finished unpacks and downloads that cannot resume, resets the retry
+count, unblocks releases that were blocked by a temporary failure (including ones Operator 17.1
+or 18.0.0 blocked after a failed unpack) and leaves security blocks in place. It also lists what
+about the installation keeps updates from arriving (a temporary copy, another copy running, Open
+at login starting another copy), then checks for updates.
+
+### If 17.1 or 18.0.0 blocked a release on your Mac
+
+Operator 17.1 and 18.0.0 blocked a release for good after any failure, including a failed
+unpack, and then said *up to date*. Their code cannot change on your Mac, but the block applies
+only to that build: 18.0.1 is a new build, so they download, verify and install it normally.
+18.0.1 then reads their history, shows the earlier block with its reason, and treats an unpack
+failure as temporary.
 
 ## What does not cause a rollback
 

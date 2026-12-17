@@ -10,9 +10,10 @@ export const REPAIR_BUTTON = {
   'core.start': 'Start the service', 'core.restart': 'Restart the service', 'core.leave_safe_mode': 'Leave safe mode',
   'agents.reload': 'Restart the agents', 'chrome.repair': 'Rewrite Chrome files', 'chrome.repair_pair': 'Repair Chrome Connection',
   'chrome.connect': 'Connect Chrome', 'install.record': 'Record installation', 'install.launch_agent': 'Fix Open at login',
-  'install.open_canonical': 'Open the installed Operator', 'install.reveal': 'Show in Finder', 'install.install_self': 'Install in Applications',
+  'install.open_canonical': 'Switch to the installed Operator', 'install.reveal': 'Show in Finder', 'install.install_self': 'Install in Applications',
   'install.archive': 'Archive the other copy', 'install.quit_instance': 'Quit the other copy', 'providers.discover': 'Refresh model lists',
-  'config.migrate': 'Move settings', 'updates.check': 'Check for updates', 'permissions.open': 'Open System Settings',
+  'config.migrate': 'Move settings', 'updates.check': 'Check for updates', 'updates.retry': 'Retry Update', 'updates.repair': 'Repair Updater',
+  'permissions.open': 'Open System Settings',
 };
 const TONE = { ok: 'ok', degraded: 'warn', failed: 'bad', unknown: '' };
 const STATUS_WORD = { ok: 'Working', degraded: 'Needs attention', failed: 'Not working', unknown: 'Not checked' };

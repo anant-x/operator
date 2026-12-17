@@ -7,7 +7,9 @@ const TABS = [['general', 'General'], ['shortcuts', 'Shortcuts'], ['permissions'
 const SHORTCUTS = [['command', 'Open the command window'], ['voice', 'Push to talk (hold)'], ['stop', 'Stop every agent'], ['show', 'Show Operator']];
 const KEYMAP = { Space: 'Space', Enter: 'Enter', Escape: 'Escape', Backquote: 'Backquote', Period: 'Period', Comma: 'Comma', Slash: 'Slash' };
 const UPDATE_EVENTS = { downloaded: 'Downloaded', installed: 'Installed', install_started: 'Installing', rolled_back: 'Rolled back', rolled_back_by_owner: 'Went back',
-  rollback_started: 'Going back', rejected: 'Refused', download_rejected: 'Download refused', install_failed: 'Install failed', check_failed: 'Check failed', aborted: 'Not installed', rollback_failed: 'Rollback failed' };
+  rollback_started: 'Going back', rejected: 'Refused', download_rejected: 'Download refused', install_failed: 'Install failed', check_failed: 'Check failed', aborted: 'Not installed', rollback_failed: 'Rollback failed',
+  attempt_failed: 'Attempt failed', unblocked: 'Unblocked', repaired: 'Updater repaired', interrupted: 'Interrupted', installed_unverified: 'Installed (not fully checked)' };
+const clock = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 let tab = 'general';
 
 const field = (label, hint, control) => el('label', { class: 'row-field' }, el('span', {}, label, hint ? el('small', {}, hint) : null), control);
@@ -24,7 +26,12 @@ function describeUpdate(s) {
     case 'ready': return `${s.ready.version} is downloaded and verified.${s.waiting ? ` Waiting: ${s.waiting.replace(/\.$/, '')}.` : ''}${s.blocker && s.blocker !== s.waiting ? ` ${s.blocker}` : ''}`;
     case 'installing': return `Installing ${s.ready?.version}. Operator restarts in a moment.`;
     case 'up_to_date': return `${current} is up to date.`;
-    case 'error': return `${current}. ${s.error}`;
+    // A newer release that this Mac cannot install now is never reported as "up to date".
+    case 'blocked': return s.blocked
+      ? `Operator ${s.blocked.version} is available but ${s.blocked.can_retry ? 'could not be installed yet' : 'is blocked on this Mac'}: ${s.blocked.reason.replace(/\.$/, '')}.${s.blocked.attempts ? ` Automatic retries stopped after ${s.blocked.attempts} attempts.` : ''}${s.blocked.can_retry ? '' : ' It is not retried.'}`
+      : `${current}.`;
+    case 'waiting': return `${s.available ? `Operator ${s.available.version} is available. ` : ''}Waiting: ${String(s.waiting || '').replace(/\.$/, '')}.`;
+    case 'error': return `${current}. ${s.error}${s.retry ? ` Attempt ${s.retry.attempt} of ${s.retry.max}; Operator tries again at ${clock(s.retry.at)}.` : ''}`;
     default: return current;
   }
 }
@@ -146,6 +153,8 @@ export async function mount(view, ctx, opts = {}) {
       s.state === 'downloading' ? el('div', { class: 'bar-meter', style: { maxWidth: '420px', marginBottom: '12px' } }, el('i', { style: { width: `${Math.round((s.progress || 0) * 100)}%` } })) : null,
       el('div', { class: 'inline' },
         btn('Check now', () => act(() => ctx.rpc('update', { kind: 'check' })).then(updates), 'small', { disabled: !s.enabled || busy }),
+        (s.state === 'blocked' && s.blocked?.can_retry) || s.retry ? btn('Retry Update', () => act(() => ctx.rpc('update', { kind: 'retry' }), 'Retrying the update').then(updates), 'primary small', { disabled: busy }) : null,
+        s.state === 'blocked' || s.retry || s.state === 'waiting' ? btn('Repair Updater', () => act(() => ctx.rpc('update', { kind: 'repair' }), 'Updater repaired').then(updates), 'small', { disabled: busy, title: 'Clears the updater\'s own leftovers, unblocks a release blocked by a temporary failure, then checks again. Never touches your apps, data or macOS security settings.' }) : null,
         s.ready && s.state !== 'installing' ? btn(`Install ${s.ready.version} now`, () => act(() => ctx.rpc('update', { kind: 'install' }), 'Installing'), 'primary small') : null,
         back ? btn(`Go back to ${back.version}`, doRollback, 'small', { disabled: !back.possible || busy, title: back.reason || '' }) : null),
       field('Channel', 'Nightly builds are signed the same way but change often.', seg([['stable', 'Stable'], ['nightly', 'Nightly']], s.settings?.channel || 'stable', (v) => act(() => ctx.rpc('update', { kind: 'settings', channel: v }), `Channel: ${v}`).then(updates))),

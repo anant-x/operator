@@ -21,6 +21,8 @@ function describe(s) {
     case 'ready': return `${s.ready.version} is ready.${s.waiting ? ` Waiting: ${s.waiting}` : ''}${s.blocker ? ` ${s.blocker}` : ''}`;
     case 'installing': return `Installing ${s.ready?.version}. Operator restarts in a moment.`;
     case 'up_to_date': return `${current} is up to date.`;
+    case 'blocked': return s.blocked ? `Operator ${s.blocked.version} is available but ${s.blocked.can_retry ? 'could not be installed yet' : 'is blocked on this Mac'}: ${s.blocked.reason}` : current;
+    case 'waiting': return `Waiting: ${s.waiting}`;
     case 'error': return `${current}. ${s.error}`;
     default: return s.notice || current;
   }

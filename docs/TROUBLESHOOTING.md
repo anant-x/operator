@@ -17,7 +17,11 @@ every attempt in `~/.operator/health/recoveries.jsonl`.
 
 | You see | Why | What Operator does | What you do |
 |---|---|---|---|
-| *This copy is not the installed Operator* | You opened a second copy (for example from Downloads) | Uses the running service without taking it over; does not update itself | **Open the installed Operator**, then archive the extra copy from Health |
+| *This copy is not the installed Operator* | You opened a second copy (for example from Downloads) | Uses the running service without taking it over; does not update itself | **Switch to the installed Operator**, then archive the extra copy from Health |
+| *macOS is running Operator from a temporary copy* | App Translocation: the app was opened without being moved in Finder | Finds the original; points nothing at the temporary path; never changes macOS's checks | Follow the case shown ([App Translocation](INSTALL.md#app-translocation)) |
+| Update *could not be installed — can be retried* | A temporary failure (unpacking, disk, a check that could not run) happened five times | Keeps the release offered; records each failure with its full output | **Retry Update**; if it keeps failing, **Repair Updater**, then export a report |
+| Update *could not be installed* (not retried) | The release failed a security or data check (signature, identity, build, migration), confirmed on a fresh unpack | Blocks that release only; the next one is offered | Nothing; the reason is shown. Export a report if it looks wrong |
+| Update *waiting* for another copy | Another copy of Operator is working on the same update | Waits for it | Quit the other copy, or **Repair Updater** if that copy is gone |
 | *Another program holds Operator's background service* | A process that is not a verified operatord holds the lock | Does not stop it (it cannot prove what it is) | Quit the program named in the evidence, or restart the Mac |
 | *The background service is not answering* (hung) | operatord is stuck | Verifies it is really operatord, stops it (graceful, then forced) and starts a fresh one | Nothing; if it repeats, export a report |
 | *Safe mode* | The service crashed three times in ten minutes | Starts without agents so it stays up | Review recent failures in Health, then **Leave safe mode** |

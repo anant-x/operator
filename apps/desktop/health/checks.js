@@ -312,7 +312,36 @@ export function checkUpdates(st) {
   if (!st) return { status: 'unknown', summary: 'Not checked.', issues: [] };
   const issues = [];
   if (st.disabled) issues.push(issue('updates', 'disabled', 'info', `Automatic updates are off: ${st.disabled}`, { cause: String(st.disabled), automatic: false }));
-  if (st.error) {
+  const b = st.blocked;
+  if (st.state === 'blocked' && b) {
+    // Never "up to date" while a newer release is blocked: say which, why, and what can be done.
+    if (b.can_retry) {
+      issues.push(issue('updates', 'blocked_temporary', 'warning', `Operator ${b.version} is available but could not be installed yet.`, {
+        cause: `${String(b.reason)}${b.attempts ? ` (failed ${b.attempts} times; automatic retries have stopped)` : ''}`, evidence: [`${b.stage}: ${b.code}`],
+        owner_action: 'Press Retry Update. If it fails again, Repair Updater clears leftovers and tries once more; export a diagnostic report if it still fails.',
+        ladder: ['updates.retry', 'updates.repair'], automatic: false,
+      }));
+    } else {
+      issues.push(issue('updates', 'blocked_permanent', 'warning', `Operator ${b.version} is available but blocked on this Mac.`, {
+        cause: String(b.reason), evidence: [`${b.stage}: ${b.code}`],
+        owner_action: b.code === 'owner_rollback' ? 'You went back from this version; Operator offers the next release when it is published.'
+          : 'Operator keeps the current version and offers the next release. This release failed a security or integrity check, so it is not retried; export a diagnostic report if you think that is wrong.',
+        automatic: false,
+      }));
+    }
+  } else if (st.state === 'waiting' && st.waiting) {
+    const disk = /disk space/i.test(st.waiting);
+    issues.push(issue('updates', disk ? 'disk' : 'busy', disk ? 'warning' : 'info', disk ? `Operator ${st.available?.version || 'update'} is waiting for disk space.` : 'Another copy of Operator is working on this update.', {
+      cause: String(st.waiting), evidence: [String(st.waiting)],
+      owner_action: disk ? 'Free some disk space; the update continues when there is room (Operator never deletes your files to make room).' : 'Quit the other copy of Operator so only the installed one runs.',
+      ladder: disk ? ['updates.check'] : ['updates.repair'], automatic: false,
+    }));
+  } else if (st.retry && st.error) {
+    issues.push(issue('updates', 'retrying', 'warning', `Installing Operator ${st.available?.version || 'the update'} failed (attempt ${st.retry.attempt} of ${st.retry.max}); Operator tries again by itself.`, {
+      cause: String(st.retry.reason), evidence: [String(st.error), `next attempt ${new Date(st.retry.at).toISOString()}`],
+      owner_action: 'Nothing to do yet, or press Retry Update to try now.', ladder: ['updates.retry', 'updates.repair'], automatic: false,
+    }));
+  } else if (st.error) {
     const e = String(st.error);
     const kind = /signature|verif/i.test(e) ? 'signature' : /space|ENOSPC/i.test(e) ? 'disk' : /network|ENOTFOUND|ECONN|timed? ?out|fetch|offline/i.test(e) ? 'network' : 'failed';
     const text = {

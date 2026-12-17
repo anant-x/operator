@@ -1,14 +1,39 @@
 // What an Operator.app bundle is and whether a downloaded one may replace the running one.
 // On macOS the new bundle must carry a valid code signature from the same identity as the
 // installed app (its designated requirement), which also keeps macOS privacy permissions.
-import { execFile } from 'node:child_process';
-import { access, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises';
+import { execFile, spawn } from 'node:child_process';
+import { access, mkdir, readdir, readFile, rm, stat, statfs } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
+import { PERMANENT, TEMPORARY, UpdateFailure } from './failure.js';
 import { parsePlist } from './plist.js';
+import { zipSummary } from './zip.js';
 
 const run = promisify(execFile);
+
+/**
+ * Runs a command and keeps what it says, however much: the first 4 KB of stdout, the last 16 KB
+ * of stderr and the byte counts (execFile's 1 MB buffer limit kills a chatty command). Never
+ * throws for a failed command: returns {code, signal, timedOut, error, stdout, stderr, ...}.
+ */
+export function runCaptured(cmd, args, { timeout = 300000, cwd } = {}) {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    let stdout = Buffer.alloc(0), stderr = Buffer.alloc(0), outBytes = 0, errBytes = 0, timedOut = false, done = false;
+    let child, timer = null;
+    const finish = (r) => { if (done) return; done = true; clearTimeout(timer); resolve({ command: [cmd, ...args].join(' '), duration_ms: Date.now() - started, stdout_bytes: outBytes, stderr_bytes: errBytes, stdout: stdout.toString('utf8'), stderr: stderr.toString('utf8'), timed_out: timedOut, ...r }); };
+    try { child = spawn(cmd, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] }); }
+    catch (e) { finish({ code: null, signal: null, error: e.code || e.message }); return; }
+    timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, timeout);
+    child.stdout.on('data', (d) => { outBytes += d.length; if (stdout.length < 4096) stdout = Buffer.concat([stdout, d]).subarray(0, 4096); });
+    child.stderr.on('data', (d) => { errBytes += d.length; stderr = Buffer.concat([stderr, d]); if (stderr.length > 16384) stderr = stderr.subarray(stderr.length - 16384); });
+    child.on('error', (e) => finish({ code: null, signal: null, error: e.code || e.message }));
+    child.on('close', (code, signal) => finish({ code, signal, error: null }));
+  });
+}
+
+const firstLine = (t) => String(t || '').split('\n').map((l) => l.trim()).filter(Boolean)[0] || '';
 
 /** Files every Operator bundle has; an update missing one is refused. */
 export const REQUIRED = [
@@ -39,16 +64,41 @@ export async function readBundle(app) {
   };
 }
 
-/** Unpacks an archive (made with `ditto -c -k --keepParent Operator.app`) and returns the app path. */
-export async function extract(archive, dir, { platform = process.platform } = {}) {
+/**
+ * Unpacks an archive (made with `ditto -c -k --keepParent Operator.app`) into `dir` and returns
+ * the app path. A failure throws a temporary UpdateFailure('extract') carrying everything needed
+ * to tell why: the command, its exit code or signal, whether it timed out, what it printed, how
+ * long it ran, the archive's size and entry count, and the free space where it unpacked.
+ */
+export async function extract(archive, dir, { platform = process.platform, timeoutMs = 600000, exec = runCaptured } = {}) {
   await rm(dir, { recursive: true, force: true });
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  if (platform === 'darwin') await run('/usr/bin/ditto', ['-x', '-k', archive, dir], { timeout: 300000 });
-  else await run('unzip', ['-q', archive, '-d', dir], { timeout: 300000 });
-  const apps = (await readdir(dir)).filter((n) => n.endsWith('.app'));
-  if (apps.length !== 1) throw new Error('The update archive does not contain one app.');
+  const [cmd, args] = platform === 'darwin' ? ['/usr/bin/ditto', ['-x', '-k', archive, dir]] : ['unzip', ['-q', archive, '-d', dir]];
+  const r = await exec(cmd, args, { timeout: timeoutMs });
+  const context = async () => {
+    const zip = await zipSummary(archive).catch((e) => ({ error: e.message }));
+    const free = await statfs(dir).then((f) => f.bavail * f.bsize).catch(() => null);
+    return { archive, archive_bytes: (await stat(archive).catch(() => null))?.size ?? null, archive_entries: zip.entries ?? null, unpacked_bytes: zip.uncompressed ?? null, zip_error: zip.error || null, dest: dir, free_bytes: free };
+  };
+  if (r.code !== 0 || r.signal || r.timed_out || r.error) {
+    const diagnostics = { ...r, exit_code: r.code, ...(await context()) };
+    const tool = basenameOf(cmd);
+    const why = r.timed_out ? `${tool} did not finish within ${Math.round(timeoutMs / 60000)} minutes`
+      : r.error ? `${tool} could not be started (${r.error})`
+        : r.signal ? `${tool} was stopped by ${r.signal}`
+          : `${tool} exited with code ${r.code}${firstLine(r.stderr || r.stdout) ? `: ${firstLine(r.stderr || r.stdout).slice(0, 300)}` : ''}`;
+    const full = /No space left|ENOSPC/i.test(r.stderr);
+    throw new UpdateFailure('extract', TEMPORARY, full ? 'disk_full' : r.timed_out ? 'extract_timeout' : 'extract_failed', `Unpacking the update failed: ${why}`, diagnostics);
+  }
+  const names = await readdir(dir);
+  const apps = names.filter((n) => n.endsWith('.app'));
+  if (apps.length !== 1) {
+    throw new UpdateFailure('extract', TEMPORARY, 'no_app', `Unpacking the update left ${apps.length} apps instead of one.`, { ...r, exit_code: r.code, found: names.slice(0, 20), ...(await context()) });
+  }
   return join(dir, apps[0]);
 }
+
+const basenameOf = (p) => p.split('/').pop();
 
 export async function codeSignature(app, { exec = run } = {}) {
   const { stderr } = await exec('/usr/bin/codesign', ['-dv', '--verbose=2', app], { timeout: 60000 });
@@ -68,27 +118,42 @@ export async function codeSignature(app, { exec = run } = {}) {
  * installed app, whose requirement names one exact build; the Ed25519 signature still applies).
  */
 export async function verifyBundle(next, current, expect, { platform = process.platform, exec = run } = {}) {
+  // Permanent: the unpacked app is not what the signed manifest promised, or not signed by the
+  // installed app's identity. (The updater confirms these on a fresh unpack before blocking.)
+  // Temporary: a check that could not run (a tool or the core timed out, or did not start).
+  const bad = (code, message, diagnostics = null) => new UpdateFailure('verify', PERMANENT, code, message, diagnostics);
+  const flaky = (code, message, diagnostics = null) => new UpdateFailure('verify', TEMPORARY, code, message, diagnostics);
+  const detail = (e) => ({ exit_code: e?.code ?? null, signal: e?.signal ?? null, killed: Boolean(e?.killed), stderr: String(e?.stderr || '').slice(-4000), error: String(e?.message || e).slice(0, 1000) });
   for (const f of REQUIRED) {
-    try { await access(join(next, f)); } catch { throw new Error(`The update is missing ${f}.`); }
+    try { await access(join(next, f)); } catch { throw bad('missing_file', `The update is missing ${f}.`, { file: f }); }
   }
-  const info = await readBundle(next);
-  if (info.id !== current.id) throw new Error(`The update is for ${info.id}, not ${current.id}.`);
-  if (info.build !== expect.build || info.version !== expect.version) throw new Error(`The update contains ${info.version} (${info.build}), not ${expect.version} (${expect.build}).`);
-  let daemon = null, why = '';
+  let info;
+  try { info = await readBundle(next); } catch (e) { throw bad('unreadable', `The update's Info.plist cannot be read: ${e.message}`); }
+  if (info.id !== current.id) throw bad('wrong_product', `The update is for ${info.id}, not ${current.id}.`);
+  if (info.build !== expect.build || info.version !== expect.version) throw bad('wrong_build', `The update contains ${info.version} (${info.build}), not ${expect.version} (${expect.build}).`);
+  let daemon = null, why = '', err = null;
   try { daemon = JSON.parse((await exec(info.daemon, ['build'], { timeout: 15000 })).stdout); }
-  catch (e) { why = String(e.stderr || e.message || e).trim().slice(0, 200); }
+  catch (e) { err = e; why = String(e.stderr || e.message || e).trim().slice(0, 200); }
   if (!daemon) {
-    throw new Error(/bad cpu type|exec format|ENOEXEC/i.test(why) ? `The update is not built for this Mac's processor (${process.arch}): ${why}`
-      : `The update's core does not start (${why || 'no answer'}).`);
+    if (/bad cpu type|exec format|ENOEXEC/i.test(why)) throw bad('wrong_arch', `The update is not built for this Mac's processor (${process.arch}): ${why}`, detail(err));
+    throw flaky('core_no_start', `The update's core does not start (${why || 'no answer'}).`, detail(err));
   }
-  if (String(daemon.build) !== String(expect.build)) throw new Error(`The update's core reports build ${daemon.build ?? 'unknown'}, not ${expect.build}.`);
+  if (String(daemon.build) !== String(expect.build)) throw bad('core_build_mismatch', `The update's core reports build ${daemon.build ?? 'unknown'}, not ${expect.build}.`);
   if (platform === 'darwin') {
     try { await exec('/usr/bin/codesign', ['--verify', '--deep', '--strict', next], { timeout: 120000 }); }
-    catch (e) { throw new Error(`The update's code signature is invalid: ${String(e.stderr || e.message).trim().slice(0, 300)}`); }
-    const mine = await codeSignature(current.path, { exec });
+    catch (e) {
+      if (e?.killed || e?.code === 'ENOENT') throw flaky('codesign_unavailable', `The code signature could not be checked: ${String(e.message).slice(0, 200)}`, detail(e));
+      throw bad('signature_invalid', `The update's code signature is invalid: ${String(e.stderr || e.message).trim().slice(0, 300)}`, detail(e));
+    }
+    let mine;
+    try { mine = await codeSignature(current.path, { exec }); }
+    catch (e) { throw flaky('codesign_unavailable', `This copy's own signature could not be read: ${String(e.stderr || e.message).trim().slice(0, 200)}`, detail(e)); }
     if (!mine.adhoc && mine.requirement) {
       try { await exec('/usr/bin/codesign', ['--verify', '-R=' + mine.requirement, next], { timeout: 60000 }); }
-      catch { throw new Error('The update is signed by a different identity than this copy of Operator.'); }
+      catch (e) {
+        if (e?.killed) throw flaky('codesign_unavailable', 'The signing identity check timed out.', detail(e));
+        throw bad('identity_mismatch', 'The update is signed by a different identity than this copy of Operator.', detail(e));
+      }
     }
   }
   return { ...info, schema: daemon.schema };
@@ -127,13 +192,25 @@ export async function preflightMigrations({ currentDaemon, nextDaemon, db, workD
   await mkdir(workDir, { recursive: true, mode: 0o700 });
   const copy = join(workDir, `preflight-${Date.now()}.db`);
   try {
-    await exec(currentDaemon, ['backup', '--db', db, '--to', copy], { timeout: 300000 });
+    // Copying the data can fail for passing reasons (disk, a busy database): temporary.
+    try { await exec(currentDaemon, ['backup', '--db', db, '--to', copy], { timeout: 300000 }); }
+    catch (e) {
+      throw new UpdateFailure('preflight', TEMPORARY, /ENOSPC|no space/i.test(String(e.stderr || e.message)) ? 'disk_full' : 'backup_failed',
+        `A copy of your data for the migration rehearsal could not be made: ${String(e.stderr || e.message).trim().slice(0, 300)}`, { exit_code: e?.code ?? null, signal: e?.signal ?? null, killed: Boolean(e?.killed), stderr: String(e?.stderr || '').slice(-4000) });
+    }
     let out;
     try { ({ stdout: out } = await exec(nextDaemon, ['migrate', '--db', copy], { timeout: 300000 })); }
     catch (e) {
+      if (e?.killed) throw new UpdateFailure('preflight', TEMPORARY, 'migration_timeout', 'The migration rehearsal did not finish in time.', { killed: true });
+      // The new core could not be started at all (missing, not executable, stopped by a signal):
+      // that says nothing about its migrations, so it is not a verdict on the release.
+      if (typeof e?.code === 'string' || e?.signal) {
+        throw new UpdateFailure('preflight', TEMPORARY, 'migration_unavailable', `The migration rehearsal could not run: ${String(e.stderr || e.message).trim().slice(0, 300)}`,
+          { exit_code: e?.code ?? null, signal: e?.signal ?? null, stderr: String(e?.stderr || '').slice(-4000) });
+      }
       let reason = String(e.stdout || e.message);
       try { reason = JSON.parse(e.stdout).error; } catch { /* raw */ }
-      throw new Error(`The update's database migration fails on a copy of your data: ${reason}`);
+      throw new UpdateFailure('preflight', PERMANENT, 'migration_failed', `The update's database migration fails on a copy of your data: ${reason}`, { exit_code: e?.code ?? null, stderr: String(e?.stderr || '').slice(-4000) });
     }
     return JSON.parse(out);
   } finally {

@@ -1,6 +1,6 @@
 [package]
 name = "operator-app"
-version = "18.0.0"
+version = "18.0.1"
 edition = "2021"
 description = "Operator's desktop application: windows, menus, menu-bar item, global shortcuts and the host process that runs Operator's core."
 publish = false

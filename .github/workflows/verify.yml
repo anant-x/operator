@@ -168,11 +168,21 @@ jobs:
           CI: true
       # The update path on macOS: signed bundles, codesign identity checks, ditto, the installer.
       - name: Updates install, verify signatures and roll back on macOS; an installed 17.1 updates to this build and back
-        timeout-minutes: 35
-        run: bash scripts/ci-test.sh macos updates --test-concurrency=1 --test-force-exit tests/integration/update-install.test.js tests/integration/update-17_1.test.js
+        timeout-minutes: 45
+        run: bash scripts/ci-test.sh macos updates --test-concurrency=1 --test-force-exit tests/integration/update-install.test.js tests/integration/update-17_1.test.js tests/integration/update-hotfix.test.js
         env:
           CI: true
           OPERATOR_REQUIRE_LEGACY: 1
+      # The archive owners actually download: the newest stable release in the live signed feed,
+      # fetched and verified as the updater fetches it, unpacked with the command 17.1 and 18.0.0
+      # run and with this updater, and checked against the release before it on this Mac.
+      - name: The published macOS archive unpacks and verifies on Apple silicon
+        timeout-minutes: 10
+        env:
+          OPERATOR_UPDATE_PUBLIC_KEY: ${{ vars.OPERATOR_UPDATE_PUBLIC_KEY }}
+        run: |
+          if [ -z "$OPERATOR_UPDATE_PUBLIC_KEY" ]; then echo "::warning::No update public key: the published archive was not checked."; exit 0; fi
+          node scripts/release/check-published-mac.mjs --latest --feed "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/updates/manifest.json" --public-key "$OPERATOR_UPDATE_PUBLIC_KEY" | tee artifacts/results/macos/published-archive.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
