@@ -32,7 +32,8 @@ test('Chrome reconnects by itself after the extension reloads and after Chrome r
   const updated = new ChromeConnector({ env: c.env, platform: 'linux', home: c.root, version: '18.0.0', node: process.execPath, owner: () => owner });
   assert.equal((await updated.refresh()).extension_updated, true);
   process.kill(first.info.host_pid, 'SIGKILL');
-  const reloaded = await until(async () => { const e = await chrome(); return e?.info?.version === '18.0.0' && e; }, { timeoutMs: 60000, message: 'the extension back as 18.0.0' });
+  const reloaded = await until(async () => { const e = await chrome(); return e?.info?.version === '18.0.0' && e; }, { timeoutMs: 60000, message: 'the extension back as 18.0.0' })
+    .catch(async (e) => { throw Error(`${e.message}\n${await c.diagnose()}`); });
   assert.equal(reloaded.info.instance, first.info.instance, 'the same pairing: the reload kept its secret');
   assert.ok((await call(agent, 'sites.list', {}, 'read')).sites[site], 'allowed sites survive the reload');
   assert.equal((await call(agent, 'page.observe', { tab: tab.id }, 'read')).observation.title, 'Courses', 'the agent\'s tab is still there');

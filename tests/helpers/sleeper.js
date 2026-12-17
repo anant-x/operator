@@ -1,25 +1,31 @@
 // A real, long-running program at a path a test chooses (a decoy called operatord, the executable
-// inside a fake Operator.app), so ps and /proc show that path. A copy of /bin/sleep does this
-// where sleep is a program of its own (GNU and BSD coreutils). Where it is a multicall binary that
-// picks the utility by its file name (uutils coreutils, the default on Ubuntu 26.04), a copy under
-// another name exits at once ("function/utility not found"); such a copy is told the utility as
-// its first argument instead.
-import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync } from 'node:fs';
+// inside a fake Operator.app), so that ps shows that path and /proc/<pid>/exe names that file.
+// A renamed copy of /bin/sleep no longer does this everywhere: on Ubuntu 26.04 sleep is uutils
+// coreutils, one multicall binary that will not run under a name it does not know ("coreutils:
+// unknown program 'operatord'"). So the sleeper is the Node that runs the tests: one copy of it in
+// /tmp per test process, hard-linked under each chosen name (copied where a link is not possible),
+// and given a timer to wait on. Tests must not write to or chmod these files: links share one inode.
+import { chmodSync, copyFileSync, linkSync, mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 
-let multicall = null;
+let source = null;
 
-/** Copies sleep to `dest` and returns the arguments that keep that copy running for `seconds`. */
+function nodeCopy() {
+  if (source) return source;
+  const dir = mkdtempSync('/tmp/op-sleeper-');
+  process.once('exit', () => rmSync(dir, { recursive: true, force: true }));
+  source = join(dir, 'node');
+  copyFileSync(process.execPath, source);
+  chmodSync(source, 0o755);
+  return source;
+}
+
+/** Puts a sleeper at `dest` and returns the arguments that keep it running for `seconds`. */
 export function placeSleeper(dest, seconds = 300) {
-  copyFileSync('/bin/sleep', dest);
-  chmodSync(dest, 0o755);
-  if (multicall === null) {
-    if (spawnSync(dest, ['0']).status === 0) multicall = false;
-    else if (spawnSync(dest, ['sleep', '0']).status === 0) multicall = true;
-    else throw new Error(`a copy of /bin/sleep at ${dest} does not run under that name`);
-  }
+  const src = nodeCopy();
+  try { linkSync(src, dest); } catch { copyFileSync(src, dest); chmodSync(dest, 0o755); }
   return sleeperArgs(seconds);
 }
 
-/** The arguments for a copy placed by placeSleeper. */
-export const sleeperArgs = (seconds = 300) => (multicall ? ['sleep', String(seconds)] : [String(seconds)]);
+/** The arguments for a sleeper placed by placeSleeper. */
+export const sleeperArgs = (seconds = 300) => ['-e', `setTimeout(() => {}, ${Math.round(seconds * 1000)})`];

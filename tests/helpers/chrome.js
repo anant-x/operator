@@ -109,7 +109,16 @@ export async function connectedChrome({ version = '17.1.0' } = {}) {
     async launch() {
       browser = await startChromium({ udd, extDir: env.OPERATOR_CHROME_EXTENSION_DIR, downloads });
       return until(async () => (await owner.call('endpoint.list').catch(() => [])).find((e) => e.name === 'chrome'), { timeoutMs: 30000, message: 'Chrome to connect' })
-        .catch((e) => { const log = join(env.OPERATOR_HOME, 'logs', 'chrome-host.log'); throw Error(`${e.message} (${browser.stderr})\nhost log: ${existsSync(log) ? readFileSync(log, 'utf8') : 'none'}`); });
+        .catch(async (e) => { throw Error(`${e.message}\n${await api.diagnose()}`); });
+    },
+    /** What a failed wait needs to be understood: the bridge as operatord sees it, the copy on disk, Chromium's output and the host's log. */
+    async diagnose() {
+      const log = join(env.OPERATOR_HOME, 'logs', 'chrome-host.log');
+      const endpoints = await owner.call('endpoint.list').catch((e) => `endpoint.list failed: ${e.message}`);
+      let onDisk = null;
+      try { onDisk = JSON.parse(readFileSync(join(env.OPERATOR_CHROME_EXTENSION_DIR, 'manifest.json'), 'utf8')).version; } catch (e) { onDisk = `unreadable: ${e.message}`; }
+      return [`endpoints: ${JSON.stringify(endpoints)}`, `extension on disk: ${onDisk}`, `chromium: ${browser ? browser.stderr || '(no output)' : 'not started'}`,
+        `host log: ${existsSync(log) ? readFileSync(log, 'utf8').slice(-6000) : 'none'}`].join('\n');
     },
     async stop() { await browser?.stop(); await d.stop(); server.closeAllConnections(); server.close(); rmSync(root, { recursive: true, force: true }); },
   };
