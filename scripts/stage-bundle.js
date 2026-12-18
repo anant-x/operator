@@ -18,7 +18,7 @@ export const BUNDLE = [
   'apps/core',
   'apps/chrome',
   'apps/extension',
-  'packages/contracts', 'packages/daemon-client', 'packages/providers',
+  'packages/contracts', 'packages/daemon-client', 'packages/providers', 'packages/routing',
 ];
 
 export async function stage(dest, { nodeModules = true, root = ROOT } = {}) {
