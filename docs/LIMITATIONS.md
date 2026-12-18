@@ -4,8 +4,8 @@ What v18 does not do, or does only partly. Each item says what happens instead.
 
 ## Not tested automatically
 
-- **Your accounts.** No automated test signs in to Canvas, WhatsApp Web, Gmail or Google Calendar,
-  or uses your Anthropic, OpenAI or Gemini keys. The provider tests use local servers that answer
+- **Your accounts.** No automated test signs in to Canvas, WhatsApp Web, Gmail, Google Calendar
+  or Krillion, or uses your Anthropic, OpenAI or Gemini keys. The provider tests use local servers that answer
   like those APIs (status codes and bodies the providers document), and the Chrome tests use a local
   site in a test Chromium, not your Chrome profile. Whether a particular site's pages or a
   particular account's limits behave as the stand-ins do is checked only when you use them.
@@ -56,6 +56,16 @@ What v18 does not do, or does only partly. Each item says what happens instead.
   connected most recently.
 - **Battery awareness** is a mode (Battery, or Auto when unplugged) that runs fewer agents and
   samples less often. There is no per-task energy budget.
+- **Browser tasks on the extension's engine (18.1).** The daemon's journal records each
+  consequential step of such a task (a send, a submission, a payment, a download) with its approval;
+  read-only steps (opening a page, scrolling, reading) are recorded in the extension's own task
+  history, which the app shows for the task, not as separate journal entries. An extension from
+  before 18.1 does not offer its engine, and browser tasks from the app then run on the app's own
+  Chrome agent as in 17.1 and 18.0.
+- **Routing.** Commands are routed by weighing the words of the command, the Chrome tabs you have
+  open, the app in front and routes you corrected before. The router does not ask a model, so it
+  works offline and costs nothing; a command it is unsure about says so and lists the other likely
+  routes, and the route can be changed in the command window before it runs.
 
 ## The accelerated evaluation
 

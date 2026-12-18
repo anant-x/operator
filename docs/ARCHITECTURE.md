@@ -17,8 +17,9 @@
    │ spawns and restarts
    ▼
  Agent host (Node: apps/core/host.js)
-   browser agents · desktop agents · tool agents
-   model router (packages/providers) · recovery (packages/daemon-client)
+   browser worker · desktop agents · tool agents
+   model router (packages/providers), also served to the extension
+   recovery (packages/daemon-client) · routing (packages/routing)
 ```
 
 ## Components
@@ -47,6 +48,17 @@ or owner token.
 **The agent host** (`apps/core/host.js`) runs the agents. Each worker leases tasks of its kinds
 from operatord, runs them concurrently up to its capacity, checkpoints, and records every
 consequential action in the journal before taking it.
+
+**One browser engine (18.1).** Commands typed in the app are routed by `packages/routing/intent.js`,
+which weighs the command's words, the Chrome tabs that are open, the app in front and routes the
+owner corrected before. A browser task from the app runs on the extension's engine (its agent pool
+and step loop, the same one the side panel uses): the agent host's browser worker starts it over
+the relay (`apps/core/sharedBrowser.js`), follows its live state and shows which tab it controls.
+Every step the engine plans, from either interface, is planned with the app's model router, served
+to the extension as the `models` endpoint (`apps/core/modelEndpoint.js`), so both have the same
+providers, fallbacks and retries. Each consequential step of a task from the app is authorized by
+operatord's approvals and journalled; the extension's own rules still apply on top. With an
+extension from before 18.1 the worker uses the app's own Chrome agent (`apps/core/chromeAgent.js`).
 
 ## How v18 keeps it running
 

@@ -857,6 +857,286 @@
           "note": "scripts/release/check-published-mac.mjs --latest: the newest stable archive in the live signed feed, downloaded and verified like the updater, unpacked with ditto -x -k and by this updater, and checked against the release before it"
         }
       ]
+    },
+    {
+      "id": "R1",
+      "title": "18.1: commands are routed by context (open tabs, the app in front, sites, what the owner taught it), not by keywords alone; the v18.0 production command goes to the browser",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/unit/routing.test.js",
+          "test": "the v18.0 production command goes to the browser, aimed at the game, not to the Tools agent"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/routing.test.js",
+          "test": "the Mac, the web, code, mail and questions each go to their agent; ties keep the v18.0 order"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/routing.test.js",
+          "test": "a game with no browser game named or open goes to the Mac when another app is in front"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/routing.test.js",
+          "test": "the owner teaches the router: a route chosen for a wording is used for similar wordings"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/shared-browser.test.js",
+          "test": "the desktop command center sends the production command to the browser, in the open Krillion tab"
+        }
+      ]
+    },
+    {
+      "id": "R2",
+      "title": "18.1: the router knows the tabs open in Chrome and aims a browser task at the matching tab",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/unit/routing.test.js",
+          "test": "a site open in Chrome is the target: the tab in front wins over others"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/routing.test.js",
+          "test": "\"this page\" means the tab in front when Chrome is the app in front"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/shared-browser.test.js",
+          "test": "the desktop command center sends the production command to the browser, in the open Krillion tab"
+        }
+      ]
+    },
+    {
+      "id": "R3",
+      "title": "18.1: one browser engine: a browser task from the app runs on the Chrome extension's engine, in the owner's Chrome, with the app's authorization and journal",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/unit/shared-browser.test.js",
+          "test": "the extension's engine is used only when the connected extension offers it"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/shared-browser.test.js",
+          "test": "each approval is decided by the daemon's policy and journaled once, then given to Chrome by its id"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/shared-browser.test.js",
+          "test": "refused by the policy: Chrome is told to decline that request, and the task fails as not authorized"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/shared-browser.test.js",
+          "test": "an approval interrupted before Chrome answered is reconciled as not given, then given once"
+        },
+        {
+          "job": "linux",
+          "file": "tests/e2e/browser-parity.test.js",
+          "test": "the same browser command from the desktop and from the side panel runs on one engine with one set of models"
+        },
+        {
+          "job": "macos",
+          "file": "tests/e2e/browser-parity.test.js",
+          "test": "the same browser command from the desktop and from the side panel runs on one engine with one set of models"
+        },
+        {
+          "job": "linux",
+          "file": "tests/extension/shared-engine.test.js",
+          "test": "a task from the app closes the tabs it opened when it ends; the owner's tab, keep_tabs and side-panel tasks keep theirs"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/shared-browser.test.js",
+          "test": "keep_tabs reaches the engine only when the task asks for it"
+        },
+        {
+          "job": "linux",
+          "file": "tests/e2e/app-chrome.test.js",
+          "test": "Connect Chrome from the app, then a command runs in the owner's signed-in Chrome"
+        }
+      ]
+    },
+    {
+      "id": "R4",
+      "title": "18.1: one model policy: the extension plans with the app's router (keys, fallback order, breakers, spending limit) and keeps an owner's own choice",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/unit/routing.test.js",
+          "test": "the models endpoint serves only the Chrome bridge, and answers failures with their kind and advice"
+        },
+        {
+          "job": "linux",
+          "file": "tests/extension/shared-engine.test.js",
+          "test": "whose models: tasks from the app always use the app's; a model picked in the extension stays the owner's"
+        },
+        {
+          "job": "linux",
+          "file": "tests/extension/shared-engine.test.js",
+          "test": "a step planned with the app's models says which model answered; the app is told the task and purpose"
+        },
+        {
+          "job": "linux",
+          "file": "tests/extension/shared-engine.test.js",
+          "test": "the app's failure keeps its kind: an overload is transient, an exhausted budget is final"
+        },
+        {
+          "job": "linux",
+          "file": "tests/extension/shared-engine.test.js",
+          "test": "the app unreachable: a task from the app waits for it; a task started here falls back to the extension's own key"
+        },
+        {
+          "job": "linux",
+          "file": "tests/e2e/browser-parity.test.js",
+          "test": "the same browser command from the desktop and from the side panel runs on one engine with one set of models"
+        }
+      ]
+    },
+    {
+      "id": "R5",
+      "title": "18.1: accurate statuses: a provider overload is retried in place and shown as Retrying with its countdown; waits say for what; a final failure says why and what to do; nothing is left In progress",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/unit/routing.test.js",
+          "test": "task status never hides a retry or a wait behind \"In progress\""
+        },
+        {
+          "job": "linux",
+          "file": "tests/extension/shared-engine.test.js",
+          "test": "the extension's own provider overloaded (the v18.0 failure): a typed, transient error"
+        },
+        {
+          "job": "linux",
+          "file": "tests/extension/shared-engine.test.js",
+          "test": "an overloaded provider is retried in place: the task says Retrying with its countdown, and stopping ends the wait"
+        },
+        {
+          "job": "linux",
+          "file": "tests/extension/shared-engine.test.js",
+          "test": "after the last retry, or on a failure that will not pass by itself, the task fails with the reason and what to do"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/shared-browser.test.js",
+          "test": "failures keep their kind for the app's recovery; stopped and reset runs are not retried; cancelling stops Chrome too"
+        },
+        {
+          "job": "linux",
+          "file": "tests/e2e/browser-parity.test.js",
+          "test": "the same browser command from the desktop and from the side panel runs on one engine with one set of models"
+        }
+      ]
+    },
+    {
+      "id": "R6",
+      "title": "18.1: live progress in both interfaces: phase, step, the model and a retry, as the engine reports them",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/unit/shared-browser.test.js",
+          "test": "a task runs on the engine: live progress with the controlled tab and a provider retry, then a verified result"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/shared-browser.test.js",
+          "test": "a run its completion check did not confirm is returned unverified; a watch keeps going"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/shared-browser.test.js",
+          "test": "Chrome goes away mid-task: the task waits for it (freeing its slot), then follows the same run"
+        },
+        {
+          "job": "linux",
+          "file": "tests/e2e/browser-parity.test.js",
+          "test": "the same browser command from the desktop and from the side panel runs on one engine with one set of models"
+        }
+      ]
+    },
+    {
+      "id": "R7",
+      "title": "18.1: one task history: tasks from both interfaces are kept by the extension's engine, and an app task is found again by its id",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/extension/shared-engine.test.js",
+          "test": "a finished task from the app stays findable by its core task id in the extension's history"
+        },
+        {
+          "job": "linux",
+          "file": "tests/e2e/browser-parity.test.js",
+          "test": "the same browser command from the desktop and from the side panel runs on one engine with one set of models"
+        }
+      ]
+    },
+    {
+      "id": "R8",
+      "title": "18.1: the tab an agent controls is shown in the app and in the side panel",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/unit/shared-browser.test.js",
+          "test": "a task runs on the engine: live progress with the controlled tab and a provider retry, then a verified result"
+        },
+        {
+          "job": "linux",
+          "file": "tests/e2e/browser-parity.test.js",
+          "test": "the same browser command from the desktop and from the side panel runs on one engine with one set of models"
+        }
+      ]
+    },
+    {
+      "id": "R9",
+      "title": "18.1: the same browser command submitted through both interfaces runs on one engine with one set of models and reaches the same verified outcome",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/e2e/browser-parity.test.js",
+          "test": "the same browser command from the desktop and from the side panel runs on one engine with one set of models"
+        },
+        {
+          "job": "macos",
+          "file": "tests/e2e/browser-parity.test.js",
+          "test": "the same browser command from the desktop and from the side panel runs on one engine with one set of models"
+        }
+      ]
+    },
+    {
+      "id": "R10",
+      "title": "18.1: a task from the app uses only sites allowed for the app and has every consequential action authorized by the daemon; the side panel cannot approve it; a game move counts only by what the page shows",
+      "evidence": [
+        {
+          "job": "linux",
+          "file": "tests/unit/routing.test.js",
+          "test": "consequences: one set of rules for the app and the extension"
+        },
+        {
+          "job": "linux",
+          "file": "tests/extension/shared-engine.test.js",
+          "test": "sites: a task from the app uses only sites the owner allowed for the app, and waits to be allowed"
+        },
+        {
+          "job": "linux",
+          "file": "tests/extension/shared-engine.test.js",
+          "test": "approvals: the app decides every consequential action of its tasks, by the shared rules; the side panel cannot approve them"
+        },
+        {
+          "job": "linux",
+          "file": "tests/unit/shared-browser.test.js",
+          "test": "a site the app may not use: the task waits for the owner, naming it, and carries on once allowed"
+        },
+        {
+          "job": "linux",
+          "file": "tests/e2e/browser-parity.test.js",
+          "test": "the same browser command from the desktop and from the side panel runs on one engine with one set of models"
+        }
+      ]
     }
   ],
   "faults": [

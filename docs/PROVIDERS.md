@@ -79,6 +79,32 @@ The Providers cards in Connections and the Health Center show, per provider: whe
 present and accepted, which models were found, the last error in plain words, and the action that
 fixes it.
 
+## The Chrome extension uses the same models (18.1)
+
+When the extension is connected to the app, its browser engine plans each step through the app's
+`models` endpoint (`apps/core/modelEndpoint.js`), served by the agent host and callable only by the
+Chrome native host. A browser task therefore gets the same keys (from the keychain; the extension
+never sees them), the same fallback order, circuit breakers, spending limit and data boundary
+whether it was started in the app or in the side panel.
+
+- **Tasks from the app** always use the app's models. If the app cannot be reached, the step waits
+  and is retried; the extension's own key is never used for them.
+- **Side-panel tasks** use the app's models too, unless you chose otherwise in the extension's
+  settings: a model you picked there, your own backend, or an OpenAI-compatible server stay yours.
+  The built-in default model is not counted as a choice. When the app is closed, or has no model
+  that can take the request, the extension's own key is used, when one is set, as before 18.1.
+
+A failure keeps its kind across the bridge. The engine handles it the same way in both interfaces:
+
+- An **overloaded, rate-limited or unreachable** provider (and a server error or timeout) is retried
+  in place: 2, 5, 10, 20, 30 and 60 seconds apart, or after the provider's own Retry-After when that
+  is longer, up to two minutes. Meanwhile the task shows **Retrying**, the provider and model, and
+  when it tries next. Pausing or stopping the task ends the wait at once.
+- After the sixth retry, or at once for a refused key, a used-up quota or budget, no usable model,
+  or a content-policy refusal, the task fails, and says why and what to do. A task from the app then
+  goes back to the app's own recovery (`apps/core/recovery.js`), which may queue it again later. The
+  task then shows **Retrying** with the time of the next try, never a stale **In progress**.
+
 ## Gemini
 
 v18 fixes two Gemini-specific problems: the default model was a hard-coded `gemini-2.5-pro`, which

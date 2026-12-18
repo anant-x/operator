@@ -67,6 +67,38 @@ a message is not sent twice; Operator checks what actually happened, or asks you
 result was confirmed are not repeated when the task continues. `tests/e2e/chrome-restart.test.js`
 restarts a real Chromium mid-task and checks this.
 
+## One engine for the app and the side panel (18.1)
+
+From 18.1, a browser task from the app (the command center, an automation, a task another agent
+creates) runs on the extension's own engine, the agents the side panel runs. The app's browser
+worker (`apps/core/sharedBrowser.js`) starts the task in Chrome with `agent.start` and follows it
+with `agent.get`. It shows the engine's progress in the app: phase, step, the tab it controls, the
+model that answered, and a provider retry with its countdown. It cancels the run in Chrome when the
+task is cancelled in the app. The extension reports the `agent` capability in its status; an
+extension from before 18.1 does not, and the app's own Chrome agent (`apps/core/chromeAgent.js`)
+runs the task as in 17.1.
+
+What a task from the app keeps, whichever engine runs it:
+
+- **Allowed sites only.** The engine checks the page with the bridge before it reads it and before
+  it navigates. On a site you have not allowed for the app it stops and asks you to allow it, in the
+  app (the task shows **Needs a site** with an **Allow** button) or in the side panel. It carries on
+  once you do. The tab's address and title are not sent to the app for a site it may not use.
+- **The app's approval rules.** Whether an action is consequential is decided from the page by the
+  same rules the app's agents use (`packages/routing/consequence.js`, copied into the extension). A
+  consequential action waits for the app: the daemon's policy decides (a standing rule, or you in
+  the app), the decision and the action are journaled once, and only then is Chrome told to act. The
+  approval names that exact request; one asked again after the page changed has a new id, so an
+  earlier decision never approves it. You can decline from the side panel; you cannot approve there.
+  The extension's own policy still applies on top.
+- **The app's models.** The engine plans through the app's `models` endpoint, which only the native
+  host may call (see [AI providers](PROVIDERS.md)).
+- **One history.** The run is kept in the extension's task history with the app's task id, and a
+  retry in the app continues the same conversation in Chrome.
+
+If Chrome disconnects during a task, the app waits for it to come back, freeing the task's slot, and
+then follows the same run; it does not start it twice.
+
 ## Limits
 
 - **Developer mode.** Chrome may show a banner about extensions in Developer mode, and if
