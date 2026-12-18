@@ -437,13 +437,17 @@ test('a tampered archive, a manifest signed by another key and a replayed manife
 });
 
 test('macOS: an update signed by another identity, or changed after signing, is refused', { skip: MAC ? skip : 'macOS code signing', timeout: 240000 }, async (t) => {
-  for (const [opts, error] of [[{ foreign: [101] }, /signed by a different identity/], [{ tampered: [101] }, /code signature is invalid/]]) {
+  for (const [opts, error, code] of [[{ foreign: [101] }, /signed by a different identity/, 'identity_mismatch'], [{ tampered: [101] }, /code signature is invalid/, 'signature_invalid']]) {
     const s = await scenario(t, { publish: [101], ...opts });
     if (!s) return;
     await s.updater.init();
     const st = await s.updater.check({ manual: true });
-    assert.equal(st.state, 'error');
-    assert.match(st.error, error);
+    // A signature failure is permanent (confirmed on a fresh unpack): this release is shown as
+    // blocked, with the reason, never as up to date, and Retry Update cannot unblock it.
+    assert.equal(st.state, 'blocked', st.error);
+    assert.equal(st.blocked.code, code);
+    assert.equal(st.blocked.can_retry, false);
+    assert.match(st.blocked.reason, error);
     assert.equal((await s.installed()).build, 100);
     assert.ok(readFileSync(s.paths.bad, 'utf8').split('\n').includes('101'));
   }
