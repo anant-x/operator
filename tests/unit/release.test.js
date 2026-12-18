@@ -92,7 +92,10 @@ test('the release workflow publishes only after the full test suite passes', () 
   assert.match(job('package'), /needs: \[plan, verify\]/);
   assert.match(job('mac'), /needs: \[plan, verify\]/);
   assert.match(job('publish'), /needs: \[plan, package, mac\]/);
-  assert.match(job('feed'), /needs: \[plan, publish\]/);
+  // The exact published macOS archive is downloaded and checked on a Mac before the feed offers it (18.0.1).
+  assert.match(job('published'), /needs: \[plan, publish\]\n {4}runs-on: macos-latest/);
+  assert.match(job('published'), /check-published-mac\.mjs[\s\S]*--release-url[\s\S]*--sha256[\s\S]*--build/);
+  assert.match(job('feed'), /needs: \[plan, publish, published\]/);
   assert.doesNotMatch(wf, /OPERATOR_UPDATE_PRIVATE_KEY:\s*\$\{\{ vars\./, 'the private key is a secret, never a variable');
   assert.match(job('plan'), /name: Check release signing[\s\S]*manifest\.js check/, 'signing is checked before anything is built');
   const verify = readFileSync(new URL('../../.github/workflows/verify.yml', import.meta.url), 'utf8');

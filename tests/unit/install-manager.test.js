@@ -198,3 +198,110 @@ test('a damaged copy and a stale record are reported', async (t) => {
   assert.equal(a.problems.find((p) => p.id === 'stale_record').repair.automatic, true);
   assert.equal(a.canonical, installed, 'falls back to Applications when the record is stale');
 });
+
+// ---- 18.0.1: App Translocation, from the mount table ---------------------------------------------
+
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { openAfterExit, translocationMounts, translocationOriginal } from '../../apps/desktop/install/manager.js';
+
+/** The manager's commands, with `/sbin/mount` answering as macOS does for a translocated app. */
+const withMounts = (text) => { const real = promisify(execFile); return (cmd, args, o) => (cmd === '/sbin/mount' ? Promise.resolve({ stdout: text, stderr: '' }) : real(cmd, args, o)); };
+const mountLine = (source, mountpoint) => `${source} on ${mountpoint} (nullfs, local, nodev, nosuid, read-only, nobrowse, mounted by mira)`;
+
+test('the original of a translocated app is read from the mount table', () => {
+  const text = [
+    '/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)',
+    mountLine('/Users/mira/Downloads/Operator.app', '/private/var/folders/xy/abc/T/AppTranslocation/0A1B2C3D'),
+    mountLine('/Users/mira/Downloads/Other', '/private/var/folders/xy/abc/T/AppTranslocation/9F9F'),
+  ].join('\n');
+  const mounts = translocationMounts(text);
+  assert.equal(mounts.length, 2);
+  // The app path macOS runs (with or without /private), and the folder form of the mount.
+  assert.equal(translocationOriginal('/private/var/folders/xy/abc/T/AppTranslocation/0A1B2C3D/d/Operator.app', mounts), '/Users/mira/Downloads/Operator.app');
+  assert.equal(translocationOriginal('/var/folders/xy/abc/T/AppTranslocation/0A1B2C3D/d/Operator.app', mounts), '/Users/mira/Downloads/Operator.app');
+  assert.equal(translocationOriginal('/private/var/folders/xy/abc/T/AppTranslocation/9F9F/d/Operator.app', mounts), '/Users/mira/Downloads/Other/Operator.app');
+  assert.equal(translocationOriginal('/Applications/Operator.app', mounts), null);
+  assert.equal(translocationOriginal('/private/var/folders/xy/abc/T/AppTranslocation/0A1B2C3D9/d/Operator.app', mounts), null, 'a mount point is matched whole');
+});
+
+test('a translocated copy whose original was moved to Applications offers to switch to it (no second problem)', async (t) => {
+  const w = world(t);
+  const installed = w.app(w.roots.applications, 'Operator.app', '18.0.1', 97);
+  const tdir = join(w.base, 'private/var/folders/xy/T/AppTranslocation/0A1B2C/d');
+  mkdirSync(tdir, { recursive: true });
+  const translocated = w.app(tdir, 'Operator.app', '18.0.1', 97);
+  // macOS made it from Downloads; the owner has since moved that copy to Applications in Finder.
+  const m = w.manager(translocated, { exec: withMounts(mountLine(join(w.roots.downloads, 'Operator.app'), join(w.base, 'private/var/folders/xy/T/AppTranslocation/0A1B2C'))) });
+  const a = await m.assess();
+  const p = a.problems.find((x) => x.id === 'translocated');
+  assert.equal(p.code, 'translocated_moved');
+  assert.equal(p.repair.id, 'open_canonical');
+  assert.equal(p.repair.target, installed);
+  assert.equal(p.repair.label, 'Switch to the installed Operator');
+  assert.ok(p.evidence.some((e) => /no longer there: it was moved/.test(e)), p.evidence.join('\n'));
+  assert.equal(a.problems.filter((x) => x.id === 'not_canonical').length, 0, 'one problem, one repair');
+  assert.equal(a.mayOwn, false, 'the temporary copy leaves the core and the updates to the installed one');
+  const r = await m.writeRecord({ copies: a.copies });
+  assert.equal(r.written, false);
+  assert.equal(existsSync(join(w.home, '.operator/install/current.json')), false, 'the temporary path is never recorded');
+});
+
+test('an Applications copy that macOS still translocates is explained, with Finder as the fix and nothing changed', async (t) => {
+  const w = world(t);
+  const installed = w.app(w.roots.applications, 'Operator.app', '18.0.1', 97);
+  const tdir = join(w.base, 'private/var/folders/xy/T/AppTranslocation/77AA/d');
+  mkdirSync(tdir, { recursive: true });
+  const translocated = w.app(tdir, 'Operator.app', '18.0.1', 97);
+  const m = w.manager(translocated, { exec: withMounts(mountLine(installed, join(w.base, 'private/var/folders/xy/T/AppTranslocation/77AA'))) });
+  const a = await m.assess();
+  const p = a.problems.find((x) => x.id === 'translocated');
+  assert.equal(p.code, 'translocated_installed');
+  assert.equal(p.repair.id, 'reveal');
+  assert.equal(p.repair.target, installed);
+  assert.match(p.owner_action, /In Finder, drag Operator from Applications to the Desktop and back to Applications/);
+  assert.doesNotMatch(JSON.stringify(a.problems), /xattr|quarantine -d|spctl|--remove/i, 'no advice to switch off a macOS check');
+  // It is the installed copy run from a temporary path: no "switch to" itself, and it owns the core.
+  assert.equal(a.problems.filter((x) => x.id === 'not_canonical' || x.repair?.id === 'open_canonical').length, 0);
+  assert.equal(a.mayOwn, true);
+  // The record names the real copy, not the temporary path.
+  const r = await m.writeRecord({ copies: a.copies });
+  assert.equal(r.written, true);
+  assert.equal(r.record.app, installed);
+});
+
+test('a translocated copy from Downloads (not moved yet) points at its original in Finder', async (t) => {
+  const w = world(t);
+  const original = w.app(join(w.home, 'Desktop'), 'Operator.app', '18.0.1', 97);
+  const tdir = join(w.base, 'private/var/folders/xy/T/AppTranslocation/55BB/d');
+  mkdirSync(tdir, { recursive: true });
+  const translocated = w.app(tdir, 'Operator.app', '18.0.1', 97);
+  const m = w.manager(translocated, { exec: withMounts(mountLine(original, join(w.base, 'private/var/folders/xy/T/AppTranslocation/55BB'))) });
+  const p = (await m.assess()).problems.find((x) => x.id === 'translocated');
+  assert.equal(p.code, 'translocated');
+  assert.equal(p.repair.target, original, 'found from the mount table, not only in Downloads');
+  assert.match(p.owner_action, /drag Operator from .*Desktop to Applications in Finder/);
+});
+
+test('switching copies opens the installed one only after this app has exited', async (t) => {
+  const base = mkdtempSync('/tmp/opi-');
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const opened = join(base, 'opened');
+  const fakeOpen = join(base, 'open');
+  writeFileSync(fakeOpen, `#!/bin/sh\necho "$1" > "${opened}"\n`, { mode: 0o755 });
+  const app = spawn('sleep', ['30'], { stdio: 'ignore' });
+  t.after(() => { try { app.kill('SIGKILL'); } catch { /* gone */ } });
+  await openAfterExit('/Applications/Operator.app', app.pid, { open: fakeOpen });
+  await sleep(1200);
+  assert.equal(existsSync(opened), false, 'nothing is opened while this copy runs');
+  app.kill('SIGTERM');
+  for (let i = 0; i < 50 && !existsSync(opened); i++) await sleep(100);
+  assert.equal(readFileSync(opened, 'utf8').trim(), '/Applications/Operator.app');
+  // A copy that never exits: the switch gives up instead of opening into it.
+  const stuck = spawn('sleep', ['30'], { stdio: 'ignore' });
+  t.after(() => { try { stuck.kill('SIGKILL'); } catch { /* gone */ } });
+  rmSync(opened);
+  await openAfterExit('/Applications/Operator.app', stuck.pid, { open: fakeOpen, waitS: 1 });
+  await sleep(2500);
+  assert.equal(existsSync(opened), false);
+});

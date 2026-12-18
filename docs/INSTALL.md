@@ -27,9 +27,9 @@ start from, and update itself instead of the installed copy. v18 recognises each
 | You open… | What happens |
 |---|---|
 | The copy in Applications | It records itself in `~/.operator/install/current.json` and owns the background service. |
-| A copy in Downloads with the same or an older version | It uses the running service without taking it over, does not update itself, and tells you to use the installed copy (Health Center → **Open the installed Operator**). |
+| A copy in Downloads with the same or an older version | It uses the running service without taking it over, does not update itself, and tells you to use the installed copy (Health Center → **Switch to the installed Operator**). |
 | A copy in Downloads that is newer | It may run the service, and offers **Install this copy in Applications**. The older copy is archived, not deleted. |
-| A copy macOS is running from a temporary location (App Translocation, after opening it straight from Downloads) | It records where the original is and tells you to move it to Applications. It never points Chrome or Open at login at the temporary path. |
+| A copy macOS is running from a temporary location (App Translocation, after opening it straight from Downloads) | It finds the original and says which case it is (below). It never points Chrome or Open at login at the temporary path. |
 | A disk image | It runs, but cannot update itself until it is copied to Applications. |
 
 Operator never deletes an application. An extra copy is **archived**: renamed out of the way to
@@ -37,6 +37,26 @@ Operator never deletes an application. An extra copy is **archived**: renamed ou
 next to it, and unregistered from LaunchServices so macOS and Chrome cannot start it by mistake.
 Archiving needs your confirmation, and a copy that is running must be quit first. To restore one,
 rename it back to `Operator.app` and move it where you want it.
+
+### App Translocation
+
+macOS runs an app you downloaded from a temporary, read-only copy until you move it in Finder.
+Operator cannot update itself there. It reads the original's location from macOS's mount table and
+tells you which case you are in:
+
+| Health says | What it means | What to do |
+|---|---|---|
+| *macOS is running Operator from a temporary copy* | You opened it from Downloads (or another folder) without moving it | Quit Operator from the menu bar, drag it to Applications in Finder, open it from Applications |
+| *Operator is in Applications now, but the copy running is the temporary one* | You moved it, but the temporary copy kept running in the menu bar. Opening the moved copy only brings the running one forward, since one Operator runs at a time | **Switch to the installed Operator**: this copy quits completely, then the installed one opens |
+| *macOS still treats Operator in Applications as just downloaded* | It was put in Applications by something other than Finder (Terminal, a script), so macOS still translocates it | Quit Operator, then in Finder drag Operator from Applications to the Desktop and back, and open it from Applications |
+
+When you open Operator from another place while a copy is running, Operator now notices the launch,
+says which copy is still running, and offers the switch. Before 18.0.1, **Open the installed
+Operator** quit only the app's background part, so the temporary copy kept running.
+
+Operator never removes the quarantine attribute, never turns off Gatekeeper or any other macOS
+check, and never runs anything with administrator rights to work around them. Moving the app in
+Finder is how macOS records that you chose to keep it.
 
 **Open at login** is a LaunchAgent (`~/Library/LaunchAgents/Operator.plist`). If it points at a copy
 that moved or a temporary path, the Health Center repairs it to point at the installed copy.

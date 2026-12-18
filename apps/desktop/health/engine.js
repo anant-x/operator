@@ -29,7 +29,7 @@ export const REPAIRS = Object.freeze({
   'chrome.connect': { component: 'chrome', label: 'Connect Chrome', automatic: false, consequential: false, bulk: false },
   'install.record': { component: 'installation', label: 'Record the current installation', automatic: true, consequential: false, bulk: true },
   'install.launch_agent': { component: 'installation', label: 'Point Open at login at the installed copy', automatic: true, consequential: false, bulk: true },
-  'install.open_canonical': { component: 'installation', label: 'Open the installed Operator', automatic: false, consequential: false, bulk: false },
+  'install.open_canonical': { component: 'installation', label: 'Switch to the installed Operator', automatic: false, consequential: false, bulk: false },
   'install.reveal': { component: 'installation', label: 'Show in Finder', automatic: false, consequential: false, bulk: false },
   'install.install_self': { component: 'installation', label: 'Install this copy in Applications (the older copy is archived)', automatic: false, consequential: true, bulk: false },
   'install.archive': { component: 'installation', label: 'Archive the other copy', automatic: false, consequential: true, bulk: false },
@@ -37,6 +37,8 @@ export const REPAIRS = Object.freeze({
   'providers.discover': { component: 'providers', label: 'Read the providers\' model lists', automatic: true, consequential: false, bulk: true },
   'config.migrate': { component: 'config', label: 'Move model settings into the shared settings', automatic: true, consequential: false, bulk: true },
   'updates.check': { component: 'updates', label: 'Check for updates', automatic: false, consequential: false, bulk: true },
+  'updates.retry': { component: 'updates', label: 'Retry Update', automatic: false, consequential: false, bulk: false },
+  'updates.repair': { component: 'updates', label: 'Repair Updater (clears the updater\'s own leftovers, unblocks a release blocked by a temporary failure, then checks again)', automatic: false, consequential: false, bulk: true },
   'permissions.open': { component: 'permissions', label: 'Open System Settings', automatic: false, consequential: false, bulk: false },
 });
 

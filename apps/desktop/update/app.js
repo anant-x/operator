@@ -35,6 +35,8 @@ export async function createAppUpdater({ env = process.env, core, autopilot = nu
     switch (cmd) {
       case 'update.status': out(line('update', updater.status())); return true;
       case 'update.check': await run(() => updater.check({ manual: true })); return true;
+      case 'update.retry': await run(() => updater.retryUpdate()); return true;
+      case 'update.repair': await run(() => updater.repair()); return true;
       case 'update.install': await run(() => updater.install({ force: true, reason: 'manual' })); return true;
       case 'update.channel': await run(() => updater.setSettings({ channel: arg })); return true;
       case 'update.auto': await run(() => updater.setSettings({ auto: arg === 'on' })); return true;
@@ -49,6 +51,8 @@ export async function createAppUpdater({ env = process.env, core, autopilot = nu
     switch (req.kind) {
       case 'status': return { ...updater.status(), rollback: await updater.rollbackTarget().catch(() => null), history: await updater.history(10) };
       case 'check': return updater.check({ manual: true });
+      case 'retry': return updater.retryUpdate();
+      case 'repair': return updater.repair();
       case 'install': return updater.install({ force: true, reason: 'manual' });
       case 'settings': {
         const patch = {};

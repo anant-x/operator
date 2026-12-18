@@ -49,6 +49,51 @@ export function defaultRoots(home = homedir()) {
   return { applications: '/Applications', userApplications: join(home, 'Applications'), downloads: join(home, 'Downloads'), desktop: join(home, 'Desktop') };
 }
 
+/**
+ * App Translocation mounts from `/sbin/mount` output: macOS runs a quarantined app that the owner
+ * has not moved in Finder from a read-only nullfs mount under .../AppTranslocation/<id>. Each line
+ * reads "<original> on <mount point> (nullfs, ...)"; the original is the app (or its folder) as it
+ * was when macOS mounted it, which may since have been moved.
+ */
+export function translocationMounts(text) {
+  const out = [];
+  for (const line of String(text).split('\n')) {
+    const m = /^(.+?) on (\/.*\/AppTranslocation\/[^ ]+) \((.*)\)\s*$/.exec(line.trim());
+    if (m) out.push({ source: m[1], mountpoint: m[2], options: m[3] });
+  }
+  return out;
+}
+
+const noPrivate = (p) => String(p).replace(/^\/private(?=\/var\/|\/tmp\/)/, '');
+
+/** Where a translocated app really is: its original path from the mount table, or null. */
+export function translocationOriginal(app, mounts) {
+  const p = noPrivate(resolve(app));
+  for (const m of mounts) {
+    const mp = noPrivate(m.mountpoint);
+    if (p !== mp && !p.startsWith(mp + '/')) continue;
+    const rest = p.slice(mp.length).replace(/^\/d(?=\/)/, '');   // .../AppTranslocation/<id>/d/Operator.app
+    if (/\.app$/i.test(m.source) && basename(m.source) === basename(p)) return m.source;
+    return join(m.source, rest.replace(/^\//, '') || basename(p));
+  }
+  return null;
+}
+
+/**
+ * Starts `app` once process `pid` (this Operator) has exited, through LaunchServices as Finder
+ * would. Opening it while this copy still runs would only bring this copy forward again (one
+ * Operator per Mac), so the open waits for the exit; it gives up after a minute rather than open
+ * a copy into a running one. Nothing about macOS's checks of the opened app is changed.
+ */
+export function openAfterExit(app, pid, { spawnFn = null, waitS = 60, open = '/usr/bin/open' } = {}) {
+  const script = 'i=0; while kill -0 "$1" 2>/dev/null; do i=$((i+1)); [ "$i" -ge "$3" ] && exit 1; sleep 0.1; done; sleep 0.5; exec "$4" "$2"';
+  return import('node:child_process').then(({ spawn }) => {
+    const child = (spawnFn || spawn)('/bin/sh', ['-c', script, 'operator-handover', String(pid), app, String(waitS * 10), open], { detached: true, stdio: 'ignore' });
+    child.unref?.();
+    return { pid: child.pid ?? null };
+  });
+}
+
 /** Classifies a process command line that runs from an app bundle, or null. */
 export function classifyProcess(args) {
   const m = /^(.*?\.app)\/Contents\/(MacOS\/[^/\s]+|Helpers\/node|Helpers\/operatord)(?=\s|$)(.*)$/.exec(args);
@@ -176,6 +221,20 @@ export class InstallManager {
     return { file, exists: true, args, app, ok: !problem, problem };
   }
 
+  /**
+   * For a translocated copy: the original it was made from (from the mount table), whether that
+   * is still there, and where it is. Null when this is not a translocated path or macOS says nothing.
+   */
+  async translocationOrigin(app = this.self) {
+    if (!app || this.where(app) !== 'translocated') return null;
+    let text = '';
+    try { ({ stdout: text } = await this.exec('/sbin/mount', [], { timeout: 5000 })); } catch { return null; }
+    const original = translocationOriginal(app, translocationMounts(text));
+    if (!original) return null;
+    const there = await this.bundle(original);
+    return { original, exists: Boolean(there), location: this.where(original), build: there?.build ?? null, version: there?.version ?? null };
+  }
+
   /** Whether this process runs under Rosetta on Apple silicon. */
   async translated() {
     if (this.platform !== 'darwin') return false;
@@ -210,23 +269,50 @@ export class InstallManager {
     const add = (p) => problems.push({ severity: 'warning', automatic: false, consequential: false, ...p });
     const runningOf = (path) => instances.filter((i) => i.app === path && i.role !== 'daemon');
 
+    let handled = false, isInstalledCopy = false;
     if (self && self.location === 'translocated') {
-      const original = copies.find((c) => c.location === 'downloads' && c.version === self.version && c.build === self.build);
-      add({ id: 'translocated', severity: 'error', summary: 'macOS is running Operator from a temporary copy, so updates, the Chrome connection and Open at login cannot point at it.',
-        evidence: [`running from ${self.path}`], owner_action: 'Quit Operator, drag it from Downloads to Applications in Finder, then open it from Applications.',
-        repair: { id: 'reveal', label: 'Show in Finder', target: original?.path || this.roots.downloads, automatic: false, consequential: false } });
+      // macOS runs a quarantined app the owner has not moved in Finder from a temporary read-only
+      // copy. Operator never changes the quarantine or any other macOS check: it says which case
+      // this is and what fixes it, and can restart from the installed copy once there is one.
+      const origin = await this.translocationOrigin(self.path);
+      const evidence = [`running from ${self.path}`, ...(origin ? [`macOS made it from ${origin.original}${origin.exists ? '' : ' (no longer there: it was moved)'}`] : [])];
+      const installedOk = canon && canon.path !== self.path && (!self.version || !isNewer(self.version, self.build, canon.version, canon.build));
+      if (origin && CANONICAL_LOCATIONS.has(origin.location) && origin.exists && (!canon || canon.path === resolve(origin.original))) {
+        // The copy in Applications itself is the one macOS translocates: it was put there by
+        // something other than Finder (Terminal, a script, an installer), so macOS still treats
+        // it as just downloaded.
+        add({ id: 'translocated', code: 'translocated_installed', severity: 'error',
+          summary: 'macOS still treats Operator in Applications as just downloaded, so it runs a temporary copy of it and updates cannot be installed.',
+          evidence, owner_action: 'Quit Operator from the menu bar. In Finder, drag Operator from Applications to the Desktop and back to Applications, then open it from Applications. Moving it in Finder is how macOS records that you chose to keep it; Operator never changes that itself.',
+          repair: { id: 'reveal', label: 'Show in Finder', target: origin.original, automatic: false, consequential: false } });
+        // It is the installed copy, run from a temporary path: it owns the core and records the real path.
+        isInstalledCopy = true;
+      } else if (installedOk) {
+        // Already moved to Applications (or installed there): this temporary copy kept running.
+        add({ id: 'translocated', code: 'translocated_moved', severity: 'error',
+          summary: `Operator ${canon.version} is in ${dirname(canon.path)}, but the copy running is the temporary one macOS made before it was moved there.`,
+          evidence: [...evidence, `installed: ${canon.path} (${canon.version}, build ${canon.build})`],
+          owner_action: 'Switch to the installed Operator: this copy quits and the installed one opens. If this copy comes back, quit it from the menu bar and open Operator from Applications in Finder.',
+          repair: { id: 'open_canonical', label: 'Switch to the installed Operator', target: canon.path, automatic: false, consequential: false } });
+        handled = true;
+      } else {
+        const original = origin?.exists ? origin.original : copies.find((c) => c.location === 'downloads' && c.version === self.version && c.build === self.build)?.path;
+        add({ id: 'translocated', code: 'translocated', severity: 'error', summary: 'macOS is running Operator from a temporary copy, so updates, the Chrome connection and Open at login cannot point at it.',
+          evidence, owner_action: `Quit Operator from the menu bar, drag Operator${original ? ` from ${dirname(original)}` : ''} to Applications in Finder, then open it from Applications.`,
+          repair: { id: 'reveal', label: 'Show in Finder', target: original || this.roots.downloads, automatic: false, consequential: false } });
+      }
     } else if (self && self.location === 'disk_image') {
       add({ id: 'disk_image', severity: 'error', summary: 'Operator is running from the disk image.', evidence: [`running from ${self.path}`],
         owner_action: 'Drag Operator to Applications, eject the disk image, and open Operator from Applications.' });
     }
     let mayOwn = true;
-    if (self && !CANONICAL_LOCATIONS.has(self.location) && canon && canon.path !== self.path) {
+    if (self && !isInstalledCopy && !CANONICAL_LOCATIONS.has(self.location) && canon && canon.path !== self.path) {
       if (!self.version || !isNewer(self.version, self.build, canon.version, canon.build)) {
         mayOwn = false;
-        add({ id: 'not_canonical', severity: 'error', summary: `This is a copy of Operator in ${self.location.replace('_', ' ')}; Operator ${canon.version} is installed in ${dirname(canon.path)}.`,
+        if (!handled) add({ id: 'not_canonical', severity: 'error', summary: `This is a copy of Operator in ${self.location.replace('_', ' ')}; Operator ${canon.version} is installed in ${dirname(canon.path)}.`,
           evidence: [`this copy: ${self.path} (${self.version ?? '?'}, build ${self.build ?? '?'})`, `installed: ${canon.path} (${canon.version}, build ${canon.build})`],
           owner_action: 'Use the installed Operator. This copy can be archived once it is closed.',
-          repair: { id: 'open_canonical', label: 'Open the installed Operator', target: canon.path, automatic: false, consequential: false } });
+          repair: { id: 'open_canonical', label: 'Switch to the installed Operator', target: canon.path, automatic: false, consequential: false } });
       } else if (!TEMPORARY.has(self.location)) {
         add({ id: 'newer_than_installed', summary: `This copy (${self.version}) is newer than the installed Operator ${canon.version} in ${dirname(canon.path)}.`,
           evidence: [`this copy: ${self.path}`, `installed: ${canon.path}`],
@@ -290,7 +376,9 @@ export class InstallManager {
     if (!target) return { written: false, reason: 'this copy is not a valid Operator bundle' };
     const launchedFrom = target.location;
     if (TEMPORARY.has(target.location)) {
-      const original = copies.find((c) => c.location === 'downloads' && c.version === target.version && c.build === target.build);
+      const origin = target.location === 'translocated' ? await this.translocationOrigin(this.self) : null;
+      const fromMount = origin?.exists && origin.build === target.build ? await this.bundle(origin.original) : null;
+      const original = fromMount || copies.find((c) => c.location === 'downloads' && c.version === target.version && c.build === target.build);
       if (!original) return { written: false, reason: `running from a ${target.location.replace('_', ' ')} path` };
       target = original;
     }

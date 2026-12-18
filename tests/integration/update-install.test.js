@@ -240,10 +240,14 @@ test('a new version that fails its health checks is rolled back and the database
   assert.equal((await core.owner.call('health')).build, '100');
   assert.equal((await core.owner.call('task.get', { id })).goal, 'must survive the rollback');
 
-  // 102 is not offered again.
+  // 102 is not offered again, and Operator says it is blocked and why, never "up to date" (18.0.1).
   const again = new Updater({ app: s.app, env: s.appEnv, core: () => core, idleMs: async () => null });
   await again.init();
-  assert.equal((await again.check({ manual: true })).state, 'up_to_date');
+  const later = await again.check({ manual: true });
+  assert.equal(later.state, 'blocked');
+  assert.equal(later.blocked.build, 102);
+  assert.equal(later.blocked.can_retry, false);
+  assert.match(later.blocked.reason, /failed its checks after installing/);
 });
 
 test('a new version that crashes on launch is rolled back when its checks never arrive', { skip, timeout: 240000 }, async (t) => {
@@ -347,8 +351,10 @@ test('low disk space: nothing is downloaded, nothing is stopped, and the update 
   await s.updater.init();
   await s.updater.setSettings({ auto: false });
   let st = await s.updater.check({ manual: true });
-  assert.equal(st.state, 'error');
-  assert.match(st.error, /Not enough free disk space for the update: it needs about .* and 50 MB is free/);
+  // Waiting for room, not failed: the release is fine and freeing space is the fix (18.0.1).
+  assert.equal(st.state, 'waiting');
+  assert.match(st.waiting, /Not enough free disk space for the update: it needs about .* and 50 MB is free/);
+  assert.equal(st.blocked, null);
   assert.equal(s.feed.requests.filter((r) => r.url.startsWith('/download/')).length, 0, 'not a byte downloaded');
   assert.ok(!existsSync(s.paths.bad) || !readFileSync(s.paths.bad, 'utf8').includes('101'), 'the build is not blamed');
   assert.equal(checkUpdates(st).issues[0].code, 'updates.disk');
@@ -381,8 +387,12 @@ test('an update whose migration fails on a copy of the data is never installed',
   const before = readFileSync(s.db);
   await s.updater.init();
   const st = await s.updater.check({ manual: true });
-  assert.equal(st.state, 'error');
-  assert.match(st.error, new RegExp(`migration fails on a copy of your data: .*migration ${baseSchema(s.v[100]) + 1} failed`));
+  // A migration that runs and fails is a verdict on the release: blocked for good, and said so.
+  assert.equal(st.state, 'blocked');
+  assert.equal(st.blocked.build, 102);
+  assert.equal(st.blocked.code, 'migration_failed');
+  assert.equal(st.blocked.can_retry, false);
+  assert.match(st.blocked.reason, new RegExp(`migration fails on a copy of your data: .*migration ${baseSchema(s.v[100]) + 1} failed`));
   assert.equal((await s.installed()).build, 100);
   assert.deepEqual(readFileSync(s.db), before, 'the live database was not touched');
   assert.equal(schemaOf(s.v[100], s.db).user_version, baseSchema(s.v[100]));
@@ -427,13 +437,17 @@ test('a tampered archive, a manifest signed by another key and a replayed manife
 });
 
 test('macOS: an update signed by another identity, or changed after signing, is refused', { skip: MAC ? skip : 'macOS code signing', timeout: 240000 }, async (t) => {
-  for (const [opts, error] of [[{ foreign: [101] }, /signed by a different identity/], [{ tampered: [101] }, /code signature is invalid/]]) {
+  for (const [opts, error, code] of [[{ foreign: [101] }, /signed by a different identity/, 'identity_mismatch'], [{ tampered: [101] }, /code signature is invalid/, 'signature_invalid']]) {
     const s = await scenario(t, { publish: [101], ...opts });
     if (!s) return;
     await s.updater.init();
     const st = await s.updater.check({ manual: true });
-    assert.equal(st.state, 'error');
-    assert.match(st.error, error);
+    // A signature failure is permanent (confirmed on a fresh unpack): this release is shown as
+    // blocked, with the reason, never as up to date, and Retry Update cannot unblock it.
+    assert.equal(st.state, 'blocked', st.error);
+    assert.equal(st.blocked.code, code);
+    assert.equal(st.blocked.can_retry, false);
+    assert.match(st.blocked.reason, error);
     assert.equal((await s.installed()).build, 100);
     assert.ok(readFileSync(s.paths.bad, 'utf8').split('\n').includes('101'));
   }

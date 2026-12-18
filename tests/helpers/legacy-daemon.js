@@ -17,6 +17,7 @@ export const RELEASED = [
   { version: '16.0.0', ref: '9a5e79b', build: 64 },
   { version: '17.0.0', ref: '7682551', build: 86 },
   { version: '17.1.0', ref: 'fcddc2d', build: 95 },
+  { version: '18.0.0', ref: '2a00cb3', build: 96 },
 ];
 
 const cacheDir = () => process.env.OPERATOR_LEGACY_DIR || join(homedir(), '.cache/operator-legacy');

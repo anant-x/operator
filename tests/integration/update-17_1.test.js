@@ -163,3 +163,110 @@ test('an installed 17.1 updates itself to v18 with its own signed updater, v18 c
   const facts = await again.owner.call('memory.search', { query: 'library open' });
   assert.ok((Array.isArray(facts) ? facts : facts.results || facts.items || []).some((h) => String(h.content || h.memory?.content || '').includes('until 9 pm')), 'what was learned under v18 is kept');
 });
+
+// The owner's case (18.0.1): the installed Operator (17.1 build 95, or 18.0.0 build 96) blocked the
+// next release for good after its ditto step failed, then said "up to date". Its code cannot be
+// changed on that Mac, so the fix must arrive through it. With its own shipped code it is shown to
+// do exactly that; then the fixed release (a new build, so not on its blocked list) is published,
+// and that same installed code downloads, verifies and installs it, and 18.0.1 commits.
+for (const [installedVersion, installedBuild] of [['17.1.0', 95], ['18.0.0', 96]]) test(`an installed ${installedVersion} that blocked the next release after a failed unpack updates itself to 18.0.1, with the data kept`, { skip: unavailable, timeout: 600000 }, async (t) => {
+  const src = legacySource(installedVersion);
+  const oldCore = legacyDaemon(installedVersion);
+  const newCore = daemonVariant({ version: '18.0.0', build: 200 });
+  assert.ok(src && oldCore && newCore, `the ${installedVersion} sources and both cores`);
+  const { Updater: Updater171 } = await import(pathToFileURL(join(src, 'apps/desktop/update/updater.js')).href);
+  const { startCore: startCore171 } = await import(pathToFileURL(join(src, 'apps/core/launch.js')).href);
+  const root = mkdtempSync('/tmp/opu171b-');
+  const home = join(root, 'h');
+  const out = join(root, 'out');
+  mkdirSync(out, { recursive: true });
+  const feed = await startFeed();
+  t.after(() => feed.close());
+  const identity = MAC ? makeSigningIdentity(mkdtempSync('/tmp/opu171b-id-')) : null;
+  const app = join(root, 'Applications/Operator.app');
+  makeBundle(app, { version: installedVersion, build: installedBuild, daemon: oldCore, publicKey: feed.keys.public, feed: feed.feed });
+  copyFileSync(join(src, 'apps/desktop/update/install.sh'), join(app, 'Contents/Resources/apps/desktop/update/install.sh'));
+  if (MAC) signBundle(app, identity);
+  // The next release (199 here), blocked on this Mac; never downloaded again.
+  const blocked = join(root, 'build-199/Operator.app');
+  makeBundle(blocked, { version: '18.0.0', build: 199, daemon: newCore, publicKey: feed.keys.public, feed: feed.feed });
+  if (MAC) signBundle(blocked, identity);
+  feed.publish({ archive: zipBundle(blocked, join(root, 'Operator-199.zip')), version: '18.0.0', build: 199 });
+
+  const env = { PATH: process.env.PATH, HOME: home, OPERATOR_HOME: join(home, '.operator') };
+  const paths = updatePaths(env);
+  const profile = join(home, '.operator/browser');
+  mkdirSync(profile, { recursive: true });
+  mkdirSync(paths.dir, { recursive: true });
+  writeFileSync(join(home, '.operator/settings.json'), JSON.stringify({ model: 'kept' }));
+  writeFileSync(join(profile, 'Cookies'), 'session=kept');
+  // Exactly what 17.1 and 18.0.0 write after their ditto step fails.
+  writeFileSync(paths.bad, '199\n');
+  writeFileSync(paths.history, JSON.stringify([{ at: new Date(Date.now() - 86400000).toISOString(), event: 'rejected', to: { version: '18.0.0', build: 199 },
+    reason: `Command failed: /usr/bin/ditto -x -k ${paths.downloads}/Operator-199-darwin-arm64.zip ${paths.staged}/199\nditto: ${paths.staged}/199/Operator.app/Contents/Resources/apps: No such file or directory\n` }]));
+
+  const spec = { name: 'agent-host', command: process.execPath, args: [PROBE], env: { PATH: process.env.PATH, HOME: home, PROBE_LOG: join(out, 'probe.log') }, restart: 'always', max_restarts: 10, enabled: true, stop_timeout_ms: 8000 };
+  const cfgFile = join(root, 'app.json');
+  const fake171 = join(src, 'tests/helpers/update-fake-app.js');
+  mkdirSync(join(src, 'tests/helpers'), { recursive: true });
+  copyFileSync(FAKE_APP, fake171);
+  const launch = `if grep -q '<string>${installedVersion}</string>' "${app}/Contents/Info.plist"; then exec "${process.execPath}" "${fake171}" "${cfgFile}"; else exec "${process.execPath}" "${FAKE_APP}" "${cfgFile}"; fi`;
+  writeFileSync(cfgFile, JSON.stringify({ app, out, env, spec, modes: {}, launch, healthTimeoutS: 60, profile }));
+
+  const appEnv = { ...env, OPERATOR_BUNDLED_DAEMON: join(app, 'Contents/Helpers/operatord') };
+  let core = await startCore171({ env: appEnv, spec });
+  assert.equal(core.available, true, core.reason);
+  const pending = await core.owner.call('task.create', { kind: 'note', goal: 'pay the electricity bill' });
+  const appProcess = spawn('sleep', ['600'], { stdio: 'ignore' });
+  const updater = new Updater171({ app, env: appEnv, core: () => core, waitPids: [appProcess.pid], launchCommand: launch, healthTimeoutS: 60, profile, idleMs: async () => null, minUserIdleMs: 0 });
+  updater.extensionId = EXT;
+  updater.on('restart', () => { core?.close(); core = null; appProcess.kill('SIGTERM'); });
+  t.after(async () => {
+    appProcess.kill('SIGKILL');
+    for (const n of readdirSync(out).filter((n) => n.startsWith('pid-'))) { try { process.kill(Number(n.slice(4)), 'SIGKILL'); } catch { /* gone */ } }
+    core?.close();
+    const bundled = join(app, 'Contents/Helpers/operatord');
+    await stopDaemon({ env, paths: daemonPaths(env), ...(existsSync(bundled) ? { binary: bundled } : {}), timeoutMs: 20000 }).catch(() => {});
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await updater.init();
+  // The reported behaviour, in the shipped code: with the next release blocked, it says "up to date".
+  const stuck = await updater.check({ manual: true });
+  assert.equal(stuck.state, 'up_to_date');
+  assert.ok(!feed.requests.some((r) => /199/.test(r.url) && r.url !== '/manifest.json'), 'the blocked build is not downloaded');
+
+  // 18.0.1 is published (a new build, so it is not on the blocked list).
+  const fixed = join(root, 'build-200/Operator.app');
+  makeBundle(fixed, { version: '18.0.1', build: 200, daemon: newCore, publicKey: feed.keys.public, feed: feed.feed });
+  if (MAC) signBundle(fixed, identity);
+  feed.publish({ archive: zipBundle(fixed, join(root, 'Operator-200.zip')), version: '18.0.1', build: 200 });
+  const restarted = new Promise((r) => updater.once('restart', r));
+  let st = await updater.check({ manual: true });
+  // Installed automatically by default once Operator is idle; otherwise Install Now does.
+  assert.ok(['ready', 'installing'].includes(st.state), `${installedVersion} staged 18.0.1: ${st.error || st.state}`);
+  assert.equal(JSON.parse(readFileSync(paths.history, 'utf8')).find((e) => e.event === 'downloaded')?.to?.build, 200);
+  if (st.state === 'ready') st = await updater.install({ force: true });
+  await restarted;
+
+  // 18.0.1 started from the swapped bundle, passed its checks and committed.
+  const report = await until(() => readdirSync(out).filter((n) => n.startsWith('app-200-')).map((n) => JSON.parse(readFileSync(join(out, n), 'utf8')))[0], { timeoutMs: 120000, everyMs: 200, message: '18.0.1 to report' });
+  assert.equal(report.verify, true);
+  assert.equal(report.result.ok, true, JSON.stringify(report.result.checks));
+  await until(() => { try { return readFileSync(join(paths.txn, 'status'), 'utf8').trim() === 'committed'; } catch { return false; } }, { message: 'committed' });
+  const installed = await readBundle(app);
+  assert.deepEqual([installed.version, installed.build], ['18.0.1', 200]);
+
+  // The data, settings and browser profile are there; 18.0.1's updater reports nothing blocked.
+  const v18 = await startCore({ env: { ...env, OPERATOR_BUNDLED_DAEMON: join(app, 'Contents/Helpers/operatord') }, spec });
+  t.after(() => v18.close());
+  assert.equal(v18.available, true, v18.reason);
+  assert.equal((await v18.owner.call('task.get', { id: pending.id })).goal, 'pay the electricity bill');
+  assert.equal(JSON.parse(readFileSync(join(home, '.operator/settings.json'), 'utf8')).model, 'kept');
+  assert.equal(readFileSync(join(profile, 'Cookies'), 'utf8'), 'session=kept');
+  const now = new Updater({ app, env, waitPids: [] });
+  await now.init();
+  const after = await now.check({ manual: true });
+  assert.equal(after.state, 'up_to_date', JSON.stringify(after));
+  assert.equal(after.blocked, null);
+});
