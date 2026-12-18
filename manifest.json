@@ -1,8 +1,31 @@
 {
   "schema": 1,
   "product": "dev.anant-x.operator",
-  "sequence": 4,
+  "sequence": 5,
   "releases": [
+    {
+      "version": "18.0.1",
+      "build": 97,
+      "channel": "stable",
+      "tag": "v18.0.1",
+      "notes": "Operator 18.0.1. Installed copies of Operator update to it automatically.\n\n### Changes\n- Operator 18.0.1: updater reliability hotfix (#14) (b4eb7e1)\n\n[All changes since v18.0.0](https://github.com/anant-x/operator/compare/v18.0.0...v18.0.1)\n",
+      "notes_url": "https://github.com/anant-x/operator/releases/tag/v18.0.1",
+      "published_at": "2026-12-18T04:23:51.314Z",
+      "min_os": "14.0",
+      "assets": {
+        "mac-arm64": {
+          "url": "https://github.com/anant-x/operator/releases/download/v18.0.1/Operator-v18-mac-arm64.zip",
+          "size": 57105066,
+          "sha256": "3cdbda75f9b718b288ae51298b4701f4c8324558a1e6486ada719d5dc0b6b59f",
+          "signature": "CSb2VwJkbYrBBBJzaVNIudUuXZ526uRj0HmUja/D+dqVQDLGFEZH/liJBJeh4/hlp3E85dmJC9cFCuke2A9ZBg=="
+        }
+      },
+      "ci": {
+        "passed": true,
+        "run_id": 50221844493,
+        "run_url": "https://github.com/anant-x/operator/actions/runs/50221844493"
+      }
+    },
     {
       "version": "18.0.0",
       "build": 96,
@@ -96,6 +119,6 @@
       }
     }
   ],
-  "generated_at": "2026-12-17T11:27:48.599Z",
+  "generated_at": "2026-12-18T04:23:51.314Z",
   "key_id": "ab7cf8226a42ce91"
 }
