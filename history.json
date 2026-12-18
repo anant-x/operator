@@ -48,5 +48,15 @@
     "size": 57105066,
     "published_at": "2026-12-18T04:23:51.314Z",
     "run_url": "https://github.com/anant-x/operator/actions/runs/50221844493"
+  },
+  {
+    "version": "18.1.0",
+    "build": 98,
+    "channel": "stable",
+    "tag": "v18.1.0",
+    "sha256": "1df0b2d22444b74a2e27992d3e20f9fe822de5df1287bfbdc347d36a9d181413",
+    "size": 57139897,
+    "published_at": "2026-12-18T10:35:05.483Z",
+    "run_url": "https://github.com/anant-x/operator/actions/runs/50270799262"
   }
 ]

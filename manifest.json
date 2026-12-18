@@ -1,8 +1,31 @@
 {
   "schema": 1,
   "product": "dev.anant-x.operator",
-  "sequence": 5,
+  "sequence": 6,
   "releases": [
+    {
+      "version": "18.1.0",
+      "build": 98,
+      "channel": "stable",
+      "tag": "v18.1.0",
+      "notes": "Operator 18.1.0. Installed copies of Operator update to it automatically.\n\n### Changes\n- Operator 18.1.0: context-aware routing and one browser engine (#15) (39d415a)\n\n[All changes since v18.0.1](https://github.com/anant-x/operator/compare/v18.0.1...v18.1.0)\n",
+      "notes_url": "https://github.com/anant-x/operator/releases/tag/v18.1.0",
+      "published_at": "2026-12-18T10:35:05.483Z",
+      "min_os": "14.0",
+      "assets": {
+        "mac-arm64": {
+          "url": "https://github.com/anant-x/operator/releases/download/v18.1.0/Operator-v18-mac-arm64.zip",
+          "size": 57139897,
+          "sha256": "1df0b2d22444b74a2e27992d3e20f9fe822de5df1287bfbdc347d36a9d181413",
+          "signature": "u2Z411A4uss8l6ARm74AOsUtwAjsRBxs1RRq4T2dnYRSJC+Zmh2BFZOkecwkVTxse4MuWXHNgNfDL9jSOz4ZDQ=="
+        }
+      },
+      "ci": {
+        "passed": true,
+        "run_id": 50270799262,
+        "run_url": "https://github.com/anant-x/operator/actions/runs/50270799262"
+      }
+    },
     {
       "version": "18.0.1",
       "build": 97,
@@ -119,6 +142,6 @@
       }
     }
   ],
-  "generated_at": "2026-12-18T04:23:51.314Z",
+  "generated_at": "2026-12-18T10:35:05.483Z",
   "key_id": "ab7cf8226a42ce91"
 }
