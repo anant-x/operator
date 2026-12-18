@@ -1,6 +1,9 @@
 // Overview: what Operator is doing right now (the orbit), what needs the owner, and what the last
 // day produced, measured. Every figure comes from the daemon or the host's process sampler.
-import { el, fill, btn, chip, row, empty, figure, section, act, when, money, pct, plural, clip, KIND, STATUS_TEXT, STATUS_TONE, spark } from '../ui.js';
+import { el, fill, btn, chip, row, empty, figure, section, act, when, money, pct, plural, clip, KIND, STATUS_TEXT, spark } from '../ui.js';
+import { taskStatus } from '../taskStatus.js';
+
+const hostOf = (o) => { try { return new URL(o).hostname.replace(/^www\./, ''); } catch { return String(o || ''); } };
 import { renderSetup } from '../setup.js';
 
 const DAY = 86_400_000;
@@ -60,11 +63,15 @@ function approvalRow(a, ctx, refresh) {
 }
 
 export function taskRow(t, ctx) {
-  const tone = t.status === 'completed' ? (t.verified === false ? 'wait' : 'ok') : STATUS_TONE[t.status] || '';
-  const label = t.status === 'completed' ? (t.verified === true ? 'Verified' : t.verified === false ? 'Unverified' : 'Done') : STATUS_TEXT[t.status] || t.status;
+  const st = taskStatus(t);
+  // The tab a browser agent controls, which the owner can bring forward; a site it waits for.
+  const live = st.tab || st.site ? el('span', { class: 'task-live' },
+    st.tab ? [`Controlling tab: ${clip(st.tab.title || st.tab.host || `tab ${st.tab.id}`, 60)}${st.tab.host && st.tab.title ? ` (${st.tab.host})` : ''} `,
+      btn('Show tab', () => act(() => ctx.rpc('chrome.showTab', { tab: st.tab.id }), 'Brought the tab forward'), 'ghost small')] : null,
+    st.site ? btn(`Allow ${hostOf(st.site)}`, () => act(() => ctx.rpc('chrome.allowSite', { origin: st.site }), `Agents can use ${hostOf(st.site)} in your Chrome`), 'small') : null) : null;
   return row({
-    lead: chip(label, tone), title: clip(t.goal, 140),
-    sub: [KIND[t.kind] || t.kind, t.waiting_reason || t.error || t.result?.summary || ''].filter(Boolean).join(': ').slice(0, 200),
+    lead: chip(st.label, st.tone), title: clip(t.goal, 140),
+    sub: [[KIND[t.kind] || t.kind, st.detail].filter(Boolean).join(': ').slice(0, 220), live ? [' ', live] : null],
     meta: [when(t.finished_at || t.started_at || t.created_at)],
     onopen: () => ctx.showReceipt(t.id),
     menu: () => [

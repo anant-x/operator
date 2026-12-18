@@ -18,8 +18,10 @@ export { enrichChess, actionSignature, countTrailingUnverifiedSame, compactHisto
  * mixed into this class, so its interface is unchanged.
  */
 export class AgentRunner {
-  constructor({ store, browser, planner, onStateChange, watcher, onTaskFinished }) {
+  constructor({ store, browser, planner, onStateChange, watcher, onTaskFinished, siteGuard = null }) {
     this.onTaskFinished = onTaskFinished || null;
+    /** For tasks started in the Operator app: may the app's agents use this page? (the bridge's site list) */
+    this.siteGuard = siteGuard;
     this.store = store;
     this.browser = browser;
     this.planner = planner;
@@ -83,6 +85,14 @@ export class AgentRunner {
     const task = {
       id: options.remoteTaskId || createId('task'),
       goal: trimmed,
+      // Started in the Operator app (through the bridge) or here. A task from the app uses the app's
+      // models, only sites the owner allowed for the app, and the app's approvals.
+      origin: options.origin === 'operator' ? 'operator' : 'extension',
+      coreTaskId: options.origin === 'operator' && /^[\w-]{1,80}$/.test(String(options.coreTaskId || '')) ? String(options.coreTaskId) : null,
+      route: options.route || null,
+      providerRetries: 0,
+      retry: null,
+      model: null,
       backgroundOnly:Boolean(options.backgroundOnly),
       media: options.media || null,
       chessMatch: match,

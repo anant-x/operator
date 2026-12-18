@@ -24,6 +24,7 @@ import { IntelligenceEngine } from './intelligence/engine.js';
 import { ActionRunner, Credentials } from './actions/index.js';
 import { appNotifier } from './notify.js';
 import { Scheduler } from './scheduler.js';
+import { MODELS_ENDPOINT, modelHandler } from './modelEndpoint.js';
 
 const int = (v, d) => (Number.isFinite(Number(v)) && v !== undefined && v !== '' ? Number(v) : d);
 
@@ -59,12 +60,13 @@ export function watchParent(onGone, { parent, everyMs = 2000, ppid = () => proce
  * @param {any} [o.anthropic]    Anthropic client for computer-use agents (null disables them)
  * @param {any} [o.router]       provider router (built from configured keys when omitted)
  * @param {object} [o.physical]  explicit physical display {driver, opener}, or null for none
+ * @param {boolean} [o.models]   serve the app's models to the Chrome extension (endpoint "models")
  */
 export async function startHost({ env = process.env, home = env.HOME || homedir(), browser = true, desktop = true, tool = true,
   virtualDisplays = int(env.OPERATOR_VIRTUAL_DISPLAYS, 0), browserCapacity = int(env.OPERATOR_BROWSER_AGENTS, 3),
   toolCapacity = int(env.OPERATOR_TOOL_AGENTS, 4), invoke, anthropic, router, physical, launch, settings = {},
   monitorSeconds = int(env.OPERATOR_MONITOR_SECONDS, 5), observer, proactive = env.OPERATOR_PROACTIVE !== '0', proactiveConfig, notify, fetch: fetchImpl,
-  intelligence = env.OPERATOR_INTELLIGENCE !== '0', actions, schedules = env.OPERATOR_SCHEDULES !== '0',
+  intelligence = env.OPERATOR_INTELLIGENCE !== '0', actions, schedules = env.OPERATOR_SCHEDULES !== '0', models = env.OPERATOR_MODELS_ENDPOINT !== '0',
   log = (m) => console.error(m) } = {}) {
   settings = { browserFallback: env.OPERATOR_BROWSER_FALLBACK === 'isolated' ? 'isolated' : 'wait', ...settings };
   const client = await connect({ role: 'agent', client: { name: 'agent-host', pid: process.pid }, env });
@@ -220,6 +222,11 @@ export async function startHost({ env = process.env, home = env.HOME || homedir(
     ? await client.subscribe({ types: ['config.changed', 'providers.keys_changed', 'providers.discover_requested', 'providers.probed'] }, onProviderEvent).catch(() => null)
     : null;
 
+  // The extension's browser engine plans with the app's models (one router for both interfaces).
+  const modelsEndpoint = models
+    ? await client.serveEndpoint(MODELS_ENDPOINT, { kind: 'models' }, modelHandler(router, { log })).catch((e) => { notes.push(`models endpoint: ${e.message}`); return null; })
+    : null;
+
   const summary = workers.map((w) => ({ name: w.name, kinds: w.kinds, capacity: w.capacity, capabilities: w.capabilities }));
   await client.call('event.publish', { type: 'host.started', data: { pid: process.pid, workers: summary, providers: Object.keys(router.providers), notes, connectors: engine ? engine.connectors.map((c) => c.name) : null, intelligence: intel ? intel.modules.map((m) => m.name) : null, awareness: monitor ? { interval_ms: monitor.intervalMs, ...(monitor.observer.capabilities || {}) } : null } }).catch(() => {});
 
@@ -231,6 +238,7 @@ export async function startHost({ env = process.env, home = env.HOME || homedir(
       stopped = true;
       controlSub?.close().catch(() => {});
       configSub?.close().catch(() => {});
+      await modelsEndpoint?.close().catch(() => {});
       await reloading?.catch(() => {});
       scheduler?.stop();
       monitor?.stop();

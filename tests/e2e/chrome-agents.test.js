@@ -39,7 +39,9 @@ test('browser tasks wait for Chrome, then run in its background tabs with approv
   });
   const beta = checker((v) => /done and confirmed on the page/.test(v.all) && /Downloaded and checked on disk/.test(v.all));
   const router = routerFor(agent, alpha, beta);
-  const worker = await browserWorker(agent, { anthropic: null, router, home: c.root, capacity: 3, chromePollMs: 200 }).start();
+  // The app's own Chrome agent (what an extension from before 18.1 gets); the extension's engine,
+  // which 18.1 uses, is covered by tests/e2e/browser-parity.test.js.
+  const worker = await browserWorker(agent, { anthropic: null, router, home: c.root, capacity: 3, chromePollMs: 200, engine: 'app' }).start();
   t.after(() => worker.stop({ graceMs: 1000 }));
 
   // Before Chrome is connected, a browser task waits for it (it does not fall back to another browser).

@@ -17,6 +17,7 @@ import { runAutopilotTask } from './autopilotTask.js';
 import { pageDriver } from './pageDriver.js';
 import { runToolTask } from './toolAgent.js';
 import { chromeConnected, runChromeTask } from './chromeAgent.js';
+import { runSharedBrowserTask, sharedEngine } from './sharedBrowser.js';
 
 export const TOOL_KINDS = ['api', 'research', 'communication', 'development'];
 export const PHYSICAL_INPUT = 'input:physical';
@@ -40,7 +41,9 @@ const CHROME_WAIT = 'Waiting for Google Chrome: open Chrome and the Operator ext
 
 /**
  * Browser agents, Chrome first. A task runs in background tabs of the owner's own Google Chrome
- * when it is connected (chromeAgent.js). When it is not, the task waits for Chrome, unless the
+ * when it is connected: on the extension's engine, the one the side panel runs (sharedBrowser.js),
+ * or, for scripted steps, an extension from before 18.1, or engine: 'app', on the app's own
+ * Chrome agent (chromeAgent.js). When Chrome is not connected, the task waits for it, unless the
  * owner allowed the isolated browser as a fallback (settings.browserFallback = 'isolated') and
  * the task did not ask for Chrome itself.
  *
@@ -53,7 +56,7 @@ const CHROME_WAIT = 'Waiting for Google Chrome: open Chrome and the Operator ext
 // next task, never halfway through a running one.
 const pinned = (router) => (typeof router?.pin === 'function' ? router.pin() : router);
 
-export function browserWorker(client, { anthropic, router, home = homedir(), profiles = profilesRoot(home), capacity = 3, launch, launchPersistent, viewport = { width: 1280, height: 800 }, settings = {}, memory = true, chromePollMs = 3000 } = {}) {
+export function browserWorker(client, { anthropic, router, home = homedir(), profiles = profilesRoot(home), capacity = 3, launch, launchPersistent, viewport = { width: 1280, height: 800 }, settings = {}, memory = true, chromePollMs = 3000, engine = 'auto' } = {}) {
   // One shared browser, launched once even when several tasks start at the same moment.
   let launching = null;
   const getBrowser = async () => {
@@ -93,6 +96,9 @@ export function browserWorker(client, { anthropic, router, home = homedir(), pro
             while (!up) { ctx.throwIfCancelled(); await new Promise((r) => setTimeout(r, chromePollMs)); up = await chromeConnected(ctx.client); }
           });
         }
+        // One browser engine: the extension's (the side panel's agents), when it offers it. Scripted
+        // steps, and extensions from before 18.1, use the app's own Chrome agent.
+        if (engine !== 'app' && !Array.isArray(input.steps) && await sharedEngine(ctx.client)) return runSharedBrowserTask(ctx);
         return runChromeTask(ctx, { router: pinned(router), home, memory });
       }
       return isolated(ctx);

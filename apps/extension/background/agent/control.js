@@ -91,9 +91,16 @@ export class ControlMethods {
     return task;
   }
 
-  async approvePendingAction() {
+  async approvePendingAction({ authority = 'extension' } = {}) {
     const task = await this.store.getCurrentTask();
     if (!task || task.status !== TASK_STATUS.WAITING_APPROVAL || !task.pendingApproval) {
+      return task;
+    }
+    // A task started in the Operator app is authorized there: by the app's policy, a standing rule
+    // or the owner in the app, with the decision journaled. Declining is possible from both sides.
+    if (task.pendingApproval.authority === 'operator' && authority !== 'operator') {
+      await this._appendLog(task, 'warn', 'This action was started from the Operator app: approve it in Operator.');
+      await this._emitState();
       return task;
     }
     const { decision, prevObservation, tabId, riskLevel } = task.pendingApproval;
@@ -107,6 +114,7 @@ export class ControlMethods {
     if (stale.stale) {
       task.pendingApproval = {
         ...task.pendingApproval,
+        id: `${task.id}:${task.pendingApproval.stepNumber}:${Date.now().toString(36)}`,
         prevObservation: freshObs || prevObservation,
         reason: `${stale.reason} Please confirm again.`,
       };
@@ -164,6 +172,21 @@ export class ControlMethods {
       this._kickoffLoop();
     }
     return task;
+  }
+
+  /** The owner allowed `origin` for the app's agents: a task from the app waiting for it carries on. */
+  async continueAfterSite(origin) {
+    const task = await this.store.getCurrentTask();
+    if (!task || task.status !== TASK_STATUS.WAITING_USER_INPUT || !task.pendingSite || task.pendingSite.origin !== origin) return false;
+    const host = extractHostname(origin) || origin;
+    task.pendingSite = null;
+    task.pendingQuestion = null;
+    task.status = TASK_STATUS.RUNNING;
+    task.currentPhase = 'observing';
+    task.currentPhaseDetail = `${host} allowed. Continuing…`;
+    await this._appendLog(task, 'info', `The owner allowed ${host} for Operator; continuing.`);
+    this._kickoffLoop();
+    return true;
   }
 
   async rejectPendingAction(reason = 'User declined the sensitive action.') {
@@ -228,6 +251,7 @@ export class ControlMethods {
     const text = String(replyText || '').trim();
     if (!text) return task;
     task.pendingQuestion = null;
+    task.pendingSite = null; // checked again on the next step
     task.waitingChat = null;
     task.userReply = text;
     if (task.budgetPause) {

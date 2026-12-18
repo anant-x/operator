@@ -1,10 +1,14 @@
 // The universal command center's routing: where a command goes (a question for the intelligence
 // engine, a background task for a worker of the right kind, or Autopilot on the owner's screen).
 // Routing is deterministic and shown to the owner before anything runs; no model call is spent on
-// it. Every task created here passes through the daemon's authorization like any other.
+// it, so it works while every provider is down. It weighs what the command says against what is
+// around it (the tabs open in Chrome, the app in front, how the owner routed similar commands)
+// with packages/routing/intent.js, the router the Chrome extension uses too. Every task created
+// here passes through the daemon's authorization like any other.
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, basename } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { routeCommand, learn as learnRoute } from '../../../packages/routing/intent.js';
 
 export const ROUTES = {
   ask: 'Answer a question from what Operator knows',
@@ -16,20 +20,24 @@ export const ROUTES = {
   api: 'Tool agent (APIs and files)',
 };
 
-const RULES = [
-  ['desktop', /\b(on my (mac|screen|desktop)|click|double[- ]click|drag|scroll|open (the )?app|finder|system settings|my screen|switch to|play (a |the )?game|in (xcode|figma|photoshop|excel|word|keynote|pages|numbers))\b/i],
-  ['browser', /\b(website|web ?site|web ?page|log ?in to|sign ?in to|fill (in|out)|checkout|book (a|the)|order|add to cart|browse|on (amazon|ebay|linkedin|twitter|x\.com|reddit|youtube)|https?:\/\/)\b/i],
-  ['development', /\b(code|repo(sitory)?|pull request|\bpr\b|commit|bug|test suite|compile|refactor|github|stack trace|deploy)\b/i],
-  ['communication', /\b(email|e-mail|reply|message|text (him|her|them)|slack|send (a|an)? ?(note|message|email)|draft)\b/i],
-  ['research', /\b(research|find out|compare|look up|investigate|summari[sz]e|sources|what are the best|review of)\b/i],
-  ['ask', /^(what|who|when|where|why|how|which|do i|did i|am i|is there|are there|should i)\b.*\?$/i],
-];
+/** Where the owner's routing choices are kept (daemon key-value store). */
+export const LEARNED_KEY = 'routing.learned';
 
-export function classify(text) {
-  const t = String(text || '').trim();
-  if (!t) return { route: null, reason: 'empty' };
-  for (const [route, re] of RULES) if (re.test(t)) return { route, reason: `matched "${(re.exec(t) || [''])[0].trim()}"` };
-  return { route: t.endsWith('?') ? 'ask' : 'api', reason: t.endsWith('?') ? 'a question' : 'default' };
+/**
+ * @param {string} text
+ * @param {{tabs?:any[], frontApp?:string, learned?:any[]}} [ctx] what is around the command
+ * @returns {{route:string|null, confidence:string, reason:string, signals:any[], target:any, alternatives:string[]}}
+ */
+export function classify(text, ctx = {}) {
+  const r = routeCommand(text, ctx);
+  return { route: r.route, confidence: r.confidence, reason: r.reason, signals: r.signals.slice(0, 6), target: r.target, alternatives: r.alternatives };
+}
+
+/** Remembers the route the owner chose for a command (bounded; nothing but content words is kept). */
+export async function rememberRoute(owner, text, route) {
+  if (!owner || !ROUTES[route]) return;
+  const cur = (await owner.call('kv.get', { key: LEARNED_KEY }).catch(() => null))?.value;
+  await owner.call('kv.set', { key: LEARNED_KEY, value: learnRoute(Array.isArray(cur) ? cur : [], text, route) }).catch(() => {});
 }
 
 const MAX_ATTACH = 20 * 1024 * 1024;
@@ -55,14 +63,20 @@ export async function saveAttachments(dir, list = []) {
 }
 
 /**
- * Runs a command. `deps`: {owner (daemon client), autopilot (handler) , attachmentsDir}.
- * Returns {route, task?|autopilot?|question?}.
+ * Runs a command. `deps`: {owner (daemon client), autopilot (handler), attachmentsDir,
+ * routing: () => routing context (tabs, front app, learned routes)}.
+ * Returns {route, routing, task?|autopilot?|question?}.
  */
-export async function submit(req, { owner, autopilot, attachmentsDir }) {
+export async function submit(req, { owner, autopilot, attachmentsDir, routing = async () => ({}) }) {
   const text = String(req?.text || '').trim();
   if (!text) throw Error('Type or say what you want done.');
   if (text.length > 8000) throw Error('Keep a command under 8000 characters.');
-  const route = ROUTES[req.route] ? req.route : classify(text).route;
+  const around = await routing({ frontApp: req.context?.app }).catch(() => ({}));
+  const suggested = classify(text, around);
+  const chosen = ROUTES[req.route] ? req.route : null;
+  const route = chosen || suggested.route;
+  // A route the owner picked (a suggestion confirmed, or another chosen) teaches the router.
+  if (chosen) await rememberRoute(owner, text, chosen);
   const files = await saveAttachments(attachmentsDir, req.attachments);
   const context = req.context && typeof req.context === 'object' ? {
     app: String(req.context.app || '').slice(0, 200) || undefined,
@@ -73,16 +87,20 @@ export async function submit(req, { owner, autopilot, attachmentsDir }) {
   } : undefined;
   const fileNote = files.length ? `\n\nAttached files (readable at these paths):\n${files.map((f) => `- ${f.path} (${f.type}, ${f.size} bytes)`).join('\n')}` : '';
   const ctxNote = context ? `\n\nContext:${context.app ? `\n- App: ${context.app}` : ''}${context.window ? `\n- Window: ${context.window}` : ''}${context.url ? `\n- Page: ${context.url}` : ''}${context.selection ? `\n- Selected text: ${context.selection}` : ''}${(context.references || []).map((r) => `\n- Reference: ${r}`).join('')}` : '';
+  const routingInfo = { suggested: suggested.route, confidence: suggested.confidence, reason: chosen && chosen !== suggested.route ? 'you chose it' : suggested.reason };
   if (route === 'ask') {
     const id = randomUUID();
     await owner.call('event.publish', { type: 'intel.ask', data: { id, question: (text + ctxNote).slice(0, 2000) } });
-    return { route, question: { id } };
+    return { route, routing: routingInfo, question: { id } };
   }
   if (route === 'desktop') {
     if (!autopilot) throw Error('Autopilot is not available on this computer.');
     const r = await autopilot({}, { kind: 'start', goal: text + ctxNote + fileNote, ...(req.autopilot || {}) });
-    return { route, autopilot: r };
+    return { route, routing: routingInfo, autopilot: r };
   }
+  // The tab the router matched (a site named in the command that is open in Chrome): the browser
+  // agent works there instead of opening another copy.
+  const target = route === 'browser' && suggested.target ? suggested.target : null;
   const priority = Math.max(-100, Math.min(100, Number(req.priority) || 0));
   const deadline = Number.isFinite(Number(req.deadline)) && Number(req.deadline) > Date.now() ? Number(req.deadline) : undefined;
   let profile;
@@ -93,8 +111,11 @@ export async function submit(req, { owner, autopilot, attachmentsDir }) {
   }
   const task = await owner.call('task.create', {
     kind: route, goal: text + ctxNote + fileNote, priority, deadline, source: 'command',
-    input: { attachments: files, context: context || null, ...(profile ? { profile } : {}) }, tags: ['command'],
+    input: {
+      attachments: files, context: context || null, ...(profile ? { profile } : {}),
+      routing: routingInfo, ...(target ? { ...(Number.isInteger(target.tab) && !profile ? { tab: target.tab } : {}), target: { host: target.host || '', title: String(target.title || '').slice(0, 160), site: target.site || null } } : {}),
+    }, tags: ['command'],
     ...(req.idempotency_key ? { idempotency_key: String(req.idempotency_key).slice(0, 100) } : {}),
   });
-  return { route, task };
+  return { route, routing: routingInfo, task };
 }

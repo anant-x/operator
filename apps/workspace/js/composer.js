@@ -18,7 +18,7 @@ const readFile = (file) => new Promise((resolve, reject) => {
  * @param {{rpc:Function, compact?:boolean, onSubmitted?:(result:object, text:string)=>void, placeholder?:string}} o
  */
 export function composer({ rpc, compact = false, onSubmitted = () => {}, placeholder }) {
-  let routes = {}, sched = null, suggested = null, chosen = null, attachments = [], context = null, busy = false, classifySeq = 0;
+  let routes = {}, sched = null, suggested = null, chosen = null, attachments = [], context = null, busy = false, classifySeq = 0, why = null;
   const text = el('textarea', { rows: compact ? 2 : 3, placeholder: placeholder || 'What should Operator do? Ask a question, describe a task, or paste something.', 'aria-label': 'Command', spellcheck: 'true' });
   const routeRow = el('div', { class: 'inline', role: 'radiogroup', 'aria-label': 'Who handles it' });
   const files = el('div', { class: 'attach-list' });
@@ -49,16 +49,26 @@ export function composer({ rpc, compact = false, onSubmitted = () => {}, placeho
       type: 'button', role: 'radio', class: `chip${r === active ? ' gilt' : ''}`, 'aria-checked': String(r === active), title: about[r],
       style: { cursor: 'pointer', background: 'none' }, onclick: () => { chosen = chosen === r ? null : r; renderRoutes(); },
     }, labels[r])));
-    reason.textContent = active ? (chosen ? about[active] : `Suggested: ${about[active]}`) : '';
+    // Why Operator suggests it, which open tab a browser agent would use, and, when it is only a
+    // guess, which other agents could handle it (a choice teaches Operator for next time).
+    let note = '';
+    if (active && !chosen && active !== 'schedule' && why) {
+      const tab = why.target?.tab != null ? ` It works in your open tab: ${clip(why.target.title || why.target.host || 'Chrome tab', 60)}${why.target.host ? ` (${why.target.host})` : ''}.` : '';
+      note = why.confidence === 'low'
+        ? ` Not sure: ${ROUTE_LABEL[active] || active} is a guess${why.alternatives.length ? `; ${why.alternatives.map((a) => ROUTE_LABEL[a] || a).join(' or ')} could also fit` : ''}. Pick one to teach Operator.`
+        : ` Because ${why.reason}.${tab}`;
+    }
+    reason.textContent = active ? (chosen ? about[active] : `Suggested: ${about[active]}.${note}`) : '';
     profile.hidden = active !== 'browser';
     if (active === 'browser') loadProfiles();
   }
   async function classify() {
     const seq = ++classifySeq;
-    const r = await rpc('command.classify', { text: text.value }).catch(() => null);
+    const r = await rpc('command.classify', { text: text.value, ...(context ? { context } : {}) }).catch(() => null);
     if (!r || seq !== classifySeq) return;
     routes = r.routes || routes;
     sched = r.schedule || null;
+    why = r.route ? { reason: r.reason, confidence: r.confidence, target: r.target || null, alternatives: r.alternatives || [] } : null;
     if (chosen === 'schedule' && !sched) chosen = null;
     suggested = sched && !text.value.trim().endsWith('?') ? 'schedule' : r.route;
     renderRoutes();

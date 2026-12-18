@@ -1,5 +1,6 @@
 // @ts-check
 import { API_PROVIDERS } from '../shared/types.js';
+import { classifyError, KIND_ADVICE } from '../shared/vendor/providerErrors.js';
 
 // ---- Which model to call (v18) ----
 // When the Operator app is connected, its shared configuration names the model for each provider
@@ -470,7 +471,107 @@ async function fetchWithRetry(url, init, fetchImpl, maxRetries = 2) {
   return lastErr;
 }
 
-async function callProviderRaw(settings, systemPrompt, userPrompt, fetchImpl, imageDataUrl = null, modelOverride = '', retried = false) {
+// ---- Whose models a task uses (v18.1) ----
+// Connected to the Operator app, the engine plans with the app's models: the same router, keys
+// (kept in the Mac's keychain), fallback order, breakers and spending limit as the app's own
+// agents (apps/core/modelEndpoint.js). Tasks started in the app always do; tasks started here do
+// unless the owner picked a model in this extension's Settings. Standalone, with an older app, or
+// when the app has no model that can take the request, this extension's own key is used as before.
+let appModels = null;
+/** @param {((req:object)=>Promise<any>)|null} fn the bridge's model.complete, or null when not connected */
+export function setAppModels(fn) { appModels = typeof fn === 'function' ? fn : null; }
+/** Did the owner pick a model here (not a built-in default, which means "no choice made")? */
+function ownerChoseModel(settings = {}) {
+  const providerId = settings?.provider || 'gemini';
+  const meta = API_PROVIDERS[providerId] || API_PROVIDERS.custom;
+  const m = String(settings?.apiModel || '').trim().replace(/^models\//, '');
+  if (!m || (FORMER_DEFAULTS[providerId] || []).includes(m)) return false;
+  return ![meta.defaultModel, meta.fastModel, meta.reasoningModel, meta.visionModel].includes(m);
+}
+export function usesAppModels(settings = {}) {
+  if (!appModels) return false;
+  if (settings?._origin === 'operator') return true;
+  if (settings?.modelSource === 'extension') return false;
+  if (settings?.modelSource === 'app') return true;
+  // An own backend, an own OpenAI-compatible server or a model picked here stays the owner's choice.
+  if (['backend', 'custom'].includes(settings?.provider) || ownerChoseModel(settings)) return false;
+  return true;
+}
+const hasLocalKey = (settings) => Boolean(String(settings?.apiKey || '').trim()) || settings?.provider === 'custom';
+const MAX_APP_IMAGE = 6 * 1024 * 1024;
+
+/** Failures that pass by themselves: retried in place, with the wait shown. */
+export const TRANSIENT_KINDS = new Set(['rate_limit', 'overloaded', 'server', 'timeout', 'network']);
+
+/** A model provider's failure, classified the way the app classifies it (packages/providers/errors.js). */
+export class ProviderError extends Error {
+  constructor(message, { kind = 'unknown', provider = '', model = '', status = null, retryInMs = null, attempts = [], via = 'extension' } = {}) {
+    super(message);
+    this.name = 'ProviderError';
+    this.kind = kind;
+    this.provider = provider;
+    this.model = model;
+    this.status = status;
+    this.retryInMs = retryInMs;
+    this.attempts = attempts;
+    this.via = via;
+    this.transient = TRANSIENT_KINDS.has(kind);
+    this.advice = KIND_ADVICE[kind] || KIND_ADVICE.unknown;
+  }
+}
+
+function typedError(e, { provider = '', model = '' } = {}) {
+  if (e instanceof ProviderError || e?.name === 'AbortError') return e;
+  const message = String(e?.message || e || 'The provider failed.');
+  const status = Number((/\((\d{3})\)/.exec(message) || [])[1]) || null;
+  const c = classifyError({ message, status, name: e?.name, code: e?.code });
+  return new ProviderError(message, { kind: c.kind, provider, model, status, retryInMs: c.retryAfterMs ?? null });
+}
+
+/**
+ * One model call for the engine. `settings._origin`, `_coreTaskId`, `_purpose` and `_onModel`
+ * come from the runner for this call only (never stored).
+ */
+async function callProviderRaw(settings, systemPrompt, userPrompt, fetchImpl, imageDataUrl = null, modelOverride = '') {
+  if (usesAppModels(settings)) {
+    let r = null;
+    try {
+      const image = imageDataUrl && imageDataUrl.length <= MAX_APP_IMAGE ? imageDataUrl : null;
+      r = await appModels({ system: systemPrompt, user: userPrompt, ...(image ? { image } : {}), route: image ? 'vision' : 'reasoning',
+        purpose: settings?._purpose || 'plan', ...(settings?._coreTaskId ? { task_id: settings._coreTaskId } : {}) });
+    } catch (e) {
+      // The app could not be asked: closed, restarting, or an app from before shared models.
+      if (settings?._origin === 'operator' || !hasLocalKey(settings)) {
+        throw new ProviderError(`Operator's models could not be reached (${String(e?.message || e).slice(0, 160)}).`, { kind: 'network', via: 'app' });
+      }
+    }
+    if (r?.ok) {
+      settings?._onModel?.({ via: 'app', provider: r.provider, model: r.model, attempts: r.attempts || [], replacedFrom: r.replaced_from || null });
+      return String(r.text || '');
+    }
+    if (r?.error) {
+      const last = (r.error.attempts || []).at(-1) || {};
+      const local = settings?._origin !== 'operator' && r.error.kind === 'no_model' && hasLocalKey(settings);
+      if (!local) {
+        throw new ProviderError(String(r.error.message || 'No model could answer.'), {
+          kind: r.error.kind || 'unknown', provider: last.provider || '', model: last.model || '', retryInMs: r.error.retry_in_ms ?? null, attempts: r.error.attempts || [], via: 'app',
+        });
+      }
+    }
+  }
+  const providerId = settings?.provider || 'gemini';
+  const meta = API_PROVIDERS[providerId] || API_PROVIDERS.custom;
+  const model = modelOverride || settings?.apiModel || meta.defaultModel || '';
+  try {
+    const text = await callLocalProvider(settings, systemPrompt, userPrompt, fetchImpl, imageDataUrl, modelOverride);
+    settings?._onModel?.({ via: 'extension', provider: providerId, model, attempts: [{ provider: providerId, model, ok: true }] });
+    return text;
+  } catch (e) {
+    throw typedError(e, { provider: providerId, model });
+  }
+}
+
+async function callLocalProvider(settings, systemPrompt, userPrompt, fetchImpl, imageDataUrl = null, modelOverride = '', retried = false) {
   const imgB64 = imageDataUrl && /^data:image\/\w+;base64,/.test(imageDataUrl) ? imageDataUrl.split(',')[1] : null;
   const imgMime = imgB64 ? imageDataUrl.slice(5, imageDataUrl.indexOf(';')) : 'image/jpeg';
   const providerId = settings?.provider || 'gemini';
@@ -508,7 +609,7 @@ async function callProviderRaw(settings, systemPrompt, userPrompt, fetchImpl, im
         const repl = replacementFrom(message);
         // Once: the request is resent with the same choice, which now resolves to the replacement.
         if (repl && !retried && noteRetired(providerId, model, repl)) {
-          return callProviderRaw(settings, systemPrompt, userPrompt, fetchImpl, imageDataUrl, modelOverride, true);
+          return callLocalProvider(settings, systemPrompt, userPrompt, fetchImpl, imageDataUrl, modelOverride, true);
         }
         throw new Error(`${model} is no longer available to this account${repl ? ` (Google suggests ${repl}${tier(repl) > (tier(model) ?? 0) ? ', which may cost more: choose it in Settings to use it' : ''})` : ''}. ${message.slice(0, 160)}`);
       }
@@ -597,7 +698,7 @@ async function callProviderRaw(settings, systemPrompt, userPrompt, fetchImpl, im
 export async function requestNextStep(settings, payload, fetchImpl = globalThis.fetch) {
   const providerId = settings?.provider || 'gemini';
 
-  if (providerId === 'backend') {
+  if (providerId === 'backend' && !usesAppModels(settings)) {
     const baseUrl = (settings?.backendUrl || 'http://localhost:8787').replace(/\/+$/, '');
     const headers = { 'Content-Type': 'application/json' };
     if (settings?.backendToken) {

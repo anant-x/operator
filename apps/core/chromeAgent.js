@@ -39,31 +39,9 @@ export const CHROME_NOTE = `You work in the owner's own Google Chrome, in backgr
 - Read a page with chrome_observe before acting; act on elements by their id. After each action check the result: it says whether the page shows the action took effect.
 - Messages, posts and submissions go out only through chrome_act with the right consequence; Operator asks the owner's policy and may wait for their approval.`;
 
-// What the harness treats as consequential, from the element and the page, whatever the model says.
-const RISK = [
-  ['payment', /\b(pay( now)?|payment|send money|transfer|tip)\b/i],
-  ['purchase', /\b(buy|purchase|place (your )?order|checkout|check out|subscribe|book now|reserve|rent)\b/i],
-  ['delete', /\b(delete|remove|discard|trash|unsubscribe|cancel (my )?(account|subscription|order)|leave group|block)\b/i],
-  ['account', /\b(password|two[- ]factor|2fa|security (key|settings)|sign out (of )?all|deactivate)\b/i],
-  ['send', /\b(send|submit|post|publish|reply|comment|share|apply|turn in|hand in|upload|confirm|sign( and submit)?|save and submit|tweet|message)\b/i],
-];
-const RANK = { none: 0, send: 1, delete: 2, account: 2, purchase: 3, payment: 3 };
-export function inferConsequence(type, el = {}, { url = '', pressEnter = false } = {}) {
-  const label = [el.text, el.label, el.name, el.value && el.tag === 'input' && /submit|button/.test(el.type || '') ? el.value : ''].filter(Boolean).join(' ');
-  if (type === 'click' || type === 'select') {
-    for (const [cat, re] of RISK) if (re.test(label)) return cat;
-    if (el.tag === 'button' && String(el.type).toLowerCase() === 'submit') return 'send';
-    if (el.tag === 'input' && /^(submit|image)$/i.test(el.type || '')) return 'send';
-    return 'none';
-  }
-  if ((type === 'press_key' || type === 'type') && (pressEnter || type === 'press_key')) {
-    // Enter in a composer or a form field submits it (WhatsApp, chats, search boxes in forms).
-    const composer = el.tag === 'textarea' || el.role === 'textbox' || /message|reply|comment|compose/i.test(label) || /web\.whatsapp\.com/.test(url);
-    if (composer) return 'send';
-    if (el.tag === 'input' && !/search/i.test(`${el.type} ${label}`)) return 'send';
-  }
-  return 'none';
-}
+// What the harness treats as consequential is shared with the extension's engine.
+export { inferConsequence, RANK } from '../../packages/routing/consequence.js';
+import { inferConsequence, RANK } from '../../packages/routing/consequence.js';
 
 const hostOf = (u) => { try { return new URL(u).hostname; } catch { return ''; } };
 const sha = (s) => createHash('sha256').update(String(s)).digest('hex').slice(0, 24);

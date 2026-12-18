@@ -20,7 +20,7 @@ import { FrameReader, encode } from './framing.js';
 import { Pairings } from './pairing.js';
 
 const CALL_TIMEOUT_MS = 11 * 60 * 1000; // the daemon's own limit (10 min) answers the caller first
-const REQUESTS = new Set(['task.create', 'task.get', 'task.list', 'task.cancel', 'memory.search', 'memory.import', 'control.status', 'config.get']);
+const REQUESTS = new Set(['task.create', 'task.get', 'task.list', 'task.cancel', 'memory.search', 'memory.import', 'control.status', 'config.get', 'model.complete', 'model.status']);
 // Bridge protocol: 2 adds heartbeats (ping/pong with the core's state), core error details,
 // the shared model configuration and launch_failed from the launcher. Version-1 extensions work.
 export const PROTOCOL = 2;
@@ -230,6 +230,11 @@ export async function runHost({
         });
       } else if (r.method === 'memory.import') {
         result = await importMemories(client, p.records, hello.instance);
+      } else if (r.method === 'model.complete' || r.method === 'model.status') {
+        // The app's models for the extension's browser engine (apps/core/modelEndpoint.js): the same
+        // router, keys and fallback order as the app's own agents. A page's text and screenshot
+        // reach the providers the owner configured in Operator, under its data boundary.
+        result = await client.callEndpoint('models', r.method === 'model.status' ? 'status' : 'complete', p, { effect: 'read', timeoutMs: 180000 });
       } else if (r.method === 'task.list') {
         result = await client.call('task.list', { kind: 'browser', limit: Math.min(50, Number(p.limit) || 20), ...(Array.isArray(p.status) ? { status: p.status } : {}) });
       } else {

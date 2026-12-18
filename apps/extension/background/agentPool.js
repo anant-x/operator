@@ -223,8 +223,9 @@ export function splitInstruction(instruction = '') {
  * its own browser tab(s), its own approvals and controls. Extra requests wait in a shared queue.
  */
 export class AgentPool {
-  constructor({ store, browser, planner, watcher = null, onAgentState = () => {}, onChange = () => {}, getMaxAgents, onTaskFinished = null }) {
+  constructor({ store, browser, planner, watcher = null, onAgentState = () => {}, onChange = () => {}, getMaxAgents, onTaskFinished = null, siteGuard = null }) {
     this.onTaskFinished = onTaskFinished;
+    this.siteGuard = siteGuard;
     this.store = store;
     this.browser = browser;
     this.planner = planner;
@@ -250,6 +251,7 @@ export class AgentPool {
       browser: agent.scopedBrowser,
       planner: this.planner,
       watcher: this.watcher,
+      siteGuard: this.siteGuard,
       onTaskFinished: (t) => this.onTaskFinished?.(t),
       onStateChange: (state) => this._onRunnerState(agent, state),
     });
@@ -499,11 +501,26 @@ export class AgentPool {
     this.pump().catch(() => {});
     return r;
   }
-  async approve(id) {
-    return this.get(id)?.runner.approvePendingAction();
+  async approve(id, opts) {
+    return this.get(id)?.runner.approvePendingAction(opts);
   }
-  async reject(id, reason) {
-    return this.get(id)?.runner.rejectPendingAction(reason);
+  async reject(id, reason, opts) {
+    return this.get(id)?.runner.rejectPendingAction(reason, opts);
+  }
+
+  /** The agent running a task the Operator app started (its daemon task id), if any. */
+  byCoreTask(coreTaskId) {
+    if (!coreTaskId) return null;
+    const mine = [...this.agents.values()].filter((a) => a.store.task?.coreTaskId === coreTaskId)
+      .sort((a, b) => (b.store.task?.startedAt || 0) - (a.store.task?.startedAt || 0));
+    return mine.find((a) => !TERMINAL.has(a.store.task?.status)) || mine[0] || null;
+  }
+
+  /** The owner allowed a site for the app: carry on with the app's tasks that were waiting for it. */
+  async siteAllowed(origin) {
+    let n = 0;
+    for (const a of this.agents.values()) if (await a.runner.continueAfterSite?.(origin).catch(() => false)) n += 1;
+    return n;
   }
   async reply(id, text) {
     return this.get(id)?.runner.submitUserReply(text);
@@ -586,12 +603,17 @@ export class AgentPool {
           startedAt: t.startedAt,
           finishedAt: t.finishedAt,
           focused: a.id === this.focusId,
-          pendingApproval: t.pendingApproval ? { reason: t.pendingApproval.reason, action: t.pendingApproval.action || null } : null,
+          pendingApproval: t.pendingApproval ? { reason: t.pendingApproval.reason, action: t.pendingApproval.action || null, authority: t.pendingApproval.authority || 'extension' } : null,
           pendingQuestion: t.pendingQuestion || null,
           finalAnswer: t.finalAnswer ? String(t.finalAnswer).slice(0, 600) : '',
           error: t.error || '',
           tokens: t.usage?.estimatedTokens || 0,
           dotId: t.dotId || null,
+          origin: t.origin || 'extension',
+          coreTaskId: t.coreTaskId || null,
+          retry: t.retry || null,
+          model: t.model || null,
+          pendingSite: t.pendingSite || null,
           lastLog: (t.logs || []).slice(-1)[0]?.message || '',
         };
       })
