@@ -12,10 +12,24 @@ import { advanceMatch } from '../chessMatch.js';
 import { gameAction, selectGameAnswer } from '../gameActions.js';
 import { buildMemoryContext } from '../../shared/memory.js';
 import { LOOP_TRACKED, actionSignature, countTrailingUnverifiedSame, enrichChess, humanHandoff, sleep } from './steps.js';
+import { inferConsequence, stricter } from '../../shared/vendor/consequence.js';
 
 export const BREAK = 'break';
 export const NEXT = 'next';
 const isSignal = (v) => v === BREAK || v === NEXT;
+
+// A model provider that is overloaded, rate-limited, erroring or unreachable is waited for, in
+// place, with the wait shown: it does not count as a failed step. After the last try the task
+// fails with the reason and what the owner can do.
+export const PROVIDER_RETRY_DELAYS = [2000, 5000, 10000, 20000, 30000, 60000];
+const SAYS = {
+  overloaded: 'is overloaded', rate_limit: 'is limiting requests', server: 'had a server error',
+  timeout: 'did not answer in time', network: 'could not be reached',
+};
+// Failures that another try of the same request cannot fix: the task stops at once with the advice.
+const FINAL = new Set(['auth', 'quota', 'budget', 'no_model', 'model_unavailable', 'content_policy']);
+const isWebUrl = (u) => /^https?:/i.test(String(u || ''));
+const whoFailed = (e) => [e.provider, e.model].filter(Boolean).join(' ') || (e.via === 'app' ? 'Operator\'s models' : 'The model provider');
 
 /**
  * @typedef {object} StepContext
@@ -54,6 +68,10 @@ export class LoopMethods {
       } catch (err) {
         if (this._activeRunToken !== token || task.status !== TASK_STATUS.RUNNING) break;
         if (await this._uncertain(task, err)) break;
+        if (err?.name === 'ProviderError' && (err.transient || FINAL.has(err.kind))) {
+          if (await this._providerFailure(task, err, token) === BREAK) break;
+          continue;
+        }
         task.consecutiveErrors = (task.consecutiveErrors || 0) + 1;
         const msg = err?.message || 'Unexpected error during step.';
         task.lastActionResult = { ok: false, error: msg };
@@ -73,6 +91,66 @@ export class LoopMethods {
         await sleep(800);
       }
     }
+  }
+
+  /** The settings one model call is made with: whose models, for which task (never stored). */
+  _modelSettings(task, settings, purpose) {
+    return { ...settings, _origin: task.origin || 'extension', _coreTaskId: task.coreTaskId || null, _purpose: purpose,
+      _onModel: (m) => { task.model = { via: m.via, provider: m.provider, model: m.model, replacedFrom: m.replacedFrom || null, at: Date.now() }; } };
+  }
+
+  /** A provider failure: wait and try again in place (shown as retrying), or stop with the reason. */
+  async _providerFailure(task, err, token) {
+    const who = whoFailed(err);
+    const n = (task.providerRetries || 0) + 1;
+    if (err.transient && n <= PROVIDER_RETRY_DELAYS.length) {
+      const wait = Math.max(PROVIDER_RETRY_DELAYS[n - 1], Math.min(Number(err.retryInMs) || 0, 120000));
+      const nextAt = Date.now() + wait;
+      task.providerRetries = n;
+      task.retry = { kind: err.kind, provider: err.provider || '', model: err.model || '', via: err.via || 'extension', attempt: n,
+        of: PROVIDER_RETRY_DELAYS.length, next_at: nextAt, reason: String(err.message || '').slice(0, 300) };
+      task.lastActionResult = null;
+      await this._appendLog(task, 'warn', `${who} ${SAYS[err.kind] || 'failed'}. Trying again in ${Math.round(wait / 1000)} s (${n} of ${PROVIDER_RETRY_DELAYS.length}).`);
+      await this._setPhase(task, 'retrying', `${who} ${SAYS[err.kind] || 'failed'}. Trying again in ${Math.round(wait / 1000)} s (${n} of ${PROVIDER_RETRY_DELAYS.length})`);
+      while (Date.now() < nextAt) {
+        if (this._activeRunToken !== token) return BREAK; // paused or stopped while waiting
+        await sleep(Math.min(500, Math.max(0, nextAt - Date.now())));
+      }
+      return this._activeRunToken === token ? NEXT : BREAK;
+    }
+    const advice = err.advice || {};
+    const tried = err.transient ? ` after ${PROVIDER_RETRY_DELAYS.length + 1} tries` : '';
+    task.status = TASK_STATUS.FAILED;
+    task.currentPhase = 'failed';
+    task.currentPhaseDetail = `${who} ${SAYS[err.kind] || 'could not answer'}${tried}`;
+    task.error = String(err.message || 'The model provider failed.').slice(0, 600);
+    task.failure = { kind: err.kind, provider: err.provider || '', model: err.model || '', via: err.via || 'extension', what: advice.what || '', action: advice.action || '', attempts: err.attempts || [] };
+    task.retry = null;
+    task.finishedAt = Date.now();
+    await this._appendMessage(task, 'assistant', `I had to stop: ${advice.what || task.error}${tried}. ${advice.action || ''}`.trim());
+    await this.store.archiveTask(task);
+    await this._emitState();
+    return BREAK;
+  }
+
+  /**
+   * A task from the Operator app reads and acts only on sites the owner allowed for the app (the
+   * same rule as the app's other browser work). Otherwise it waits, saying which site to allow.
+   */
+  async _siteBlocked(task, url) {
+    if (task.origin !== 'operator' || !isWebUrl(url)) return null;
+    const verdict = this.siteGuard ? await this.siteGuard(url).catch(() => null) : null;
+    if (verdict?.allowed) return null;
+    const origin = verdict?.origin || (() => { try { return new URL(url).origin; } catch { return url; } })();
+    const host = extractHostname(origin) || origin;
+    task.status = TASK_STATUS.WAITING_USER_INPUT;
+    task.currentPhase = 'waiting_site';
+    task.currentPhaseDetail = `Waiting for you to allow ${host}`;
+    task.pendingSite = { origin, url: String(url).slice(0, 500) };
+    task.pendingQuestion = `Operator is not allowed on ${host} yet. Allow it in Operator (Connections, Chrome) or from this task, and I will carry on.`;
+    await this._appendMessage(task, 'assistant', task.pendingQuestion);
+    await this._appendLog(task, 'warn', `Waiting: ${host} is not allowed for the Operator app.`);
+    return BREAK;
   }
 
   /** One step: observe, plan, then finish, ask, or guard → gate → act. */
@@ -204,6 +282,7 @@ export class LoopMethods {
     task.activeTabId = targetTab.id;
     task.activeUrl = targetTab.url || '';
     task.activeTitle = targetTab.title || '';
+    if (await this._siteBlocked(task, targetTab.url || targetTab.pendingUrl) === BREAK) return BREAK;
 
     await this._setPhase(task, 'observing', `Observing ${targetTab.title || targetTab.url || 'active tab'}`);
     await this._appendLog(task, 'info', `Step ${stepNumber}: Observing ${targetTab.url || 'active tab'}`);
@@ -261,7 +340,7 @@ export class LoopMethods {
 
     await this._setPhase(task, 'planning', `Planning step ${stepNumber}…`);
     await this._appendLog(task, 'info', `Step ${stepNumber}: Planning next action...`);
-    let decision = gameAction(task, observation) || await this.planner.planNextStep(settings, {
+    let decision = gameAction(task, observation) || await this.planner.planNextStep(this._modelSettings(task, settings, 'plan'), {
       goal: task.goal,
       stepNumber,
       maxSteps,
@@ -293,6 +372,8 @@ export class LoopMethods {
           }
         : null,
     });
+
+    if (task.providerRetries || task.retry) { task.providerRetries = 0; task.retry = null; }
 
     // Update token/usage & cost meter
     if (decision._usage) {
@@ -368,7 +449,7 @@ export class LoopMethods {
       if (task.autoReply) {
         verdict = { complete: replyConfirmed, missing: 'The outgoing reply has not appeared after the incoming message in the intended chat.' };
       } else {
-        verdict = await this.planner.critique?.(settings, {
+        verdict = await this.planner.critique?.(this._modelSettings(task, settings, 'verify'), {
           goal: task.goal, steps: task.stepHistory, finalAnswer: answer,
           url: observation.url, visibleText: observation.visibleText, evidence: task.evidence,
         });
@@ -452,6 +533,7 @@ export class LoopMethods {
       await this._appendLog(task, 'error', `Refused navigation to blocked domain: ${action.url}`);
       return NEXT;
     }
+    if ((action.type === ACTION_TYPE.NAVIGATE || action.type === ACTION_TYPE.OPEN_TAB) && await this._siteBlocked(task, action.url) === BREAK) return BREAK;
 
     // Stuck-loop guard (replaces the old hard step limit): veto exact repeats that did nothing.
     if (LOOP_TRACKED.has(action.type)) {
@@ -540,17 +622,31 @@ export class LoopMethods {
       await this._appendLog(task, 'error', `Policy blocked action: ${safety.reason}`);
       return NEXT;
     }
-    if (safety.requiresApproval) {
+    // What the action does, by the same rules the app uses (packages/routing/consequence.js). A task
+    // from the app takes every consequential action to the app's policy, whatever this extension's
+    // own permission mode allows; this extension's policy still applies on top.
+    // A game move only by what the page shows (a Krillion round open for answers, this action typing
+    // into its answer box), never by the model's say-so alone.
+    const round = observation?.krillion;
+    const game = Boolean(action.gamePrompt && round?.accepting && round.answerId && round.answerId === action.operatorId);
+    const consequence = inferConsequence(action.type, targetElement || {}, { url: observation?.url || '', pressEnter: Boolean(action.pressEnter), game });
+    const appDecides = task.origin === 'operator';
+    if (safety.requiresApproval || (appDecides && consequence !== 'none')) {
       task.status = TASK_STATUS.WAITING_APPROVAL;
       task.currentPhase = 'waiting_approval';
-      task.currentPhaseDetail = `Approval needed: ${action.type}`;
+      task.currentPhaseDetail = appDecides ? `Waiting for Operator to approve: ${action.type}` : `Approval needed: ${action.type}`;
       task.pendingApproval = {
+        // One decision answers one request: an approval asked again (the page changed) has a new id.
+        id: `${task.id}:${stepNumber}:${Date.now().toString(36)}`,
+        authority: appDecides ? 'operator' : 'extension',
+        consequence: safety.requiresApproval ? stricter(consequence, 'send') : consequence,
+        domain: extractHostname(observation?.url || ''),
         stepNumber,
         tabId: targetTab.id,
         decision,
         prevObservation: observation,
-        reason: safety.reason,
-        riskLevel: safety.riskLevel,
+        reason: safety.requiresApproval ? safety.reason : `This ${action.type} may ${consequence === 'send' ? 'send or submit something' : `${consequence === 'delete' ? 'delete something' : consequence === 'account' ? 'change account security' : 'spend money'}`}.`,
+        riskLevel: safety.requiresApproval ? safety.riskLevel : (consequence === 'send' ? 'medium' : 'high'),
         targetElement: targetElement
           ? { operatorId: targetElement.operatorId, tag: targetElement.tag, text: targetElement.text, label: targetElement.label }
           : null,

@@ -50,7 +50,13 @@ export const METHODS = Object.freeze({
   'page.context': 'read', 'page.observe': 'read', 'page.read': 'read', 'page.wait': 'read', 'page.screenshot': 'read',
   'page.act': 'act', 'page.navigate': 'act',
   'downloads.start': 'act', 'downloads.get': 'read', 'downloads.wait': 'read', 'downloads.list': 'read', 'downloads.cancel': 'act',
+  // The browser engine this extension runs (the side panel's agents), for tasks started in the app.
+  // Stopping a task and declining an action are always possible, so they are not 'act' (like
+  // sites.revoke): a pause in Chrome must not keep a task from being stopped.
+  'agent.start': 'act', 'agent.get': 'read', 'agent.list': 'read', 'agent.approve': 'act', 'agent.cancel': 'read', 'agent.reject': 'read',
 });
+/** What this extension offers beyond the v17.1 methods (read by the app from `status`). */
+export const CAPABILITIES = Object.freeze(['agent', 'models']);
 const OWNER_ONLY = new Set(['sites.grant', 'tabs.activate']);
 const ACTIONS = new Set(['click', 'hover', 'right_click', 'find_text', 'type', 'select', 'scroll', 'press_key', 'extract']);
 
@@ -165,6 +171,8 @@ export class NativeBridge {
     this.core = 'waiting';
     this.coreDetail = null;     // why the app's core cannot be reached, from the host
     this.coreConfig = null;     // the shared model configuration, from the app
+    this.agents = null;         // the browser engine's agents (set by the service worker)
+    this.onSiteAllowed = null;  // (origin) => void, after the owner allows a site
     this.hostProtocol = null;
     this.launchFailure = null;  // the launcher's own explanation when it could not start the host
     this.heartbeat = null;
@@ -344,6 +352,45 @@ export class NativeBridge {
       protocol: this.hostProtocol, config_revision: this.coreConfig?.revision ?? null, last_pong: this.lastPong || null };
   }
 
+  // ---- the browser engine, for tasks started in the app ----
+
+  /** May the app's agents use this page? (the same rule as every other bridge method) */
+  async allows(url) {
+    const origin = originOf(url);
+    return { origin, allowed: Boolean(origin) && siteAllowed(await this.sites(), url) };
+  }
+
+  /** A task summary for the app: a page's address and title only on sites the owner allowed. */
+  async #agentView(v, role) {
+    if (!v) return v;
+    const tab = v.tab;
+    if (tab?.url && role !== 'owner' && !(await this.allows(tab.url)).allowed) v.tab = { id: tab.id, origin: originOf(tab.url), allowed: false };
+    return v;
+  }
+
+  async #agentCall(method, p, role) {
+    const a = this.agents;
+    const id = String(p.task_id || '').slice(0, 80);
+    switch (method) {
+      case 'agent.start': {
+        const goal = String(p.goal || '').trim().slice(0, 4000);
+        if (!goal) throw fail('bad_request', 'A task needs a goal.');
+        if (!/^[\w-]{1,80}$/.test(id)) throw fail('bad_request', 'agent.start needs the app task id (task_id).');
+        return this.#agentView(await a.start(goal, { coreTaskId: id, route: p.route ? String(p.route).slice(0, 40) : null,
+          tabId: Number.isInteger(p.tab) ? p.tab : null, keepTabs: p.keep_tabs === true,
+          continueFromId: typeof p.continue_from === 'string' ? p.continue_from.slice(0, 80) : null }), role);
+      }
+      case 'agent.get': return this.#agentView(await a.get(id), role);
+      case 'agent.list': return { agents: await Promise.all((await a.list()).map((v) => this.#agentView(v, role))) };
+      case 'agent.approve':
+        if (typeof p.approval !== 'string' || !p.approval) throw fail('bad_request', 'agent.approve names the approval it answers.');
+        return this.#agentView(await a.approve(id, { approval: p.approval.slice(0, 200) }), role);
+      case 'agent.reject': return this.#agentView(await a.reject(id, String(p.reason || 'Declined in Operator.').slice(0, 300), { approval: typeof p.approval === 'string' ? p.approval.slice(0, 200) : null }), role);
+      case 'agent.cancel': return this.#agentView(await a.cancel(id), role);
+      default: throw fail('bad_request', `Chrome does not offer ${method}.`);
+    }
+  }
+
   // ---- what the bridge may touch ----
 
   async sites() { return (await this.c.storage.local.get(SITES_KEY))[SITES_KEY] || {}; }
@@ -354,6 +401,7 @@ export class NativeBridge {
     s[o] = { granted_at: Date.now(), by, subdomains: Boolean(subdomains) };
     await this.c.storage.local.set({ [SITES_KEY]: s });
     this.event('site.allowed', { origin: o });
+    try { this.onSiteAllowed?.(o); } catch { /* a listener never breaks a grant */ }
     return { origin: o, sites: s };
   }
   async revoke(url) {
@@ -406,7 +454,10 @@ export class NativeBridge {
     if (kind === 'act' && effect === 'read') throw fail('forbidden', `${method} acts on the page; it cannot be called as a read.`);
     if (kind === 'act' && (await this.c.storage.local.get(HOLD_KEY))[HOLD_KEY]) throw fail('halted', 'Operator is paused in Chrome. Unpause it in the side panel first.');
     switch (method) {
-      case 'status': return { ...this.snapshot(), version: this.c.runtime.getManifest().version, sites: Object.keys(await this.sites()), owned: await this.#owned() };
+      case 'status': return { ...this.snapshot(), version: this.c.runtime.getManifest().version, sites: Object.keys(await this.sites()), owned: await this.#owned(), capabilities: this.agents ? [...CAPABILITIES] : [] };
+      case 'agent.start': case 'agent.get': case 'agent.list': case 'agent.approve': case 'agent.cancel': case 'agent.reject':
+        if (!this.agents) throw fail('unavailable', 'The browser engine is starting. Try again in a moment.');
+        return this.#agentCall(method, p || {}, role);
       case 'sites.list': return { sites: await this.sites() };
       case 'sites.grant': return this.grant(p.origin || p.url, { subdomains: p.subdomains, by: 'owner' });
       case 'sites.revoke': return this.revoke(p.origin || p.url);

@@ -1,10 +1,53 @@
-# Operator · 18.0.1
+# Operator · 18.1.0
 
 Your personal AI operator, as a Mac app of its own. **Autopilot** takes over your whole screen and works like you would, with the mouse and keyboard, across any app. Background agents run browser, research, communication, development and tool tasks in parallel. Operator also plans and verifies file operations, inspects Mac apps by name, and checks Mail and Calendar.
 
-[Chrome extension](https://github.com/anant-x/operator/releases/download/v18.0.1/Operator-v18-extension.zip) · [Mac app (Apple silicon)](https://github.com/anant-x/operator/releases/download/v18.0.1/Operator-v18-mac-arm64.zip) · [Full project](https://github.com/anant-x/operator/releases/download/v18.0.1/Operator-v18.zip) · [All releases](https://github.com/anant-x/operator/releases) · [Run the tests](#verify-the-build)
+[Chrome extension](https://github.com/anant-x/operator/releases/download/v18.1.0/Operator-v18-extension.zip) · [Mac app (Apple silicon)](https://github.com/anant-x/operator/releases/download/v18.1.0/Operator-v18-mac-arm64.zip) · [Full project](https://github.com/anant-x/operator/releases/download/v18.1.0/Operator-v18.zip) · [All releases](https://github.com/anant-x/operator/releases) · [Run the tests](#verify-the-build)
 
 **With the Mac app, use Connect Chrome** (Connections → Google Chrome) instead of the zip: it sets up the extension copy that connects to the app and updates with it. The zip is for using the extension on its own: unzip it, open `chrome://extensions`, turn on Developer mode, choose **Load unpacked** and select the unzipped `Operator-v18-extension` folder (the one containing `manifest.json`). Autopilot needs the Mac app or the full project, because the extension alone cannot control your screen.
+
+## One browser engine, smarter routing (v18.1)
+
+In 18.0, "play krillion and beat high score" typed in the app went to the Tools agent. Gemini 3.8
+Flash then reported an overload, and the task sat at **In progress**. The same command worked from
+the Chrome extension. 18.1 removes the difference between the two interfaces:
+
+- **Routing looks at what is around the command, not just its words.** The command center weighs
+  the tabs open in Chrome, the app in front, web addresses and sites it knows (browser games
+  included), the keyword rules from 18.0, and the choices you made before. It shows why ("Krillion
+  is open in Chrome"). When it is unsure it says so and lets you pick, and it remembers your pick.
+  A site that is already open is the target: the agent works in that tab instead of opening another.
+- **One browser engine.** A browser task started in the app runs on the extension's engine, the
+  same one the side panel uses, with its game players, screenshots and completion checks, in your
+  Chrome. An extension from before 18.1 keeps using the app's own Chrome agent until it updates
+  (it updates with the app).
+- **One set of models.** The extension plans each step with the app's models: the same keys (in the
+  keychain), fallback order, circuit breakers and spending limit. Tasks from the app always do.
+  Side-panel tasks do too, unless you picked a model, your own backend or a compatible server in
+  the extension's settings, which stay yours. If the app is closed, side-panel tasks use the extension's
+  own key, when one is set, as before.
+- **Statuses that say what is happening.** An overloaded, rate-limited or briefly unreachable
+  provider is retried in place up to six times (2 s to 60 s apart). The task shows **Retrying**,
+  which provider, and when it tries next. After that, or for a problem that will not pass by itself
+  (a refused key, a used-up quota or budget), it shows **Failed** with the reason and what to do. A
+  task waiting for you says for what: **Needs a site**, **Needs you**, or waiting for Chrome.
+- **Live progress and the tab in view.** The app's task list shows the step, what the agent is doing,
+  which model answered and **Controlling tab: Krillion (krillion.io)** with a **Show tab** button.
+  The side panel marks tasks that came from the app.
+- **One history.** Tasks from both interfaces are kept in the extension's task history. Tasks from
+  the app are also in Operator's queue and journal. A retried app task continues the same
+  conversation in Chrome.
+- **The same protections.** A task from the app uses only sites you allowed for the app. Otherwise it
+  waits, with an **Allow** button in both windows. Every action that sends, submits, buys, deletes or
+  touches account security is decided by the app's approval rules and journaled. The side panel can
+  decline such an action but cannot approve it, and the extension's own policy still applies on top.
+  A move in a browser game counts as harmless only when the page shows an open round and the answer
+  box, never because the model says so.
+
+The same command submitted through both interfaces is compared end to end in
+`tests/e2e/browser-parity.test.js`: one real Chromium, the real daemon, native host, extension and
+engine, a local stand-in site and a scripted model. Krillion, Gemini and your own accounts were not
+used in these tests.
 
 ## Reliability and self-healing (v18)
 
@@ -248,7 +291,7 @@ To use a model that is not in the picker, set `OPERATOR_AUTOPILOT_MODELS` to a c
 
 ## Install the Mac app
 
-[Download Operator.app for Apple silicon](https://github.com/anant-x/operator/releases/download/v18.0.1/Operator-v18-mac-arm64.zip). It runs on macOS 14 or newer. It is signed with Operator's own release certificate, not notarized by Apple. The first time, open it, then choose System Settings → Privacy & Security → Open Anyway (on macOS 14, right-click → Open also works). From then on it installs signed updates by itself. Node.js is included. Browser agents work in your Google Chrome once you click **Connect Chrome**; the optional separate browser uses Brave from Applications when it is installed, or another Chromium you name with `OPERATOR_CHROMIUM`. The app and a copy run from source share the default profile, so use one at a time. To build it yourself instead, run `npm ci` and `npm run build:mac` from reviewed source (this needs Rust and Xcode's command-line tools).
+[Download Operator.app for Apple silicon](https://github.com/anant-x/operator/releases/download/v18.1.0/Operator-v18-mac-arm64.zip). It runs on macOS 14 or newer. It is signed with Operator's own release certificate, not notarized by Apple. The first time, open it, then choose System Settings → Privacy & Security → Open Anyway (on macOS 14, right-click → Open also works). From then on it installs signed updates by itself. Node.js is included. Browser agents work in your Google Chrome once you click **Connect Chrome**; the optional separate browser uses Brave from Applications when it is installed, or another Chromium you name with `OPERATOR_CHROMIUM`. The app and a copy run from source share the default profile, so use one at a time. To build it yourself instead, run `npm ci` and `npm run build:mac` from reviewed source (this needs Rust and Xcode's command-line tools).
 
 **Settings → Permissions** reports what macOS has granted the running helper. macOS treats builds signed by different identities separately. Use **Screen tools → Test capture** to capture only a generated test window and verify OCR without an AI account. Use **List windows & displays** to choose a monitor or review allowed app destinations for the next task. Screen Recording and Accessibility are controlled by macOS. Only grant them to a build you trust.
 

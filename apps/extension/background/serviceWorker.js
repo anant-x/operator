@@ -1,7 +1,7 @@
 // @ts-check
 import { MSG_TYPE, TASK_STATUS } from '../shared/types.js';
 import { defaultStore } from '../shared/storage.js';
-import { checkBackendHealth, requestNextStep, classifyIntent, critiqueCompletion, applyCoreModels, setRetiredModels, onModelRetired } from './apiClient.js';
+import { checkBackendHealth, requestNextStep, classifyIntent, critiqueCompletion, applyCoreModels, setRetiredModels, onModelRetired, setAppModels } from './apiClient.js';
 import { looksLikeChatReply, extractContact, hasLiveHint } from './router.js';
 import { ProjectManager } from './projects.js';
 import { runMigrationIfNeeded } from './migration.js';
@@ -30,6 +30,21 @@ bridge.onChange((state) => chrome.runtime.sendMessage({ type: 'OPERATOR_BRIDGE_S
 // retired models (learned from provider errors) are remembered across restarts.
 const RETIRED_KEY = 'operator_retired_models';
 bridge.onConfig = (cfg) => applyCoreModels(cfg);
+// One model router: while the app is connected and offers its models, the engine plans with them
+// (the app's keys, fallback order, breakers and limits); standalone it uses this extension's key.
+let modelsAsked = null;
+const MODEL_CALL_MS = 185000;
+function syncAppModels() {
+  if (bridge.state !== 'connected' || bridge.core !== 'connected') { modelsAsked = null; setAppModels(null); return; }
+  const key = `${bridge.core}:${bridge.hostProtocol ?? ''}`;
+  if (modelsAsked === key) return;
+  modelsAsked = key;
+  bridge.request('model.status', {}, 10000).then((st) => {
+    if (modelsAsked !== key) return;
+    setAppModels(st?.available ? (req) => bridge.request('model.complete', req, MODEL_CALL_MS) : null);
+  }).catch(() => { if (modelsAsked === key) { modelsAsked = null; setAppModels(null); } }); // an older app: this extension's key
+}
+bridge.onChange(syncAppModels);
 chrome.storage.local.get(RETIRED_KEY).then((v) => setRetiredModels(v[RETIRED_KEY])).catch(() => {});
 onModelRetired(({ provider, model, replacement, retired }) => {
   chrome.storage.local.set({ [RETIRED_KEY]: retired }).catch(() => {});
@@ -426,6 +441,8 @@ pool = new AgentPool({
   browser: chromeBrowserAdapter,
   watcher,
   planner: { planNextStep: requestNextStep, critique: critiqueCompletion },
+  // Tasks from the app use only sites the owner allowed for the app (the bridge's list).
+  siteGuard: (url) => bridge.allows(url),
   onTaskFinished: async task => {
     if (task.dotId) await dotManager.recordDotTerminalState(task.dotId, task.status, task.error || task.finalAnswer, { title: task.goal }, task.dotRunId);
     await watcher.onTaskFinished(task);
@@ -442,6 +459,80 @@ pool = new AgentPool({
   },
 });
 
+
+// ---- Tasks started in the Operator app run here, on the same engine as the side panel ----
+const agentView = (a) => {
+  const t = a?.store?.task;
+  if (!t) return null;
+  const pa = t.pendingApproval;
+  return {
+    task_id: t.coreTaskId, agent: a.id, status: t.status, phase: t.currentPhase || '', detail: t.currentPhaseDetail || '',
+    steps: t.totalSteps || t.stepCount || 0, tab: t.activeTabId != null ? { id: t.activeTabId, url: t.activeUrl || '', title: t.activeTitle || '' } : null,
+    retry: t.retry || null, model: t.model || null,
+    pending_approval: pa ? { id: pa.id || `${t.id}:${pa.stepNumber}`, step: pa.stepNumber, authority: pa.authority || 'extension', consequence: pa.consequence || 'send', domain: pa.domain || '',
+      reason: String(pa.reason || '').slice(0, 300), action: { type: pa.decision?.action?.type || '', target: String(pa.targetElement?.text || pa.targetElement?.label || '').slice(0, 120),
+        text: String(pa.decision?.action?.text || '').slice(0, 300), url: String(pa.decision?.action?.url || '').slice(0, 500) } } : null,
+    pending_question: t.pendingQuestion || null, pending_site: t.pendingSite || null,
+    final_answer: String(t.finalAnswer || '').slice(0, 4000), extracted: t.extractedData ?? null, error: t.error || '', failure: t.failure || null,
+    started_at: t.startedAt || null, finished_at: t.finishedAt || null, last_log: (t.logs || []).at(-1)?.message || '',
+  };
+};
+const queuedView = (id, q) => ({ task_id: id, status: 'queued', phase: 'queued', detail: 'Waiting for a free agent in Chrome', queue_id: q?.id || null });
+async function queuedFor(id) { return (await defaultStore.getQueue()).find((q) => q.options?.coreTaskId === id) || null; }
+async function appAgent(id) {
+  await pool.recover();
+  const a = pool.byCoreTask(id);
+  if (!a) throw Object.assign(new Error('No task from Operator with that id is running in Chrome.'), { code: 'not_found' });
+  return a;
+}
+bridge.agents = {
+  async start(goal, o) {
+    await pool.recover();
+    // Starting twice (a retried call, a restarted worker) re-attaches to the same run; a new
+    // attempt after a failed or stopped one continues that conversation in a new run.
+    const prev = pool.byCoreTask(o.coreTaskId);
+    if (prev && !['failed', 'stopped'].includes(prev.store.task?.status)) return agentView(prev);
+    const waiting = await queuedFor(o.coreTaskId);
+    if (waiting) return queuedView(o.coreTaskId, waiting);
+    const from = prev?.store.task?.id || o.continueFromId || null;
+    const r = await pool.start(goal, { origin: 'operator', coreTaskId: o.coreTaskId, route: o.route, keepTabs: Boolean(o.keepTabs),
+      ...(o.tabId ? { tabId: o.tabId } : { backgroundOnly: true }), ...(from ? { continueFromId: from } : {}) });
+    return r.queued ? queuedView(o.coreTaskId, { id: r.queueId }) : agentView(pool.get(r.agentId));
+  },
+  async get(id) {
+    await pool.recover();
+    const a = pool.byCoreTask(id);
+    if (a) return agentView(a);
+    const q = await queuedFor(id);
+    if (q) return queuedView(id, q);
+    const done = (await defaultStore.getTaskHistory()).find((t) => t.coreTaskId === id);
+    if (done) return agentView({ id: null, store: { task: done } });
+    return { task_id: id, status: 'unknown' };
+  },
+  async list() { await pool.recover(); return [...pool.agents.values()].filter((a) => a.store.task?.origin === 'operator').map(agentView); },
+  async approve(id, { approval } = {}) {
+    const a = await appAgent(id);
+    // A decision answers one request: one made for an earlier request never approves a newer one.
+    if (approval !== agentView(a).pending_approval?.id) return agentView(a);
+    await a.runner.approvePendingAction({ authority: 'operator' });
+    return agentView(a);
+  },
+  async reject(id, reason, { approval } = {}) {
+    const a = await appAgent(id);
+    if (approval && approval !== agentView(a).pending_approval?.id) return agentView(a);
+    await a.runner.rejectPendingAction(reason);
+    return agentView(a);
+  },
+  async cancel(id) {
+    await pool.recover();
+    const a = pool.byCoreTask(id);
+    if (a) { await pool.stop(a.id); return agentView(a); }
+    const q = await queuedFor(id);
+    if (q) await defaultStore.removeQueued(q.id);
+    return { task_id: id, status: 'stopped' };
+  },
+};
+bridge.onSiteAllowed = (origin) => { pool.siteAllowed(origin).catch(() => {}); };
 
 /** Decides from the user's own words whether a request should run in LIVE mode automatically. */
 const holdKey='operator_emergency_v10';

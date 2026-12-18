@@ -9,4 +9,9 @@ const copy = (from, to, fix = (s) => s) => writeFileSync(join(vendor, to), `// G
 copy('packages/contracts/index.js', 'contracts.js');
 copy('infrastructure/migrations/v6ToV7.js', 'v6ToV7.js', (s) => s.replace("'../../packages/contracts/index.js'", "'./contracts.js'"));
 copy('packages/agent-sdk/taskGraph.js', 'taskGraph.js', (s) => s.replace("'../contracts/index.js'", "'./contracts.js'"));
+// v18.1: one router, one set of consequence rules and one provider-error classification for the
+// app and the extension, so the same command routes, asks and retries the same way in both.
+copy('packages/routing/intent.js', 'intent.js');
+copy('packages/routing/consequence.js', 'consequence.js');
+copy('packages/providers/errors.js', 'providerErrors.js');
 console.log('synced packages into apps/extension/shared/vendor');

@@ -106,6 +106,8 @@ export class ScopedBrowser {
   async _ensureTab() {
     const tab = await this.base.openTab('about:blank', { active: false });
     this.agent.tabIds.add(tab.id);
+    this.agent.openedTabIds?.add(tab.id);
+    this.agent.onTabOpened?.();
     await this.base.groupTab?.(tab.id, this.agent);
     return tab;
   }
@@ -154,6 +156,8 @@ export class ScopedBrowser {
   async openTab(url) {
     const tab = await this.base.openTab(url, { active: false });
     this.agent.tabIds.add(tab.id);
+    this.agent.openedTabIds?.add(tab.id);
+    this.agent.onTabOpened?.();
     this.agent.focusTabId = tab.id;
     await this.base.groupTab?.(tab.id, this.agent);
     return tab;
@@ -169,6 +173,7 @@ export class ScopedBrowser {
     if (!this.agent.tabIds.has(tabId)) return { ok: false, error: `Tab ${tabId} is not one of this agent's tabs.` };
     await this.base.closeTabById(tabId);
     this.agent.tabIds.delete(tabId);
+    this.agent.openedTabIds?.delete(tabId);
     const rest = await this._ownedTabs();
     const next = rest[0] || (await this._ensureTab());
     this.agent.focusTabId = next.id;
@@ -223,8 +228,9 @@ export function splitInstruction(instruction = '') {
  * its own browser tab(s), its own approvals and controls. Extra requests wait in a shared queue.
  */
 export class AgentPool {
-  constructor({ store, browser, planner, watcher = null, onAgentState = () => {}, onChange = () => {}, getMaxAgents, onTaskFinished = null }) {
+  constructor({ store, browser, planner, watcher = null, onAgentState = () => {}, onChange = () => {}, getMaxAgents, onTaskFinished = null, siteGuard = null }) {
     this.onTaskFinished = onTaskFinished;
+    this.siteGuard = siteGuard;
     this.store = store;
     this.browser = browser;
     this.planner = planner;
@@ -241,8 +247,11 @@ export class AgentPool {
   }
 
   // ---------- lifecycle ----------
-  _createAgent(id, initialTask = null, tabIds = []) {
-    const agent = { id, tabIds: new Set(tabIds), focusTabId: null, createdAt: Date.now(), color: null };
+  _createAgent(id, initialTask = null, tabIds = [], openedTabIds = []) {
+    // openedTabIds: the tabs this agent opened itself (never a tab the owner was using).
+    const agent = { id, tabIds: new Set(tabIds), openedTabIds: new Set(openedTabIds), focusTabId: null, createdAt: Date.now(), color: null };
+    // Saved at once, so the pool still knows which tabs are the agent's own after a restart.
+    agent.onTabOpened = () => { this._persistIndex().catch(() => {}); };
     agent.store = new ScopedStore(this.store, id, initialTask);
     agent.scopedBrowser = new ScopedBrowser(this.browser, agent);
     agent.runner = new AgentRunner({
@@ -250,7 +259,11 @@ export class AgentPool {
       browser: agent.scopedBrowser,
       planner: this.planner,
       watcher: this.watcher,
-      onTaskFinished: (t) => this.onTaskFinished?.(t),
+      siteGuard: this.siteGuard,
+      onTaskFinished: async (t) => {
+        await this._closeAppTaskTabs(agent, t).catch(() => {});
+        return this.onTaskFinished?.(t);
+      },
       onStateChange: (state) => this._onRunnerState(agent, state),
     });
     this.agents.set(id, agent);
@@ -274,6 +287,25 @@ export class AgentPool {
     this.onChange();
   }
 
+  /**
+   * A task from the Operator app closes the background tabs it opened when it ends (completed,
+   * failed or stopped), as the app's own agent always did, unless it asked to keep them
+   * (keep_tabs). A tab the owner was already using is never closed, and tasks started in the
+   * side panel keep their tabs as before.
+   */
+  async _closeAppTaskTabs(agent, task) {
+    if (task?.origin !== 'operator' || task.keepTabs || !TERMINAL.has(task.status)) return;
+    const own = [...agent.openedTabIds].filter((id) => agent.tabIds.has(id));
+    if (!own.length) return;
+    for (const id of own) {
+      await Promise.resolve(this.browser.closeTabById?.(id)).catch(() => {});
+      agent.tabIds.delete(id);
+      agent.openedTabIds.delete(id);
+    }
+    if (own.includes(agent.focusTabId)) agent.focusTabId = null;
+    await this._persistIndex();
+  }
+
   async _afterTerminal(agent) {
     if (agent._terminalHandled === agent.store.task?.id + agent.store.task?.status) return;
     agent._terminalHandled = agent.store.task?.id + agent.store.task?.status;
@@ -283,7 +315,7 @@ export class AgentPool {
   }
 
   async _persistIndex() {
-    const idx = [...this.agents.values()].map((a) => ({ id: a.id, tabIds: [...a.tabIds], createdAt: a.createdAt }));
+    const idx = [...this.agents.values()].map((a) => ({ id: a.id, tabIds: [...a.tabIds], opened: [...a.openedTabIds], createdAt: a.createdAt }));
     await this.store.saveAgentIndex(idx);
   }
 
@@ -302,7 +334,7 @@ export class AgentPool {
       for (const entry of idx) {
         const task = await this.store.getAgentTask(entry.id);
         if (!task) continue;
-        const agent = this._createAgent(entry.id, task, entry.tabIds || []);
+        const agent = this._createAgent(entry.id, task, entry.tabIds || [], entry.opened || []);
         agent.createdAt = entry.createdAt || agent.createdAt;
         for (const id of task.managedTabIds || []) agent.tabIds.add(id);
         if (task.activeTabId) agent.tabIds.add(task.activeTabId);
@@ -499,11 +531,26 @@ export class AgentPool {
     this.pump().catch(() => {});
     return r;
   }
-  async approve(id) {
-    return this.get(id)?.runner.approvePendingAction();
+  async approve(id, opts) {
+    return this.get(id)?.runner.approvePendingAction(opts);
   }
-  async reject(id, reason) {
-    return this.get(id)?.runner.rejectPendingAction(reason);
+  async reject(id, reason, opts) {
+    return this.get(id)?.runner.rejectPendingAction(reason, opts);
+  }
+
+  /** The agent running a task the Operator app started (its daemon task id), if any. */
+  byCoreTask(coreTaskId) {
+    if (!coreTaskId) return null;
+    const mine = [...this.agents.values()].filter((a) => a.store.task?.coreTaskId === coreTaskId)
+      .sort((a, b) => (b.store.task?.startedAt || 0) - (a.store.task?.startedAt || 0));
+    return mine.find((a) => !TERMINAL.has(a.store.task?.status)) || mine[0] || null;
+  }
+
+  /** The owner allowed a site for the app: carry on with the app's tasks that were waiting for it. */
+  async siteAllowed(origin) {
+    let n = 0;
+    for (const a of this.agents.values()) if (await a.runner.continueAfterSite?.(origin).catch(() => false)) n += 1;
+    return n;
   }
   async reply(id, text) {
     return this.get(id)?.runner.submitUserReply(text);
@@ -586,12 +633,17 @@ export class AgentPool {
           startedAt: t.startedAt,
           finishedAt: t.finishedAt,
           focused: a.id === this.focusId,
-          pendingApproval: t.pendingApproval ? { reason: t.pendingApproval.reason, action: t.pendingApproval.action || null } : null,
+          pendingApproval: t.pendingApproval ? { reason: t.pendingApproval.reason, action: t.pendingApproval.action || null, authority: t.pendingApproval.authority || 'extension' } : null,
           pendingQuestion: t.pendingQuestion || null,
           finalAnswer: t.finalAnswer ? String(t.finalAnswer).slice(0, 600) : '',
           error: t.error || '',
           tokens: t.usage?.estimatedTokens || 0,
           dotId: t.dotId || null,
+          origin: t.origin || 'extension',
+          coreTaskId: t.coreTaskId || null,
+          retry: t.retry || null,
+          model: t.model || null,
+          pendingSite: t.pendingSite || null,
           lastLog: (t.logs || []).slice(-1)[0]?.message || '',
         };
       })

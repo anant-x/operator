@@ -27,7 +27,7 @@ import { macInvoker } from './bridge.js';
 import { DedicatedBrowser, chooseBrowser } from './shell/browser.js';
 import { ResourceSampler, onBattery } from './shell/resources.js';
 import { buildReceipt } from './shell/receipts.js';
-import { classify, submit, ROUTES } from './shell/command.js';
+import { classify, submit, ROUTES, LEARNED_KEY } from './shell/command.js';
 import { AppSettings, modeEnv } from './shell/settings.js';
 import { readProviderConfig, configureProviders, migrateProviderConfig } from './shell/providers.js';
 import { providerStatus, discoverProviders, probeProvider, MODEL_PROVIDERS } from './shell/providerStatus.js';
@@ -161,6 +161,22 @@ export async function runShell({
     if (!core?.available) throw Error('Operator core is not running.');
     return chromeLink.call(method, params, { effect });
   };
+
+  // What is around a command, for routing it: the tabs open in Chrome (asked briefly, kept for a
+  // few seconds, nothing when Chrome is not connected), the app in front, and how the owner routed
+  // similar commands. Routing never waits on a model or on a slow Chrome.
+  let around = { at: 0, value: null };
+  const within = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(() => r(null), ms))]);
+  async function routingContext({ frontApp } = {}) {
+    if (!around.value || Date.now() - around.at > 3000) {
+      const [tabs, learned] = await Promise.all([
+        within(Promise.resolve().then(() => chromeCall('tabs.list')).then((r) => r?.tabs || []).catch(() => []), 1500),
+        core?.available ? within(core.owner.call('kv.get', { key: LEARNED_KEY }).then((r) => r?.value || []).catch(() => []), 1000) : [],
+      ]);
+      around = { at: Date.now(), value: { tabs: tabs || [], learned: Array.isArray(learned) ? learned : [] } };
+    }
+    return { ...around.value, ...(frontApp ? { frontApp: String(frontApp).slice(0, 100) } : {}) };
+  }
 
   // 3. Autopilot on the owner's screen (one physical keyboard and mouse).
   const macInvoke = platform === 'darwin' ? macInvoker(profile) : null;
@@ -323,6 +339,11 @@ export async function runShell({
     },
     'chrome.removeSite': async ({ origin } = {}) => (await chromeCall('sites.revoke', { origin: String(origin || '') })).sites,
     'chrome.tabs': async () => (await chromeCall('tabs.list')).tabs,
+    // Brings the tab an agent is controlling to the front (only the owner can; agents never do).
+    'chrome.showTab': async ({ tab } = {}) => {
+      if (!Number.isInteger(tab)) throw Error('Which tab?');
+      return (await chromeCall('tabs.activate', { tab }, 'act')).tab;
+    },
     'chrome.downloads': async () => (await chromeCall('downloads.list', { limit: 30 })).downloads,
     'chrome.forget': async ({ instance } = {}) => ({ removed: await chromeLink.pairings.revoke(String(instance || '')) }),
     'browser.status': () => browser ? browser.status() : { state: 'unavailable', error: 'Browser automation is not installed in this build.' },
@@ -342,12 +363,13 @@ export async function runShell({
     'resources.latest': () => sampler.latest(),
     'resources.history': ({ n } = {}) => sampler.history(Math.min(360, Number(n) || 120)),
     'receipt.get': ({ id } = {}) => { if (!core?.available) throw Error('Operator core is not running.'); return buildReceipt(core.owner, id); },
-    'command.classify': async ({ text } = {}) => {
+    'command.classify': async ({ text, context } = {}) => {
       // A sentence that says when as well as what can become a schedule instead of a task now.
       const { parseScheduleText } = await import('../core/scheduler.js');
+      const ctx = await routingContext({ frontApp: context?.app }).catch(() => ({}));
       let schedule = null;
-      try { const p = parseScheduleText(String(text || '').slice(0, 2000)); schedule = { ...p, route: classify(p.goal).route }; } catch { /* not a schedule */ }
-      return { ...classify(text), routes: ROUTES, schedule };
+      try { const p = parseScheduleText(String(text || '').slice(0, 2000)); schedule = { ...p, route: classify(p.goal, ctx).route }; } catch { /* not a schedule */ }
+      return { ...classify(text, ctx), routes: ROUTES, schedule };
     },
     'command.submit': async (req = {}) => {
       if (!core?.available) throw Error('Operator core is not running.');
@@ -355,11 +377,11 @@ export async function runShell({
       if (req.schedule) {
         const { parseScheduleText } = await import('../core/scheduler.js');
         const p = parseScheduleText(String(req.text || '').slice(0, 2000));
-        const kind = ROUTES[req.route] && !['ask', 'desktop'].includes(req.route) ? req.route : classify(p.goal).route;
+        const kind = ROUTES[req.route] && !['ask', 'desktop'].includes(req.route) ? req.route : classify(p.goal, await routingContext().catch(() => ({}))).route;
         const r = await methods['schedule.set']({ automation: { name: p.goal.slice(0, 80), task: { kind, goal: p.goal }, mode: 'auto' }, schedule: p.schedule });
         return { route: 'schedule', schedule: r.schedule, automation: r.automation };
       }
-      return submit(req, { owner: core.owner, autopilot, attachmentsDir: join(operatorHome, 'attachments') });
+      return submit(req, { owner: core.owner, autopilot, attachmentsDir: join(operatorHome, 'attachments'), routing: routingContext });
     },
     'workflow.create': async ({ nodes } = {}) => {
       if (!core?.available) throw Error('Operator core is not running.');
@@ -378,7 +400,7 @@ export async function runShell({
     'schedule.parse': async ({ text } = {}) => {
       const { parseScheduleText } = await import('../core/scheduler.js');
       const r = parseScheduleText(String(text || '').slice(0, 2000));
-      return { ...r, route: classify(r.goal).route };
+      return { ...r, route: classify(r.goal, await routingContext().catch(() => ({}))).route };
     },
     'schedule.list': async () => (await core.owner.call('kv.get', { key: 'schedules' }))?.value || {},
     'schedule.set': async ({ automation, schedule } = {}) => {

@@ -3,7 +3,7 @@
 import { el, fill, btn, chip, row, empty, section, head, act, when, clip, plural, dot } from '../ui.js';
 import { taskRow } from './overview.js';
 
-const TABS = [['active', 'In progress', ['running', 'leased', 'waiting', 'queued']], ['completed', 'Completed', ['completed']], ['failed', 'Failed', ['failed']], ['cancelled', 'Cancelled', ['cancelled']]];
+const TABS = [['active', 'Active', ['running', 'leased', 'waiting', 'queued']], ['completed', 'Completed', ['completed']], ['failed', 'Failed', ['failed']], ['cancelled', 'Cancelled', ['cancelled']]];
 const GROUP_LABEL = { app: 'Operator app', desktop: 'Desktop host and browser', daemon: 'Daemon', agents: 'Agents' };
 let tab = 'active';
 

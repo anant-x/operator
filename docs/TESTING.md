@@ -31,6 +31,14 @@ cargo test --release --locked --manifest-path native/operatord/Cargo.toml
 
 runs the core's Rust tests.
 
+`tests/e2e/browser-parity.test.js` submits the same browser command from the desktop and from the
+extension's side panel, against one real Chromium with the extension, the native host, operatord
+and the agent host's browser worker. Both runs must use the extension's engine and the app's
+models, show the same live states (a provider overload shows Retrying with its countdown, a site
+that is not allowed shows Needs a site), ask for approval where each interface asks (the app's
+approval for the app's run, the side panel's for its own), pass the same completion check and
+leave the same executed steps in the extension's task history.
+
 The upgrade tests (`tests/integration/upgrade-legacy.test.js`, `update-17_1.test.js`) build
 operatord as released in 16.0, 17.0 and 17.1 from their git commits (cached in
 `~/.cache/operator-legacy`). They need the full git history and a Rust toolchain; without them
@@ -110,5 +118,6 @@ controlled simulation, not a record of real use.
   updates to a v17-style bundle and back.
 - **native** (macOS): the signed app bundle, installed in /Applications, starts on its bundled Node
   and recognises itself as the installed copy; v16 to v17 and 17.1 to this build, with signed
-  bundles and code-signing checks; the Chrome bridge and Chrome restarts against Chromium.
+  bundles and code-signing checks; the Chrome bridge, Chrome restarts and the desktop/side-panel
+  parity test against Chromium.
 - **acceptance**: the gate above.

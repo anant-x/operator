@@ -266,6 +266,80 @@ The fault tests check the state a fault leaves behind, not only that an error wa
 
 - macos: report `published-archive.json` (ok = true): scripts/release/check-published-mac.mjs --latest: the newest stable archive in the live signed feed, downloaded and verified like the updater, unpacked with ditto -x -k and by this updater, and checked against the release before it
 
+**R1. 18.1: commands are routed by context (open tabs, the app in front, sites, what the owner taught it), not by keywords alone; the v18.0 production command goes to the browser**
+
+- linux: unit/routing.test.js: “the v18.0 production command goes to the browser, aimed at the game, not to the Tools agent”
+- linux: unit/routing.test.js: “the Mac, the web, code, mail and questions each go to their agent; ties keep the v18.0 order”
+- linux: unit/routing.test.js: “a game with no browser game named or open goes to the Mac when another app is in front”
+- linux: unit/routing.test.js: “the owner teaches the router: a route chosen for a wording is used for similar wordings”
+- linux: unit/shared-browser.test.js: “the desktop command center sends the production command to the browser, in the open Krillion tab”
+
+**R2. 18.1: the router knows the tabs open in Chrome and aims a browser task at the matching tab**
+
+- linux: unit/routing.test.js: “a site open in Chrome is the target: the tab in front wins over others”
+- linux: unit/routing.test.js: “"this page" means the tab in front when Chrome is the app in front”
+- linux: unit/shared-browser.test.js: “the desktop command center sends the production command to the browser, in the open Krillion tab”
+
+**R3. 18.1: one browser engine: a browser task from the app runs on the Chrome extension's engine, in the owner's Chrome, with the app's authorization and journal**
+
+- linux: unit/shared-browser.test.js: “the extension's engine is used only when the connected extension offers it”
+- linux: unit/shared-browser.test.js: “each approval is decided by the daemon's policy and journaled once, then given to Chrome by its id”
+- linux: unit/shared-browser.test.js: “refused by the policy: Chrome is told to decline that request, and the task fails as not authorized”
+- linux: unit/shared-browser.test.js: “an approval interrupted before Chrome answered is reconciled as not given, then given once”
+- linux: e2e/browser-parity.test.js: “the same browser command from the desktop and from the side panel runs on one engine with one set of models”
+- macos: e2e/browser-parity.test.js: “the same browser command from the desktop and from the side panel runs on one engine with one set of models”
+- linux: extension/shared-engine.test.js: “a task from the app closes the tabs it opened when it ends; the owner's tab, keep_tabs and side-panel tasks keep theirs”
+- linux: unit/shared-browser.test.js: “keep_tabs reaches the engine only when the task asks for it”
+- linux: e2e/app-chrome.test.js: “Connect Chrome from the app, then a command runs in the owner's signed-in Chrome”
+
+**R4. 18.1: one model policy: the extension plans with the app's router (keys, fallback order, breakers, spending limit) and keeps an owner's own choice**
+
+- linux: unit/routing.test.js: “the models endpoint serves only the Chrome bridge, and answers failures with their kind and advice”
+- linux: extension/shared-engine.test.js: “whose models: tasks from the app always use the app's; a model picked in the extension stays the owner's”
+- linux: extension/shared-engine.test.js: “a step planned with the app's models says which model answered; the app is told the task and purpose”
+- linux: extension/shared-engine.test.js: “the app's failure keeps its kind: an overload is transient, an exhausted budget is final”
+- linux: extension/shared-engine.test.js: “the app unreachable: a task from the app waits for it; a task started here falls back to the extension's own key”
+- linux: e2e/browser-parity.test.js: “the same browser command from the desktop and from the side panel runs on one engine with one set of models”
+
+**R5. 18.1: accurate statuses: a provider overload is retried in place and shown as Retrying with its countdown; waits say for what; a final failure says why and what to do; nothing is left In progress**
+
+- linux: unit/routing.test.js: “task status never hides a retry or a wait behind "In progress"”
+- linux: extension/shared-engine.test.js: “the extension's own provider overloaded (the v18.0 failure): a typed, transient error”
+- linux: extension/shared-engine.test.js: “an overloaded provider is retried in place: the task says Retrying with its countdown, and stopping ends the wait”
+- linux: extension/shared-engine.test.js: “after the last retry, or on a failure that will not pass by itself, the task fails with the reason and what to do”
+- linux: unit/shared-browser.test.js: “failures keep their kind for the app's recovery; stopped and reset runs are not retried; cancelling stops Chrome too”
+- linux: e2e/browser-parity.test.js: “the same browser command from the desktop and from the side panel runs on one engine with one set of models”
+
+**R6. 18.1: live progress in both interfaces: phase, step, the model and a retry, as the engine reports them**
+
+- linux: unit/shared-browser.test.js: “a task runs on the engine: live progress with the controlled tab and a provider retry, then a verified result”
+- linux: unit/shared-browser.test.js: “a run its completion check did not confirm is returned unverified; a watch keeps going”
+- linux: unit/shared-browser.test.js: “Chrome goes away mid-task: the task waits for it (freeing its slot), then follows the same run”
+- linux: e2e/browser-parity.test.js: “the same browser command from the desktop and from the side panel runs on one engine with one set of models”
+
+**R7. 18.1: one task history: tasks from both interfaces are kept by the extension's engine, and an app task is found again by its id**
+
+- linux: extension/shared-engine.test.js: “a finished task from the app stays findable by its core task id in the extension's history”
+- linux: e2e/browser-parity.test.js: “the same browser command from the desktop and from the side panel runs on one engine with one set of models”
+
+**R8. 18.1: the tab an agent controls is shown in the app and in the side panel**
+
+- linux: unit/shared-browser.test.js: “a task runs on the engine: live progress with the controlled tab and a provider retry, then a verified result”
+- linux: e2e/browser-parity.test.js: “the same browser command from the desktop and from the side panel runs on one engine with one set of models”
+
+**R9. 18.1: the same browser command submitted through both interfaces runs on one engine with one set of models and reaches the same verified outcome**
+
+- linux: e2e/browser-parity.test.js: “the same browser command from the desktop and from the side panel runs on one engine with one set of models”
+- macos: e2e/browser-parity.test.js: “the same browser command from the desktop and from the side panel runs on one engine with one set of models”
+
+**R10. 18.1: a task from the app uses only sites allowed for the app and has every consequential action authorized by the daemon; the side panel cannot approve it; a game move counts only by what the page shows**
+
+- linux: unit/routing.test.js: “consequences: one set of rules for the app and the extension”
+- linux: extension/shared-engine.test.js: “sites: a task from the app uses only sites the owner allowed for the app, and waits to be allowed”
+- linux: extension/shared-engine.test.js: “approvals: the app decides every consequential action of its tasks, by the shared rules; the side panel cannot approve them”
+- linux: unit/shared-browser.test.js: “a site the app may not use: the task waits for the owner, naming it, and carries on once allowed”
+- linux: e2e/browser-parity.test.js: “the same browser command from the desktop and from the side panel runs on one engine with one set of models”
+
 ### Fault injection
 
 **F1. Killing the daemon during a task**

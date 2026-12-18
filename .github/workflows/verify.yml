@@ -163,7 +163,7 @@ jobs:
       - run: npx --no-install playwright-core install chromium
       - name: Connect Chrome and the app-to-Chrome path on macOS
         timeout-minutes: 15
-        run: bash scripts/ci-test.sh macos chrome --test-concurrency=1 --test-force-exit tests/integration/chrome-host.test.js tests/e2e/chrome-bridge.test.js tests/e2e/chrome-agents.test.js tests/e2e/app-chrome.test.js tests/e2e/chrome-restart.test.js
+        run: bash scripts/ci-test.sh macos chrome --test-concurrency=1 --test-force-exit tests/integration/chrome-host.test.js tests/e2e/chrome-bridge.test.js tests/e2e/chrome-agents.test.js tests/e2e/app-chrome.test.js tests/e2e/chrome-restart.test.js tests/e2e/browser-parity.test.js
         env:
           CI: true
       # The update path on macOS: signed bundles, codesign identity checks, ditto, the installer.

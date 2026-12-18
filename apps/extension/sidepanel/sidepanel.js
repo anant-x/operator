@@ -213,7 +213,10 @@ function renderTask(task) {
     risk.textContent = `${approval.riskLevel || 'medium'} risk`;
     risk.className = `risk-badge ${approval.riskLevel || 'medium'}`;
     $('approval-action-type').textContent = approval.decision?.action?.type || '';
-    $('approval-reason').textContent = approval.reason || 'Confirmation required.';
+    const inApp = approval.authority === 'operator';
+    $('approval-reason').textContent = `${approval.reason || 'Confirmation required.'}${inApp ? ' This task came from the Operator app: approve it there. You can decline it here.' : ''}`;
+    $('btn-approve').classList.toggle('hidden', inApp);
+    $('btn-reject').textContent = inApp ? 'Decline' : 'Cancel';
     const target = approval.targetElement
       ? `Target: ${approval.targetElement.label || approval.targetElement.text || approval.targetElement.operatorId}`
       : approval.decision?.action?.url || '';
@@ -1062,6 +1065,7 @@ function renderParallelState(ps) {
     bind('data-a-approve', (id) => send(MSG_TYPE.APPROVE_ACTION, { agentId: id }));
     bind('data-a-reject', (id) => send(MSG_TYPE.REJECT_ACTION, { agentId: id, reason: 'Rejected from the agent board.' }));
     bind('data-a-dismiss', (id) => send(MSG_TYPE.DISMISS_AGENT, { agentId: id }));
+    bind('data-a-allow', (origin) => send('OPERATOR_BRIDGE_SITE', { action: 'grant', url: origin }));
     bind('data-a-open', async (id) => {
       await send(MSG_TYPE.FOCUS_AGENT, { agentId: id });
       document.querySelector('.seg-tab[data-tab="agent"]')?.click();
@@ -1093,11 +1097,20 @@ function agentCard(a) {
   const st = a.status;
   const isActive = ACTIVE_STATES.has(st) || st === 'monitoring';
   const host = hostOf(a.url);
+  const fromApp = a.origin === 'operator';
   let body = '';
-  if (st === 'waiting_approval' && a.pendingApproval) {
+  if (st === 'waiting_approval' && a.pendingApproval?.authority === 'operator') {
+    // A task from the Operator app is approved there (its policy, a standing rule, or you in the
+    // app); declining works from here too.
+    body = `<div class="agent-ask"><strong>Waiting for approval in Operator</strong><div>${escapeHtml(a.pendingApproval.reason || 'Confirm this action.')}</div>
+      <div class="form-footer"><button type="button" class="btn btn-xs btn-danger-outline" data-a-reject="${id}">Decline</button></div></div>`;
+  } else if (st === 'waiting_approval' && a.pendingApproval) {
     body = `<div class="agent-ask"><strong>Approval needed</strong><div>${escapeHtml(a.pendingApproval.reason || 'Confirm this action.')}</div>
       <div class="form-footer"><button type="button" class="btn btn-xs btn-primary" data-a-approve="${id}">Approve</button>
       <button type="button" class="btn btn-xs btn-danger-outline" data-a-reject="${id}">Reject</button></div></div>`;
+  } else if (st === 'waiting_user_input' && a.pendingSite) {
+    body = `<div class="agent-ask"><strong>${escapeHtml(a.pendingQuestion || 'Allow this site for Operator to continue.')}</strong>
+      <div class="form-footer"><button type="button" class="btn btn-xs btn-primary" data-a-allow="${escapeHtml(a.pendingSite.origin)}">Allow ${escapeHtml(hostOf(a.pendingSite.origin) || a.pendingSite.origin)}</button></div></div>`;
   } else if (st === 'waiting_user_input') {
     body = `<div class="agent-ask"><strong>${escapeHtml(a.pendingQuestion || 'Waiting for your reply')}</strong>
       <div class="agent-reply"><input type="text" data-reply-input="${id}" placeholder="Reply…" /><button type="button" class="btn btn-xs btn-primary" data-a-reply="${id}">Send</button></div></div>`;
@@ -1110,8 +1123,8 @@ function agentCard(a) {
   }
   return `<div class="apple-card agent-card ${a.focused ? 'focused' : ''} st-${STATUS_CLASS[st] || 'idle'}">
     <div class="list-item-top">
-      <span class="status-pill status-${STATUS_CLASS[st] === 'warn' ? 'running' : STATUS_CLASS[st] || 'idle'}">${escapeHtml(STATUS_LABEL[st] || st)}</span>
-      <span class="hint" style="margin:0;">${a.steps} steps${host ? ` · ${escapeHtml(host)}` : ''}</span>
+      <span class="status-pill status-${STATUS_CLASS[st] === 'warn' ? 'running' : STATUS_CLASS[st] || 'idle'}">${escapeHtml(st === 'running' && a.phase === 'retrying' ? 'Retrying' : STATUS_LABEL[st] || st)}</span>
+      <span class="hint" style="margin:0;">${fromApp ? 'From the Operator app · ' : ''}${a.steps} steps${host ? ` · ${escapeHtml(host)}` : ''}${a.model?.via === 'app' ? ' · Operator\'s models' : ''}</span>
     </div>
     <div class="agent-goal">${escapeHtml(a.goal)}</div>
     ${body}
