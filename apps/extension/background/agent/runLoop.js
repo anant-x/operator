@@ -625,7 +625,11 @@ export class LoopMethods {
     // What the action does, by the same rules the app uses (packages/routing/consequence.js). A task
     // from the app takes every consequential action to the app's policy, whatever this extension's
     // own permission mode allows; this extension's policy still applies on top.
-    const consequence = inferConsequence(action.type, targetElement || {}, { url: observation?.url || '', pressEnter: Boolean(action.pressEnter), game: Boolean(action.gamePrompt) });
+    // A game move only by what the page shows (a Krillion round open for answers, this action typing
+    // into its answer box), never by the model's say-so alone.
+    const round = observation?.krillion;
+    const game = Boolean(action.gamePrompt && round?.accepting && round.answerId && round.answerId === action.operatorId);
+    const consequence = inferConsequence(action.type, targetElement || {}, { url: observation?.url || '', pressEnter: Boolean(action.pressEnter), game });
     const appDecides = task.origin === 'operator';
     if (safety.requiresApproval || (appDecides && consequence !== 'none')) {
       task.status = TASK_STATUS.WAITING_APPROVAL;
