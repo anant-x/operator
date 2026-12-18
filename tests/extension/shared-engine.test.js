@@ -238,3 +238,20 @@ test('approvals: the app decides every consequential action of its tasks, by the
   await r.approvePendingAction({ authority: 'operator' }).catch(() => {});
   assert.equal(observed, 1, 'the app\'s approval proceeds to the stale-page check');
 });
+
+test('a finished task from the app stays findable by its core task id in the extension\'s history', async () => {
+  const { StateStore } = await import('../../apps/extension/shared/storage.js');
+  const m = new Map();
+  const store = new StateStore({ get: async (k) => m.get(k), set: async (k, v) => void m.set(k, v), remove: async (k) => void m.delete(k) });
+  await store.archiveTask({ id: 'x1', goal: 'play krillion and beat high score', status: TASK_STATUS.COMPLETED, origin: 'operator', coreTaskId: 'task-1', model: { via: 'app', provider: 'gemini', model: 'gemini-3.8-flash' },
+    totalSteps: 2, stepHistory: [{ stepNumber: 1, action: { type: 'navigate' }, verified: true }, { stepNumber: 2, action: { type: 'done' }, verified: true }], messages: [] });
+  await store.archiveTask({ id: 'x2', goal: 'check my email', status: TASK_STATUS.FAILED, failure: { kind: 'auth' }, stepHistory: [], messages: [] });
+  const [own, fromApp] = await store.getTaskHistory();
+  assert.equal(fromApp.coreTaskId, 'task-1');
+  assert.equal(fromApp.origin, 'operator');
+  assert.equal(fromApp.model.via, 'app');
+  assert.deepEqual(fromApp.activity.map((a) => a.type), ['navigate', 'done']);
+  assert.equal(own.origin, 'extension');
+  assert.equal(own.coreTaskId, null);
+  assert.equal(own.failure.kind, 'auth');
+});

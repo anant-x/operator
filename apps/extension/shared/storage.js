@@ -155,6 +155,8 @@ export class StateStore {
       goal: task.goal,
       status: task.status,
       dotId: task.dotId || null, projectId: task.projectId || null, watchId: task.watchId || null,
+      // Which interface started it (a task from the Operator app is found again by its core task id).
+      origin: task.origin || 'extension', coreTaskId: task.coreTaskId || null, model: task.model || null, failure: task.failure || null,
       startedAt: task.startedAt,
       finishedAt: task.finishedAt || Date.now(),
       activity:(task.stepHistory||[]).slice(-40).map(step=>({step:step.stepNumber,type:step.action?.type,verified:step.verified===true})),

@@ -467,7 +467,7 @@ const agentView = (a) => {
   const pa = t.pendingApproval;
   return {
     task_id: t.coreTaskId, agent: a.id, status: t.status, phase: t.currentPhase || '', detail: t.currentPhaseDetail || '',
-    steps: t.totalSteps || 0, tab: t.activeTabId != null ? { id: t.activeTabId, url: t.activeUrl || '', title: t.activeTitle || '' } : null,
+    steps: t.totalSteps || t.stepCount || 0, tab: t.activeTabId != null ? { id: t.activeTabId, url: t.activeUrl || '', title: t.activeTitle || '' } : null,
     retry: t.retry || null, model: t.model || null,
     pending_approval: pa ? { id: pa.id || `${t.id}:${pa.stepNumber}`, step: pa.stepNumber, authority: pa.authority || 'extension', consequence: pa.consequence || 'send', domain: pa.domain || '',
       reason: String(pa.reason || '').slice(0, 300), action: { type: pa.decision?.action?.type || '', target: String(pa.targetElement?.text || pa.targetElement?.label || '').slice(0, 120),
