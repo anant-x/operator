@@ -90,6 +90,8 @@ export class AgentRunner {
       origin: options.origin === 'operator' ? 'operator' : 'extension',
       coreTaskId: options.origin === 'operator' && /^[\w-]{1,80}$/.test(String(options.coreTaskId || '')) ? String(options.coreTaskId) : null,
       route: options.route || null,
+      // An app task closes the tabs it opened when it ends, unless the app asked to keep them.
+      keepTabs: options.origin === 'operator' && Boolean(options.keepTabs),
       providerRetries: 0,
       retry: null,
       model: null,

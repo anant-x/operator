@@ -227,3 +227,13 @@ test('the desktop command center sends the production command to the browser, in
   await submit({ text: 'tidy the weekly standup notes', route: 'development' }, { owner: owner2, attachmentsDir: '/nonexistent' });
   assert.equal([...kv.values()][0][0].route, 'development');
 });
+
+test('keep_tabs reaches the engine only when the task asks for it', async () => {
+  const done = [{ status: 'completed', steps: 2, tab: TAB, final_answer: 'Found it.' }];
+  const keep = fakeChrome(done);
+  await runSharedBrowserTask(context(keep.client, { task: { goal: 'find the release date', input: { keep_tabs: true } } }).ctx, { pollMs: 1 });
+  assert.equal(keep.calls.find((c) => c.method === 'agent.start').params.keep_tabs, true);
+  const plain = fakeChrome(done);
+  await runSharedBrowserTask(context(plain.client, { task: { goal: 'find the release date', input: {} } }).ctx, { pollMs: 1 });
+  assert.equal('keep_tabs' in plain.calls.find((c) => c.method === 'agent.start').params, false);
+});

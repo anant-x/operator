@@ -84,7 +84,8 @@ export async function runSharedBrowserTask(ctx, { pollMs = 700, reconnectPollMs 
   let v;
   for (;;) {
     try {
-      v = await call('agent.start', { goal, ...(input.route ? { route: String(input.route) } : {}), ...(Number.isInteger(input.tab) ? { tab: input.tab } : {}) }, 'act');
+      v = await call('agent.start', { goal, ...(input.route ? { route: String(input.route) } : {}), ...(Number.isInteger(input.tab) ? { tab: input.tab } : {}),
+        ...(input.keep_tabs ? { keep_tabs: true } : {}) }, 'act');
       break;
     } catch (e) { if (!unreachable(e)) throw e; await reconnect(); }
   }

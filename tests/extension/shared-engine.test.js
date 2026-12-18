@@ -255,3 +255,65 @@ test('a finished task from the app stays findable by its core task id in the ext
   assert.equal(own.coreTaskId, null);
   assert.equal(own.failure.kind, 'auth');
 });
+
+test('a task from the app closes the tabs it opened when it ends; the owner\'s tab, keep_tabs and side-panel tasks keep theirs', async () => {
+  const { AgentPool } = await import('../../apps/extension/background/agentPool.js');
+  const { StateStore } = await import('../../apps/extension/shared/storage.js');
+  const mem = new Map();
+  const store = new StateStore({ get: async (k) => mem.get(k), set: async (k, v) => void mem.set(k, v), remove: async (k) => void mem.delete(k) });
+  const closed = [];
+  let next = 100;
+  const browser = {
+    openTab: async (url) => ({ id: ++next, url }),
+    getTab: async (id) => (closed.includes(id) ? null : { id }),
+    closeTabById: async (id) => { closed.push(id); },
+    groupTab: async () => {},
+  };
+  const finished = [];
+  const pool = new AgentPool({ store, browser, planner: {}, onTaskFinished: (t) => finished.push(t.id) });
+  const agentWith = async (id, ownerTab) => {
+    const agent = pool._createAgent(id, null, ownerTab ? [ownerTab] : []);
+    await agent.scopedBrowser.openTab('https://docs.acme.io/');
+    return agent;
+  };
+
+  // Ends: the tab it opened closes; the owner's tab (7) stays; the app still hears about the end.
+  const app = await agentWith('agent_app', 7);
+  await app.runner.onTaskFinished({ id: 't-app', origin: 'operator', status: TASK_STATUS.COMPLETED });
+  assert.deepEqual(closed, [101]);
+  assert.deepEqual([...app.tabIds], [7], 'the owner\'s tab is never closed');
+  assert.deepEqual(finished, ['t-app']);
+  assert.deepEqual((await store.getAgentIndex()).find((e) => e.id === 'agent_app').opened, []);
+
+  // Failed and stopped runs close theirs too.
+  const failed = await agentWith('agent_failed');
+  await failed.runner.onTaskFinished({ id: 't-f', origin: 'operator', status: TASK_STATUS.FAILED });
+  assert.deepEqual(closed, [101, 102]);
+
+  // keep_tabs, a task started in the side panel, and a task still monitoring keep their tabs.
+  const kept = await agentWith('agent_kept');
+  await kept.runner.onTaskFinished({ id: 't-k', origin: 'operator', keepTabs: true, status: TASK_STATUS.COMPLETED });
+  const panel = await agentWith('agent_panel');
+  await panel.runner.onTaskFinished({ id: 't-p', origin: 'extension', status: TASK_STATUS.COMPLETED });
+  const watching = await agentWith('agent_watch');
+  await watching.runner.onTaskFinished({ id: 't-w', origin: 'operator', status: TASK_STATUS.MONITORING });
+  assert.deepEqual(closed, [101, 102], 'nothing else closed');
+
+  // After a service-worker restart the pool still knows which tabs an agent opened.
+  const index = await store.getAgentIndex();
+  assert.deepEqual(index.find((e) => e.id === 'agent_kept').opened, [103]);
+  await store.saveAgentTask('agent_kept', { id: 't-k2', origin: 'operator', status: TASK_STATUS.COMPLETED });
+  const again = new AgentPool({ store, browser, planner: {} });
+  await again.recover();
+  assert.deepEqual([...again.agents.get('agent_kept').openedTabIds], [103]);
+
+  // keep_tabs reaches the task only for tasks from the app.
+  const runner = new AgentRunner({ store, browser: { getActiveTab: async () => null }, planner: {} });
+  const keepFor = async (options) => {
+    runner.startLoop = async () => {}; runner._runLoop = async () => {};
+    const t = await runner.startTask('look up the release date', { backgroundOnly: true, ...options }).catch(() => null);
+    return t?.keepTabs;
+  };
+  assert.equal(await keepFor({ origin: 'operator', coreTaskId: 'task-9', keepTabs: true }), true);
+  assert.equal(await keepFor({ keepTabs: true }), false);
+});

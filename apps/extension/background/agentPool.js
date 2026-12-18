@@ -106,6 +106,8 @@ export class ScopedBrowser {
   async _ensureTab() {
     const tab = await this.base.openTab('about:blank', { active: false });
     this.agent.tabIds.add(tab.id);
+    this.agent.openedTabIds?.add(tab.id);
+    this.agent.onTabOpened?.();
     await this.base.groupTab?.(tab.id, this.agent);
     return tab;
   }
@@ -154,6 +156,8 @@ export class ScopedBrowser {
   async openTab(url) {
     const tab = await this.base.openTab(url, { active: false });
     this.agent.tabIds.add(tab.id);
+    this.agent.openedTabIds?.add(tab.id);
+    this.agent.onTabOpened?.();
     this.agent.focusTabId = tab.id;
     await this.base.groupTab?.(tab.id, this.agent);
     return tab;
@@ -169,6 +173,7 @@ export class ScopedBrowser {
     if (!this.agent.tabIds.has(tabId)) return { ok: false, error: `Tab ${tabId} is not one of this agent's tabs.` };
     await this.base.closeTabById(tabId);
     this.agent.tabIds.delete(tabId);
+    this.agent.openedTabIds?.delete(tabId);
     const rest = await this._ownedTabs();
     const next = rest[0] || (await this._ensureTab());
     this.agent.focusTabId = next.id;
@@ -242,8 +247,11 @@ export class AgentPool {
   }
 
   // ---------- lifecycle ----------
-  _createAgent(id, initialTask = null, tabIds = []) {
-    const agent = { id, tabIds: new Set(tabIds), focusTabId: null, createdAt: Date.now(), color: null };
+  _createAgent(id, initialTask = null, tabIds = [], openedTabIds = []) {
+    // openedTabIds: the tabs this agent opened itself (never a tab the owner was using).
+    const agent = { id, tabIds: new Set(tabIds), openedTabIds: new Set(openedTabIds), focusTabId: null, createdAt: Date.now(), color: null };
+    // Saved at once, so the pool still knows which tabs are the agent's own after a restart.
+    agent.onTabOpened = () => { this._persistIndex().catch(() => {}); };
     agent.store = new ScopedStore(this.store, id, initialTask);
     agent.scopedBrowser = new ScopedBrowser(this.browser, agent);
     agent.runner = new AgentRunner({
@@ -252,7 +260,10 @@ export class AgentPool {
       planner: this.planner,
       watcher: this.watcher,
       siteGuard: this.siteGuard,
-      onTaskFinished: (t) => this.onTaskFinished?.(t),
+      onTaskFinished: async (t) => {
+        await this._closeAppTaskTabs(agent, t).catch(() => {});
+        return this.onTaskFinished?.(t);
+      },
       onStateChange: (state) => this._onRunnerState(agent, state),
     });
     this.agents.set(id, agent);
@@ -276,6 +287,25 @@ export class AgentPool {
     this.onChange();
   }
 
+  /**
+   * A task from the Operator app closes the background tabs it opened when it ends (completed,
+   * failed or stopped), as the app's own agent always did, unless it asked to keep them
+   * (keep_tabs). A tab the owner was already using is never closed, and tasks started in the
+   * side panel keep their tabs as before.
+   */
+  async _closeAppTaskTabs(agent, task) {
+    if (task?.origin !== 'operator' || task.keepTabs || !TERMINAL.has(task.status)) return;
+    const own = [...agent.openedTabIds].filter((id) => agent.tabIds.has(id));
+    if (!own.length) return;
+    for (const id of own) {
+      await Promise.resolve(this.browser.closeTabById?.(id)).catch(() => {});
+      agent.tabIds.delete(id);
+      agent.openedTabIds.delete(id);
+    }
+    if (own.includes(agent.focusTabId)) agent.focusTabId = null;
+    await this._persistIndex();
+  }
+
   async _afterTerminal(agent) {
     if (agent._terminalHandled === agent.store.task?.id + agent.store.task?.status) return;
     agent._terminalHandled = agent.store.task?.id + agent.store.task?.status;
@@ -285,7 +315,7 @@ export class AgentPool {
   }
 
   async _persistIndex() {
-    const idx = [...this.agents.values()].map((a) => ({ id: a.id, tabIds: [...a.tabIds], createdAt: a.createdAt }));
+    const idx = [...this.agents.values()].map((a) => ({ id: a.id, tabIds: [...a.tabIds], opened: [...a.openedTabIds], createdAt: a.createdAt }));
     await this.store.saveAgentIndex(idx);
   }
 
@@ -304,7 +334,7 @@ export class AgentPool {
       for (const entry of idx) {
         const task = await this.store.getAgentTask(entry.id);
         if (!task) continue;
-        const agent = this._createAgent(entry.id, task, entry.tabIds || []);
+        const agent = this._createAgent(entry.id, task, entry.tabIds || [], entry.opened || []);
         agent.createdAt = entry.createdAt || agent.createdAt;
         for (const id of task.managedTabIds || []) agent.tabIds.add(id);
         if (task.activeTabId) agent.tabIds.add(task.activeTabId);

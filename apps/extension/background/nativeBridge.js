@@ -377,7 +377,7 @@ export class NativeBridge {
         if (!goal) throw fail('bad_request', 'A task needs a goal.');
         if (!/^[\w-]{1,80}$/.test(id)) throw fail('bad_request', 'agent.start needs the app task id (task_id).');
         return this.#agentView(await a.start(goal, { coreTaskId: id, route: p.route ? String(p.route).slice(0, 40) : null,
-          tabId: Number.isInteger(p.tab) ? p.tab : null,
+          tabId: Number.isInteger(p.tab) ? p.tab : null, keepTabs: p.keep_tabs === true,
           continueFromId: typeof p.continue_from === 'string' ? p.continue_from.slice(0, 80) : null }), role);
       }
       case 'agent.get': return this.#agentView(await a.get(id), role);

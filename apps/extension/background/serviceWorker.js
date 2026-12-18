@@ -495,7 +495,7 @@ bridge.agents = {
     const waiting = await queuedFor(o.coreTaskId);
     if (waiting) return queuedView(o.coreTaskId, waiting);
     const from = prev?.store.task?.id || o.continueFromId || null;
-    const r = await pool.start(goal, { origin: 'operator', coreTaskId: o.coreTaskId, route: o.route,
+    const r = await pool.start(goal, { origin: 'operator', coreTaskId: o.coreTaskId, route: o.route, keepTabs: Boolean(o.keepTabs),
       ...(o.tabId ? { tabId: o.tabId } : { backgroundOnly: true }), ...(from ? { continueFromId: from } : {}) });
     return r.queued ? queuedView(o.coreTaskId, { id: r.queueId }) : agentView(pool.get(r.agentId));
   },
