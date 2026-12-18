@@ -10,6 +10,9 @@
 // the owner choose; that choice is remembered (see learn()).
 
 export const ROUTE_IDS = ['ask', 'desktop', 'browser', 'research', 'communication', 'development', 'api'];
+// Equal evidence is settled in v18.0's rule order, so "summarize my unread email" still goes to the
+// agent that can read mail rather than to research.
+const PRECEDENCE = ['desktop', 'browser', 'development', 'communication', 'research', 'ask', 'api'];
 
 /** Web destinations Operator knows by name. `host` matches open tabs; `url` opens the site. */
 export const SITES = [
@@ -169,7 +172,7 @@ export function routeCommand(text, ctx = {}) {
     if (best) add(best.e.route, 3 + Math.min(2, (best.e.n || 1) - 1), `you sent a similar command to ${best.e.route} before`);
   }
 
-  const ranked = ROUTE_IDS.map((r) => [r, scores[r]]).sort((a, b) => b[1] - a[1]);
+  const ranked = ROUTE_IDS.map((r) => [r, scores[r]]).sort((a, b) => b[1] - a[1] || PRECEDENCE.indexOf(a[0]) - PRECEDENCE.indexOf(b[0]));
   const [[top, s1], [second, s2]] = ranked;
   let route = s1 > 0 ? top : (/\?\s*$/.test(raw) ? 'ask' : 'api');
   const margin = s1 - s2;
