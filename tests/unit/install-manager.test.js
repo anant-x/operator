@@ -148,6 +148,9 @@ test('only verified Operator processes are signalled', async (t) => {
   await assert.rejects(m.quitInstance(p3.pid, { confirm: true }), /managed separately/);
   await assert.rejects(m.quitInstance(process.pid, { confirm: true }), /cannot be quit/);
   await assert.rejects(m.archive(impostor, { confirm: true }), /not a copy of Operator/);
+  // Nor is another app reported as a second Operator (on a Mac, every running app matches the process pattern).
+  const { problems } = await m.assess();
+  assert.deepEqual(problems.filter((p) => p.kind === 'other_instance').map((p) => p.id), []);
   assert.ok(alive(p1.pid) && alive(p2.pid) && alive(p3.pid), 'nothing was signalled');
   assert.ok(existsSync(impostor));
 });
