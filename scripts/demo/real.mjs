@@ -33,8 +33,8 @@ const model = rehearse ? await (await import('./stub-model.mjs')).startStubModel
 const GOV = 'https://www.gov.hk/tc/about/abouthk/holiday/2027.htm', GOV_EN = GOV.replace('/tc/', '/en/');
 const TASKS = [
   { id: 'holiday', title: 'Hong Kong long weekends', url: GOV, approve: true,
-    request: "I can't read Chinese. Find every 2027 public holiday on this official page that falls on a Friday or Monday, and publish the list in English on dpaste.com, kept for one year, for my classmates",
-    goal: `I can't read Chinese. Find every 2027 public holiday on this official page that falls on a Friday or Monday: ${GOV} Then publish the list in English (date, weekday, name) on https://dpaste.com/ set to be deleted in one year, for my classmates. Give me the public link.` },
+    request: "I can't read Chinese. Find every 2027 public holiday on this official page that falls on a Friday or Monday, and publish the list in English on dpaste.com, kept for one year, for my classmates. Just the list, no links",
+    goal: `I can't read Chinese. Find every 2027 public holiday on this official page that falls on a Friday or Monday: ${GOV} Then publish the list in English (date, weekday, name) on https://dpaste.com/ set to be deleted in one year, for my classmates. Publish just the list, with no links in it. Give me the public link.` },
   { id: 'krillion', title: 'Play Krillion', url: 'https://krillion.io/', approve: false,
     request: "Play today's Krillion daily dive for me and go as deep as you can",
     goal: "Play today's Krillion daily dive for me at https://krillion.io/ and go as deep as you can. Finish all 7 prompts, then tell me the final score." },
