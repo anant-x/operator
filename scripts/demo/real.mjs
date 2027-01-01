@@ -168,7 +168,7 @@ try {
     results.push(r);
     await cdp.send('Target.activateTarget', { targetId: mine.targetId });
     if (t.id === 'holiday' && !declined) {
-      if (!link) throw Error(`${head}: no public link`);
+      if (!link) throw Error(`${head}: no public link. Operator's task ${task.status}: ${r.answer}`);
       await pause(3);
       await say(`${head}: opening the public link fresh: ${link}`);
       await mine.send('Page.navigate', { url: 'about:blank' });

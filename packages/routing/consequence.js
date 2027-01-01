@@ -81,7 +81,13 @@ export const RANK = { none: 0, send: 1, delete: 2, account: 2, purchase: 3, paym
 // does it. Only a menu with exactly such a label, and only a length of time as the choice.
 const EXPIRY = /^(auto[- ]?)?(delete|remove|expire)s? (in|after):?$/i;
 const A_WHILE = /^(in |after )?(an?|one|two|three|four|five|six|seven|eight|nine|ten|\d+) ?(hour|day|week|month|year)s?$/i;
-const setsExpiry = (el, choice) => el.tag === 'select' && EXPIRY.test(readable(el.label)) && A_WHILE.test(readable(choice));
+/** What the page shows for a choice named by its value or its text, matched as content/actionExecutor.js picks it. */
+function shown(options, choice) {
+  if (!Array.isArray(options)) return choice;
+  const want = String(choice ?? '').trim().toLowerCase(), is = (x) => String(x || '').trim().toLowerCase();
+  return want ? (options.find((o) => is(o.value) === want) || options.find((o) => is(o.text) === want) || options.find((o) => is(o.text).includes(want)))?.text : '';
+}
+const setsExpiry = (el, choice) => el.tag === 'select' && EXPIRY.test(readable(el.label)) && A_WHILE.test(readable(shown(el.options, choice)));
 
 /**
  * @param {string} type click | select | type | press_key | …

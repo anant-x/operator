@@ -39,7 +39,11 @@ export async function startGeminiModel() {
       used.input += j.usageMetadata?.promptTokenCount || 0;
       used.output += (j.usageMetadata?.candidatesTokenCount || 0) + (j.usageMetadata?.thoughtsTokenCount || 0);
       writeFileSync(COUNT, JSON.stringify(used));
-      calls.push({ model, ms: Date.now() - started, status: r.status, ...(r.ok ? {} : { error: String(j.error?.message || '').slice(0, 300) }) });
+      // What the model chose, for the log: the action only, as it answered it.
+      const said = (j.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || '').join('');
+      const step = /"action"\s*:\s*(\{[^{}]*\})/.exec(said)?.[1]?.replace(/\s+/g, ' ').slice(0, 300);
+      console.log(`  ${new Date().toLocaleTimeString('en-GB')} call ${used.calls} of ${LIMIT}: ${r.ok ? step || said.slice(0, 120).replace(/\s+/g, ' ') : `refused, ${r.status}`}`);
+      calls.push({ model, ms: Date.now() - started, status: r.status, step, ...(r.ok ? {} : { error: String(j.error?.message || '').slice(0, 300) }) });
       send(r.status, text);
     } catch (e) {
       calls.push({ model, ms: Date.now() - started, error: e.message });
