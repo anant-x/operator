@@ -228,6 +228,15 @@ test('approvals: the app decides every consequential action of its tasks, by the
   const round = { url: 'https://krillion.io/', elements: [{ operatorId: 'op-7', tag: 'input', label: 'Your answer' }], krillion: { accepting: true, answerId: 'op-7', category: 'Name a fish' } };
   const answer = { type: 'type', operatorId: 'op-7', text: 'Salmon', pressEnter: true, gamePrompt: 'Name a fish' };
   assert.equal(typeof await r._gate(task({ origin: 'operator', originDomain: 'krillion.io' }), { permissionMode: 'ask' }, { thought: 'answer' }, answer, { observation: round, targetTab: { id: 5 }, stepNumber: 1 }), 'object');
+  // The dive's own two buttons are moves of the game too. Anything else there is asked about, and so are they elsewhere.
+  const press = async (text, { krillion = { mode: 'dive', accepting: false }, type = 'button', mode = 'ask' } = {}) => {
+    const url = krillion ? 'https://krillion.io/' : 'https://portal.example/';
+    const o = { url, elements: [{ operatorId: 'op-9', tag: 'button', type, text }], krillion };
+    return await r._gate(task({ origin: 'operator', originDomain: new URL(url).hostname }), { permissionMode: mode }, { thought: 'play' }, { type: 'click', operatorId: 'op-9' }, { observation: o, targetTab: { id: 6 }, stepNumber: 1 }) === BREAK ? 'asks' : 'goes';
+  };
+  for (const mode of ['ask', 'autonomous']) assert.deepEqual([await press('▼ BEGIN DESCENT', { mode }), await press('DESCEND ↓', { mode })], ['goes', 'goes'], mode);
+  assert.deepEqual([await press('Descend', { krillion: null }), await press('Descend', { type: 'submit' }), await press('Descend', { krillion: { mode: 'party' } }), await press('Join party'), await press('Delete my scores'), await press('Descend and share')],
+    Array(6).fill('asks'));
   const claimed = task({ origin: 'operator', originDomain: 'web.whatsapp.com' });
   assert.equal(await r._gate(claimed, { permissionMode: 'autonomous' }, { thought: 'reply' }, { ...send, gamePrompt: 'Name a fish' }, ctx), BREAK, 'the model calling a message a game move changes nothing');
   assert.equal(claimed.pendingApproval.consequence, 'send');

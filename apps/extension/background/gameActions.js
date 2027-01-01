@@ -1,6 +1,7 @@
+import { isBegin, isDescend } from '../shared/policy/gameMove.js';
+
 // Fixed entry points and bot moves avoid spending a model turn on predictable decisions.
 const DIVE_BEGINS = 'The dive begins.';
-const says = (e, re) => !e.disabled && re.test(String(e.text || e.label || '').replace(/[^\p{L}\p{N} ]+/gu, ' ').trim());
 
 /** A round whose clock is running: the page shows its question and takes answers now. */
 export const isLiveRound = (observation) => Boolean(observation?.krillion?.accepting && observation.krillion.category);
@@ -9,11 +10,11 @@ export const isLiveRound = (observation) => Boolean(observation?.krillion?.accep
 function diveStep(task, observation) {
   const round = observation.krillion;
   if (round?.mode !== 'dive' || round.accepting) return null;
-  const button = (re) => (observation.elements || []).find((e) => says(e, re));
-  const next = button(/^descend$/i);
+  const button = (is) => (observation.elements || []).find((e) => !e.disabled && is(e));
+  const next = button(isDescend);
   if (next) return { action: { type: 'click', operatorId: next.operatorId }, expectedOutcome: 'The next prompt opens.' };
   if (round.category) return { action: { type: 'wait', waitMs: 400 }, expectedOutcome: 'The round opens for answers.' };
-  const begin = button(/^begin descent$/i);
+  const begin = button(isBegin);
   const begun = (task.totalSteps || 0) > 8 || (task.stepHistory || []).some((s) => s.expectedOutcome === DIVE_BEGINS);
   return begin && !begun ? { action: { type: 'click', operatorId: begin.operatorId }, expectedOutcome: DIVE_BEGINS } : null;
 }
