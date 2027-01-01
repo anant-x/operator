@@ -10,8 +10,10 @@ import { Router, textOf } from '../../packages/providers/index.js';
 import { browserWorker } from '../../apps/core/workers.js';
 import { modelHandler, MODELS_ENDPOINT } from '../../apps/core/modelEndpoint.js';
 
+// The adverts come from another host, as real ones do: Chrome opens six connections to a host at most,
+// and adverts that hold all six would keep the next page from ever being fetched.
 const BUSY = `<!doctype html><title>Busy</title><p id="n">Count: 0</p><button type="button" onclick="n.textContent='Count: '+(++c)">Next</button> <a href="/slow">Open the next page</a>
-<script>let c=0;const n=document.getElementById('n');const ad=()=>{const f=document.createElement('iframe');f.width=f.height=20;f.src='/hang?'+Math.random();document.body.append(f)};addEventListener('load',()=>{setTimeout(ad,50);setInterval(ad,1500)})</script>`;
+<script>let c=0;const n=document.getElementById('n');const ad=()=>{const f=document.createElement('iframe');f.width=f.height=20;f.src='http://localhost:'+location.port+'/hang?'+Math.random();document.body.append(f)};addEventListener('load',()=>{setTimeout(ad,50);setInterval(ad,1500)})</script>`;
 
 test('a page with endless adverts costs no waiting, and a slow next page is still waited for', { timeout: 150000 }, async (t) => {
   if (skipWithoutDaemon(t)) return;
@@ -22,7 +24,7 @@ test('a page with endless adverts costs no waiting, and a slow next page is stil
     if (req.url === '/slow') setTimeout(() => send('<!doctype html><title>Next</title><p>You arrived.</p>'), 2500);
     else send(BUSY);
   });
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  await new Promise((r) => server.listen(0, r));
   t.after(() => { server.closeAllConnections(); server.close(); });
   const site = `http://127.0.0.1:${server.address().port}`;
   const c = await connectedChrome({ version: '18.1.0' });
@@ -49,7 +51,8 @@ test('a page with endless adverts costs no waiting, and a slow next page is stil
   await c.launch();
   await c.owner.callEndpoint('chrome', 'sites.grant', { origin: site }, { effect: 'act' });
   const { id } = await c.owner.call('task.create', { kind: 'browser', goal: `Press Next three times on ${site}/busy, then open the next page`, input: {} });
-  const task = await until(async () => { const x = await c.owner.call('task.get', { id }); return /completed|failed|cancelled/.test(x.status) && x; }, { timeoutMs: 120000, message: 'the task' });
+  const task = await until(async () => { const x = await c.owner.call('task.get', { id }); return /completed|failed|cancelled/.test(x.status) && x; }, { timeoutMs: 45000, message: 'the task' })
+    .catch(async (e) => { const x = await c.owner.call('task.get', { id }); throw Error(`${e.message}: ${x.status} ${JSON.stringify(x.progress)}\nsteps: ${JSON.stringify(turns)}`); });
   const gaps = turns.slice(1).map((x, i) => x.at - turns[i].at);
   t.diagnostic(`seconds between steps: ${gaps.map((g) => (g / 1000).toFixed(1)).join(', ')}`);
   assert.equal(task.status, 'completed', JSON.stringify(task.error));

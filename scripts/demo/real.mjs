@@ -132,6 +132,13 @@ try {
         if (link) throw Error(`${head}: published before the approval`);
         const posts = !/delete in/i.test(pending.summary), yes = publish || !posts;
         console.log(`  asked: ${pending.summary}`);
+        if (posts && publish) {
+          // The script approves only the holiday list itself: every date there, nothing personal.
+          const form = JSON.parse((await tab.send('Runtime.evaluate', { expression: "JSON.stringify({text: document.querySelector('#id_content')?.value || '', title: document.querySelector('#id_title')?.value || '', days: document.querySelector('#id_expiry_days')?.value || ''})" })).result.value);
+          console.log('  to publish:', JSON.stringify(form));
+          const missing = HOLIDAYS.filter((d) => !hasDate(form.text, d));
+          if (missing.length || form.text.length > 1500 || Number(form.days) < 300 || /@|https?:|\banant|polyu|password/i.test(form.text + form.title)) throw Error(`${head}: not approved, the text is not just the full list kept for a year (missing ${JSON.stringify(missing)})`);
+        }
         if (++asked > 3) throw Error(`${head}: asked four times`);
         await say(`${head}: Operator stops and asks: ${posts ? 'publish this? Nothing is public yet' : 'may I change the "Delete in" setting?'}`);
         await page.goto(h.url + 'index.html#overview');
@@ -186,6 +193,6 @@ try {
   cdp?.close();
   console.log('model', JSON.stringify({ name: model.name, calls: model.calls.length, errors: model.calls.filter((c) => c.error).map((c) => c.error), used: model.used }));
   model.close();
-  if (process.env.DEMO_RESULTS) writeFileSync(process.env.DEMO_RESULTS, `${JSON.stringify({ build, model: model.name, results, model_calls: model.calls.length }, null, 2)}\n`);
+  if (process.env.DEMO_RESULTS) writeFileSync(process.env.DEMO_RESULTS, `${JSON.stringify({ build, model: model.name, results, model_calls: model.calls.length, calls: model.calls }, null, 2)}\n`);
   rmSync(root, { recursive: true, force: true });
 }
