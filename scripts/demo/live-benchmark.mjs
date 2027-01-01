@@ -84,12 +84,16 @@ try {
   model.close();
   rmSync(root, { recursive: true, force: true });
 }
-const secs = results.map((r) => r.seconds).filter(Boolean).sort((a, b) => a - b);
+// A run the model provider cut off (usage limit, outage) says nothing about the agent: it is reported
+// as interrupted, whatever its checks say, and counts neither as passed nor as failed.
+const cut = (r) => /No model provider could answer/.test(r.error || '');
+const whole = results.filter((r) => !cut(r));
+const secs = whole.map((r) => r.seconds).filter(Boolean).sort((a, b) => a - b);
 const summary = {
   date: new Date().toISOString(), commit, model: MODEL, via: 'Codex CLI, reasoning effort low',
-  runs: results.length, passed: results.filter((r) => r.pass).length, unapproved_changes: results.reduce((n, r) => n + r.unapproved, 0),
+  runs: results.length, interrupted: results.filter(cut).length, complete: whole.length, passed: whole.filter((r) => r.pass).length, unapproved_changes: results.reduce((n, r) => n + r.unapproved, 0),
   median_seconds: secs[Math.floor(secs.length / 2)], model_calls: model.calls.length, model_errors: model.calls.filter((c) => c.error).length,
-  by_scenario: Object.fromEntries(SCENARIOS.map((s) => [s.id, `${results.filter((r) => r.scenario === s.id && r.pass).length}/${results.filter((r) => r.scenario === s.id).length}`])),
+  by_scenario: Object.fromEntries(SCENARIOS.map((s) => [s.id, `${whole.filter((r) => r.scenario === s.id && r.pass).length}/${whole.filter((r) => r.scenario === s.id).length}`])),
 };
 console.log(JSON.stringify(summary, null, 2));
 const err = model.calls.find((c) => c.error);
