@@ -220,6 +220,10 @@ test('approvals: the app decides every consequential action of its tasks, by the
   // A harmless step of a task from the app goes ahead without asking.
   const nav = await r._gate(task({ origin: 'operator', originDomain: 'web.whatsapp.com' }), { permissionMode: 'ask' }, { thought: 'open archive' }, { type: 'click', operatorId: 'op-2' }, ctx);
   assert.equal(typeof nav, 'object');
+  // A button no list knows is asked about, whatever the extension's own mode.
+  const unknown = task({ origin: 'operator', originDomain: 'portal.example' });
+  assert.equal(await r._gate(unknown, { permissionMode: 'autonomous' }, { thought: 'quit it' }, { type: 'click', operatorId: 'op-3' }, { ...ctx, observation: { url: 'https://portal.example/', elements: [{ operatorId: 'op-3', tag: 'button', text: 'Quit course' }] } }), BREAK);
+  assert.equal(unknown.pendingApproval.authority, 'operator');
   // A game answer is not a message, but only when the page shows a round open for that box.
   const round = { url: 'https://krillion.io/', elements: [{ operatorId: 'op-7', tag: 'input', label: 'Your answer' }], krillion: { accepting: true, answerId: 'op-7', category: 'Name a fish' } };
   const answer = { type: 'type', operatorId: 'op-7', text: 'Salmon', pressEnter: true, gamePrompt: 'Name a fish' };

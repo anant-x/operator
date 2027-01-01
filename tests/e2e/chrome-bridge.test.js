@@ -94,7 +94,7 @@ test('the app and the agents use the owner\'s Chrome through the native bridge',
   const many = await Promise.all([1, 2, 3, 4].map(async (n) => {
     const tab = (await call(agent, 'tabs.open', { url: `${site}/page/${n}` })).tab;
     const o = (await call(agent, 'page.observe', { tab: tab.id })).observation;
-    const go = o.elements.find((e) => e.text === 'Go');
+    const go = o.elements.find((e) => e.text === 'Show more');
     const r = await call(agent, 'page.act', { tab: tab.id, action: { type: 'click', operatorId: go.id }, expect: { text: `Done ${n}` } });
     await call(agent, 'tabs.close', { tab: tab.id });
     return r.verified;

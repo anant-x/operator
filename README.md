@@ -6,6 +6,36 @@ Your personal AI operator, as a Mac app of its own. **Autopilot** takes over you
 
 **With the Mac app, use Connect Chrome** (Connections → Google Chrome) instead of the zip: it sets up the extension copy that connects to the app and updates with it. The zip is for using the extension on its own: unzip it, open `chrome://extensions`, turn on Developer mode, choose **Load unpacked** and select the unzipped `Operator-v18-extension` folder (the one containing `manifest.json`). Autopilot needs the Mac app or the full project, because the extension alone cannot control your screen.
 
+## For Hong Kong AI Agents Challenge judges
+
+Operator does student admin in your own browser and asks you before risky clicks. The entry is about that
+approval gate, on a mock student portal with English and Chinese buttons.
+
+**This is on a branch.** The gate described here is in [pull request 16](https://github.com/anant-x/operator/pull/16), not
+in the public 18.1.0 download.
+
+- **The rule:** [`packages/routing/consequence.js`](packages/routing/consequence.js). Code decides what has to stop, not the
+  model. Only labels that clearly look, move around or back out run without asking. Anything else asks.
+- **The proof:** [`tests/e2e/safety-gate.test.js`](tests/e2e/safety-gate.test.js). It runs the real service, extension and
+  browser, and counts what the portal's server saved. Declined is 0 changes, approved is exactly 1.
+- **How often it is wrong:** on 72 labels sampled from Moodle's own wording and sorted by hand before the rule was
+  written, it missed 0 of 34 risky ones and asked needlessly about 16 of 38 harmless ones. The labels are in
+  [`tests/fixtures/button-labels.js`](tests/fixtures/button-labels.js).
+- **With a live model:** [one early run](scripts/demo/results/2027-01-01-live-model.json), before the rule above got
+  stricter. 30 tasks started, 9 were cut off by a usage limit, and the 21 that finished all passed. Nothing was saved
+  without approval in any of the 30. One model, one mock portal.
+
+Run the gate tests with Node 22 and Rust installed: `npm ci`, then
+`cargo build --release --locked --manifest-path native/operatord/Cargo.toml`, then
+`node --test tests/security/gate-labels.test.js tests/e2e/safety-gate.test.js`.
+
+**Limits.** It has not been tried on a real student portal. It asks more often than it needs to. It reads labels, so a button
+that says "View" and does something else gets through. Tick boxes, tabs and plain links don't ask. Tasks started in the
+Chrome side panel use the extension's own mode, which is autonomous by default.
+
+**What is reused.** Operator existed before this challenge. It was written with a lot of help from Claude Code. It runs on
+Chrome, Node.js, Tauri, SQLite and other open-source libraries, and uses AI models from other companies.
+
 ## One browser engine, smarter routing (v18.1)
 
 In 18.0, "play krillion and beat high score" typed in the app went to the Tools agent. Gemini 3.8
