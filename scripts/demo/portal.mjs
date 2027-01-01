@@ -71,9 +71,10 @@ try {
   };
   const ask = (target) => page.locator('.row', { has: page.locator('.decide'), hasText: target }).first();
   const press = async (target, name) => {
-    await page.addStyleTag({ content: `.decide button${name === 'Approve' ? '.primary' : ':not(.primary)'}{outline:4px solid #f0a020;outline-offset:3px}` });
+    const mark = await page.addStyleTag({ content: `.decide button${name === 'Approve' ? '.primary' : ':not(.primary)'}{outline:4px solid #f0a020;outline-offset:3px}` });
     await pause(2);
     await ask(target).getByRole('button', { name, exact: true }).click();
+    await mark.evaluate((el) => el.remove());
   };
   const scene = async (title, target, approve, want) => {
     caption = title;
