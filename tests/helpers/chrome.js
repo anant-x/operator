@@ -45,7 +45,7 @@ export function testSite() {
 }
 
 /** Starts Chromium the way a person's Chrome runs: its own profile folder, the unpacked extension. */
-export async function startChromium({ udd, extDir, downloads, url = 'about:blank' }) {
+export async function startChromium({ udd, extDir, downloads, url = 'about:blank', headless = true, extraArgs = [] }) {
   mkdirSync(join(udd, 'Default'), { recursive: true });
   // Developer mode is on, as in the owner's Chrome (loading the unpacked extension needs it); with it
   // off, Chrome turns the unpacked extension off at its next reload (DISABLE_UNSUPPORTED_DEVELOPER_EXTENSION).
@@ -56,7 +56,7 @@ export async function startChromium({ udd, extDir, downloads, url = 'about:blank
   if (!existsSync(prefsFile)) writeFileSync(prefsFile, JSON.stringify({ download: { default_directory: downloads, prompt_for_download: false }, profile: { exit_type: 'Normal' }, extensions: { ui: { developer_mode: true } } }));
   rmSync(join(udd, 'DevToolsActivePort'), { force: true }); // the previous launch's port, if any
   const bin = process.env.OPERATOR_CHROMIUM || chromium.executablePath();
-  const args = ['--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-gpu', `--user-data-dir=${udd}`,
+  const args = [...(headless ? ['--headless=new'] : []), ...extraArgs, '--no-first-run', '--no-default-browser-check', '--disable-gpu', `--user-data-dir=${udd}`,
     `--disable-extensions-except=${extDir}`, `--load-extension=${extDir}`, '--remote-debugging-port=0', url];
   // As Playwright's own launch does: Linux CI runners (Ubuntu 24.04) block the user namespaces
   // Chromium's sandbox needs, and Playwright's Chromium has no setuid helper, so it would abort.
@@ -177,8 +177,8 @@ export async function connectedChrome({ version = '17.1.0' } = {}) {
     site: `http://127.0.0.1:${port}`, other: `http://localhost:${port}`,
     get browser() { return browser; },
     async connect() { return connector.connect({ open: false }); },
-    async launch() {
-      browser = await startChromium({ udd, extDir: env.OPERATOR_CHROME_EXTENSION_DIR, downloads });
+    async launch({ url = undefined } = {}) {
+      browser = await startChromium({ udd, extDir: env.OPERATOR_CHROME_EXTENSION_DIR, downloads, url });
       return until(async () => (await owner.call('endpoint.list').catch(() => [])).find((e) => e.name === 'chrome'), { timeoutMs: 30000, message: 'Chrome to connect' })
         .catch(async (e) => { throw Error(`${e.message}\n${await api.diagnose()}`); });
     },

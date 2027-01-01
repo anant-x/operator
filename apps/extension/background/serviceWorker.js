@@ -20,6 +20,7 @@ import { suggestions } from './intelligence/briefing.js';
 import { DeviceWorker } from './sync/deviceWorker.js';
 import { SyncManager } from './sync/syncManager.js';
 import { NativeBridge } from './nativeBridge.js';
+import { wakeTab } from '../shared/frozenTab.js';
 
 chrome.storage.local.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' }).catch(() => {});
 
@@ -150,6 +151,7 @@ async function readFrames(tabId) {
 }
 
 async function ensureContentScripts(tabId) {
+  await wakeTab(chrome, tabId);
   try {
     const ping = await chrome.tabs.sendMessage(tabId, { type: MSG_TYPE.CS_PING }, TOP_FRAME);
     if (ping?.ok) return;

@@ -89,3 +89,27 @@ test('on a student portal: declined changes nothing, approved changes once, a se
     assert.equal(r.task.status, 'completed', JSON.stringify(r.task.error));
   });
 });
+
+// Chrome freezes the tabs of a collapsed group within seconds, and a frozen page never answers. It
+// does so only with a real page on screen and a group made for this tab, so this has its own Chrome.
+test('an approval that waits is still carried out, once', { timeout: 120000 }, async (t) => {
+  if (skipWithoutDaemon(t)) return;
+  const c = await connectedChrome();
+  t.after(() => c.stop());
+  const portal = await startPortal();
+  t.after(() => portal.close());
+  const worker = await browserWorker(await c.d.client('agent', 'agent-host'), { anthropic: null, router: null, home: c.root, capacity: 1, chromePollMs: 200, engine: 'app' }).start();
+  t.after(() => worker.stop({ graceMs: 1000 }));
+  await c.connect();
+  await c.launch({ url: `${portal.site}/portal` });
+  await c.owner.callEndpoint('chrome', 'sites.grant', { origin: portal.site }, { effect: 'act' });
+  const { id } = await c.owner.call('task.create', { kind: 'browser', goal: 'Drop a subject', input: { steps: [
+    { tool: 'chrome_open', input: { url: `${portal.site}/portal` } }, { tool: 'chrome_act', input: { type: 'click', target: 'Drop COMP1011' } }] } });
+  const approval = await until(async () => (await c.owner.call('approval.list', { status: 'pending' })).find((a) => a.task_id === id), { timeoutMs: 30000, message: 'the approval' });
+  await new Promise((r) => setTimeout(r, 6000));
+  assert.deepEqual(portal.mutations, []);
+  await c.owner.call('approval.decide', { id: approval.id, approved: true, decided_by: 'owner' });
+  const task = await until(async () => { const x = await c.owner.call('task.get', { id }); return /completed|failed/.test(x.status) && x; }, { timeoutMs: 20000, message: 'the approved task to end' });
+  assert.equal(task.status, 'completed', JSON.stringify(task.error));
+  assert.deepEqual(portal.mutations, ['drop']);
+});

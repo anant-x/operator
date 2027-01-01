@@ -13,6 +13,7 @@
 // Each action is checked afterwards and the answer says what changed (verified actions).
 import { pickFrames, frameSnapshot } from '../shared/frames.js';
 import { httpErrorSince } from '../shared/httpErrors.js';
+import { wakeTab, answered } from '../shared/frozenTab.js';
 
 export const HOST_NAME = 'dev.anant_x.operator';
 export const PROTOCOL = 2;
@@ -512,7 +513,7 @@ export class NativeBridge {
         if (g && g.windowId === windowId) { await this.c.tabs.group({ tabIds: [tabId], groupId: this.group }); return; }
       }
       this.group = await this.c.tabs.group({ tabIds: [tabId], createProperties: { windowId } });
-      await this.c.tabGroups.update(this.group, { title: 'Operator', color: 'grey', collapsed: true });
+      await this.c.tabGroups.update(this.group, { title: 'Operator', color: 'grey', collapsed: false }); // Chrome freezes the tabs of a collapsed group
     } catch { /* tab groups are a convenience */ }
   }
 
@@ -561,19 +562,20 @@ export class NativeBridge {
   }
 
   async #ensureScripts(tabId) {
-    try { const ping = await this.c.tabs.sendMessage(tabId, { type: 'OPERATOR_CS_PING' }, TOP); if (ping?.ok) return; } catch { /* not injected */ }
-    await this.c.scripting.executeScript({ target: { tabId, frameIds: [0] }, files: SCRIPTS });
+    await wakeTab(this.c, tabId);
+    try { const ping = await answered(this.c.tabs.sendMessage(tabId, { type: 'OPERATOR_CS_PING' }, TOP)); if (ping?.ok) return; } catch (e) { if (e.code) throw e; /* not injected */ }
+    await answered(this.c.scripting.executeScript({ target: { tabId, frameIds: [0] }, files: SCRIPTS }));
   }
 
   async #observe(tabId) {
     for (let i = 0; ; i++) {
       try {
         await this.#ensureScripts(tabId);
-        const r = await this.c.tabs.sendMessage(tabId, { type: 'OPERATOR_CS_OBSERVE' }, TOP);
+        const r = await answered(this.c.tabs.sendMessage(tabId, { type: 'OPERATOR_CS_OBSERVE' }, TOP));
         if (r?.ok) return r.observation;
         throw fail('failed', r?.error || 'Could not read the page.');
       } catch (e) {
-        if (i >= 2) throw fail(e.code || 'failed', `Could not read the page: ${e.message}`);
+        if (i >= 2 || e.code === 'tab_frozen' || e.code === 'tab_unresponsive') throw fail(e.code || 'failed', `Could not read the page: ${e.message}`);
         await this.#complete(tabId, 5000);
         await sleep(300);
       }
@@ -581,13 +583,13 @@ export class NativeBridge {
   }
 
   async #frames(tabId) {
-    try { return pickFrames(await this.c.scripting.executeScript({ target: { tabId, allFrames: true }, func: frameSnapshot })); } catch { return []; }
+    try { return pickFrames(await answered(this.c.scripting.executeScript({ target: { tabId, allFrames: true }, func: frameSnapshot }))); } catch { return []; }
   }
 
   async #read(p, role) {
     const t = await this.#allowedTab(p.tab, role);
     await this.#ensureScripts(t.id);
-    const r = await this.c.tabs.sendMessage(t.id, { type: 'OPERATOR_CS_EXECUTE', action: { type: 'extract', amount: Number(p.offset) || 0 } }, TOP);
+    const r = await answered(this.c.tabs.sendMessage(t.id, { type: 'OPERATOR_CS_EXECUTE', action: { type: 'extract', amount: Number(p.offset) || 0 } }, TOP));
     if (!r?.ok) throw fail('failed', r?.error || 'Could not read the page.');
     return { tab: t.id, ...r.extracted };
   }
