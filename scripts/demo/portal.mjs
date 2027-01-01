@@ -132,7 +132,7 @@ try {
     await pause(3);
     const before = portal.mutations.length, started = Date.now();
     const { id } = await h.owner.call('task.create', { kind: 'browser', goal: `${request}: ${shown}`, input: {} });
-    await show('#overview', page.locator('.row', { hasText: request }).first());
+    await show('#agents', page.locator('.row', { hasText: request }).first()); // running tasks are listed there
     const ended = (t) => /completed|failed|cancelled/.test(t.status) && t;
     if (target) {
       await until(async () => {
@@ -153,7 +153,8 @@ try {
     const got = { status: task.status, saved: portal.mutations.slice(before), seconds: Math.round((Date.now() - started) / 1000), answer: answer.slice(0, 200) };
     console.log(title, JSON.stringify(got));
     if (JSON.stringify(got.saved) !== JSON.stringify(want.saved) || got.status !== want.status || (want.answer && !want.answer.test(answer))) throw Error(`expected ${JSON.stringify(want)}`);
-    caption = `${title}: ${want.say}`;
+    caption = `${title}: ${want.say}${want.answer ? `. AI's answer: "${answer.slice(0, 120)}"` : ''}`;
+    await show('#overview', page.locator('.row', { hasNot: page.locator('.decide'), hasText: request }).first());
     await pause(6);
     await page.screenshot({ path: join(shots, `live-${title[0]}-ends.png`) });
   };
