@@ -33,7 +33,8 @@ function launch(file, home, args = []) {
 const frame = (raw) => { const n = raw.charCodeAt(0) + raw.charCodeAt(1) * 256; return { n, body: JSON.parse(raw.slice(4, 4 + n)), exact: raw.length === 4 + n }; };
 
 test('the launcher finds the installed app every time, survives a move, never uses a translocated copy, and explains a failure', () => {
-  const root = tmp('op-launch-');
+  // Not the default temp folder: on a Mac that is /var/folders, where the launcher rightly refuses to run an app.
+  const root = mkdtempSync('/tmp/op-launch-');
   try {
     const home = join(root, 'home');
     mkdirSync(join(home, '.operator/install'), { recursive: true });
