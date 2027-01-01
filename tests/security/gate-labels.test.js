@@ -1,11 +1,12 @@
 // The approval gate by label, key and server answer: what asks, what does not, in both engines.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { inferConsequence } from '../../packages/routing/consequence.js';
+import { inferConsequence, isUnknownButton } from '../../packages/routing/consequence.js';
 import { evaluateActionPolicy } from '../../apps/extension/shared/policy/policyEngine.js';
 import { verifyAction, sameTarget } from '../../apps/extension/background/nativeBridge.js';
 import { verifyOutcome } from '../../apps/extension/background/intelligence/outcomeVerifier.js';
 import { DEFAULT_SETTINGS } from '../../apps/extension/shared/types.js';
+import { MOODLE, WRITTEN } from '../fixtures/button-labels.js';
 
 const button = (text) => ({ operatorId: 'op-1', tag: 'button', type: 'button', text });
 const ask = { ...DEFAULT_SETTINGS, permissionMode: 'ask' };
@@ -19,11 +20,32 @@ const RISKY = {
   purchase: ['購買', '立即购买', '結帳'],
   account: ['更改密碼'],
 };
-const SAFE = ['View timetable', 'Next', 'Drop-down menu', 'Drop files here', 'Enrolment guide', '查看時間表', '下載', '搜尋', '下一頁', '返回', '取消', ''];
+const SAFE = ['View timetable', 'Next', '查看時間表', '下載', '搜尋', '下一頁', '返回', '取消'];
+// Not a word it knows as risky or as harmless: asked about, and the approval says why.
+const UNKNOWN = ['Drop-down menu', 'Drop files here', 'Enrolment guide', 'Quit course', '放棄', ''];
 
 test('a plain button is judged by what it says, in English, Chinese and disguised forms', () => {
   for (const [category, labels] of Object.entries(RISKY)) for (const l of labels) assert.equal(inferConsequence('click', button(l)), category, l);
   for (const l of SAFE) assert.equal(inferConsequence('click', button(l)), 'none', l);
+  for (const l of UNKNOWN) { assert.equal(inferConsequence('click', button(l)), 'send', l); assert.equal(isUnknownButton(button(l)), true, l); }
+  for (const l of ['提交', 'Drop COMP1011', 'Next']) assert.equal(isUnknownButton(button(l)), false, l);
+});
+
+test('no button that changes something is pressed without asking, on labels written before the rule', (t) => {
+  const asks = (l) => inferConsequence('click', button(l)) !== 'none';
+  for (const [name, set] of Object.entries({ WRITTEN, MOODLE })) {
+    t.diagnostic(`${name}: missed ${set.risky.filter((l) => !asks(l)).length} of ${set.risky.length} risky, needless questions on ${set.harmless.filter(asks).length} of ${set.harmless.length} harmless${set.either ? `, asked about ${set.either.filter(asks).length} of ${set.either.length} that could be either` : ''}`);
+    assert.deepEqual(set.risky.filter((l) => !asks(l)), [], name);
+  }
+  assert.deepEqual(WRITTEN.harmless.filter(asks), []);
+});
+
+test('fields and plain links do not ask; links that act, and things that only look like links, do', () => {
+  const on = (el) => inferConsequence('click', el);
+  for (const el of [{ tag: 'input', type: 'text', label: 'Student number' }, { tag: 'input', type: 'checkbox', label: 'Evening class' }, { tag: 'div', role: 'tab', text: 'Semester 2' }, { tag: 'textarea' },
+    { tag: 'a', text: 'COMP1011', href: '/course/1011' }, { tag: 'a', text: 'Library', href: 'https://library.example/' }]) assert.equal(on(el), 'none', JSON.stringify(el));
+  for (const el of [{ tag: 'a', text: 'COMP1011', href: '/course?action=quit' }, { tag: 'a', text: 'Bye', href: '/logout' }, { tag: 'a', text: 'COMP1011', href: 'javascript:go()' }, { tag: 'a', text: 'COMP1011', href: '#' }, { tag: 'a', text: 'COMP1011' },
+    { tag: 'a', role: 'button', text: 'COMP1011', href: '/x' }, { tag: 'div', text: 'COMP1011' }, { tag: 'div', role: 'switch', label: 'Visible' }, { tag: 'button', text: 'View', label: 'Leave class' }, {}]) assert.equal(on(el), 'send', JSON.stringify(el));
 });
 
 test('Enter or Space on a button is a click on it; other keys are not', () => {

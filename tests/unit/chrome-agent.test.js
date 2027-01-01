@@ -12,7 +12,8 @@ test('sending, buying, paying and deleting are recognised from the page', () => 
   assert.equal(inferConsequence('click', { tag: 'button', text: 'Delete conversation' }), 'delete');
   assert.equal(inferConsequence('click', { tag: 'a', text: 'Change password' }), 'account');
   assert.equal(inferConsequence('click', { tag: 'button', type: 'submit', text: 'Go' }), 'send', 'any submit button');
-  assert.equal(inferConsequence('click', { tag: 'a', text: 'Assignments' }), 'none');
+  assert.equal(inferConsequence('click', { tag: 'a', text: 'Assignments', href: '/assignments' }), 'none');
+  assert.equal(inferConsequence('click', { tag: 'a', text: 'Assignments', href: '#' }), 'send', 'a link to nowhere is a button');
   assert.equal(inferConsequence('click', { tag: 'button', text: 'Next page' }), 'none');
   // Enter in a composer sends; typing alone does not.
   assert.equal(inferConsequence('press_key', { tag: 'div', role: 'textbox', label: 'Type a message' }, { url: 'https://web.whatsapp.com/' }), 'send');

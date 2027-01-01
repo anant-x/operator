@@ -204,7 +204,7 @@ test('sites: a task from the app uses only sites the owner allowed for the app, 
 });
 
 test('approvals: the app decides every consequential action of its tasks, by the shared rules; the side panel cannot approve them', async () => {
-  const observation = { url: 'https://web.whatsapp.com/', elements: [{ operatorId: 'op-1', tag: 'div', role: 'textbox', label: 'Type a message' }, { operatorId: 'op-2', tag: 'a', text: 'Archived' }], visibleText: 'Mira' };
+  const observation = { url: 'https://web.whatsapp.com/', elements: [{ operatorId: 'op-1', tag: 'div', role: 'textbox', label: 'Type a message' }, { operatorId: 'op-2', tag: 'a', text: 'Archived', href: '/archived' }], visibleText: 'Mira' };
   const ctx = { observation, targetTab: { id: 4 }, stepNumber: 3 };
   const send = { type: 'type', operatorId: 'op-1', text: 'See you at 7', pressEnter: true };
   const { r, set } = runner();

@@ -41,7 +41,7 @@ export const CHROME_NOTE = `You work in the owner's own Google Chrome, in backgr
 
 // What the harness treats as consequential is shared with the extension's engine.
 export { inferConsequence, RANK } from '../../packages/routing/consequence.js';
-import { inferConsequence, RANK } from '../../packages/routing/consequence.js';
+import { inferConsequence, isUnknownButton, RANK } from '../../packages/routing/consequence.js';
 
 const hostOf = (u) => { try { return new URL(u).hostname; } catch { return ''; } };
 const sha = (s) => createHash('sha256').update(String(s)).digest('hex').slice(0, 24);
@@ -205,12 +205,13 @@ export class ChromeAgent extends ToolAgent {
     if (consequence !== 'none' && this.openUncertain.length) {
       throw Error(`First settle the interrupted action(s) with reconcile_action: ${this.openUncertain.map((u) => `${u.id} (${u.intent?.describe || u.kind})`).join('; ')}`);
     }
-    const label = (target?.label || target?.text || target?.name || target?.placeholder || type).slice(0, 80);
+    const label = (target?.label || target?.text || target?.name || target?.placeholder || (type === 'click' ? 'a button with no label' : type)).slice(0, 80);
     const host = hostOf(page?.url);
     const describe = `${type === 'type' ? `Type "${String(i.text || '').slice(0, 80)}" into` : type === 'press_key' ? `Press ${i.key || 'Enter'} in` : `${type[0].toUpperCase()}${type.slice(1)}`} "${label}" on ${host}`;
     await this.lockTab(tab);
     if (consequence !== 'none') {
-      await this.authorize({ category: consequence, summary: `${describe}${type === 'press_key' || i.press_enter ? ` (${String(el?.value || i.text || '').slice(0, 200)})` : ''}`.slice(0, 500), domain: host });
+      const why = declared === 'none' && type === 'click' && isUnknownButton(target || {}) ? '. Operator does not know what this button does' : '';
+      await this.authorize({ category: consequence, summary: `${describe}${type === 'press_key' || i.press_enter ? ` (${String(el?.value || i.text || '').slice(0, 200)})` : ''}${why}`.slice(0, 500), domain: host });
     }
     const action = { type, operatorId: el?.id, text: i.text, value: i.value, key: i.key || (type === 'press_key' ? 'Enter' : undefined), direction: i.direction, pressEnter: Boolean(i.press_enter) };
     const expect = i.expect_text ? { text: String(i.expect_text) } : {};

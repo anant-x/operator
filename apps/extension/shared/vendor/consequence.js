@@ -33,6 +33,44 @@ export const chineseConsequence = (label) => { const s = readable(label).replace
 
 const labelCategory = (label) => RISK.find(([, re]) => re.test(label))?.[0] || chineseConsequence(label);
 
+// The only labels that run without asking. The whole label has to read as looking, moving around or
+// backing out; anything else, and anything joined on ("View and accept"), is asked about.
+const THING = '(menu|navigation|sidebar|side panel|panel|dialog|window|pop-?up|help|calendar|filters?|search)';
+const HARMLESS = new RegExp(`^(${[
+  'next|previous|prev|back|go back|back to .+|cancel|close|dismiss|menu|home|help|faq|more|details|calendar|today|refresh|reload|zoom (in|out)|load more',
+  '(next|previous|prev) (page|week|month|day|year|section|slide|result|results|item)',
+  `(open|close) ${THING}`, `(expand|collapse)( all| ${THING}| section)?`,
+  '(view|see|show|search|browse|find|filter|sort|download|print|preview|read|learn)( .+)?',
+].join('|')})$`, 'i');
+const HARMLESS_ZH = /^((查看|檢視|检视|查閱|查阅|瀏覽|浏览|顯示|显示|搜尋|搜索|篩選|筛选|排序|下載|下载|列印|打印|預覽|预览).{0,10}|(下|上)一?(頁|页|週|周|月|天)|返回|關閉|关闭|取消|更多|展開|展开|收起|主頁|主页|首頁|首页|說明|说明|幫助|帮助)$/;
+const JOINED = /[:;,&+|/]|\b(and|then|or|interest|support|public|publicly|everyone|install)\b/i;
+const JOINED_ZH = /[並并和及後后再、，：；]|同意|接受|安裝|安装/;
+
+const harmlessLabel = (s) => {
+  const t = s.replace(/[^\p{L}\p{N}\s:;,&+|/、，：；-]/gu, ' ').replace(/\s+/g, ' ').trim();
+  const zh = t.replace(/ /g, '');
+  return (HARMLESS.test(t) && !JOINED.test(t) && t.split(' ').length <= 7) || (HARMLESS_ZH.test(zh) && !JOINED_ZH.test(zh));
+};
+
+// Where the click only puts the cursor somewhere, or sets a choice that a later button sends.
+const FIELD_ROLE = /^(textbox|searchbox|combobox|listbox|option|tab|checkbox|radio|slider|spinbutton)$/;
+const isField = (el) => ['textarea', 'select', 'option', 'label', 'summary'].includes(el.tag) || FIELD_ROLE.test(el.role || '') || (el.tag === 'input' && !/^(submit|image|button|reset)$/i.test(el.type || ''));
+
+// A link to a page is for reading, unless its address names an action ("?action=quit", "/logout").
+const ACTION_URL = /[/=_-](add|accept|approve|book|cancel|confirm|deactivate|delete|disable|drop|enable|enrol|enroll|join|leave|log-?out|sign-?out|pay|quit|register|remove|reset|save|submit|subscribe|unenrol|unenroll|unsubscribe|update|vote|withdraw)(?=$|[/?&#.])/i;
+const isPlainLink = (el) => el.tag === 'a' && !/^(button|switch|menuitem)$/.test(el.role || '') && /^(https?:|[/.?]|[^:#]+$)/i.test(el.href || '') && !ACTION_URL.test(el.href);
+
+/** A control whose label does not say that pressing it is harmless: the owner is asked. */
+export function isUnclear(el = {}) {
+  if (isField(el) || isPlainLink(el)) return false;
+  const parts = [el.text, el.label, el.tag === 'input' ? el.value : ''].map(readable).filter((s) => /[\p{L}\p{N}]/u.test(s));
+  return !parts.length || !parts.every(harmlessLabel);
+}
+
+/** Asked about only because the label is not one Operator knows: the approval says so. */
+export const isUnknownButton = (el = {}) => isUnclear(el) && labelCategory(readable([el.text, el.label, el.name].filter(Boolean).join(' '))) === 'none'
+  && !(/^(button|input)$/.test(el.tag) && /^(submit|image)$/i.test(el.type || ''));
+
 /** Pressing Enter or Space on one of these is a click on it. */
 const PRESSABLE = /^(button|link|menuitem|option|tab|switch|checkbox|radio)$/;
 const isPressable = (el) => ['button', 'a', 'summary'].includes(el.tag) || PRESSABLE.test(el.role || '') || (el.tag === 'input' && /^(submit|image|button|reset|checkbox|radio)$/i.test(el.type || ''));
@@ -58,7 +96,7 @@ export function inferConsequence(type, el = {}, { url = '', pressEnter = false, 
     if (cat !== 'none') return cat;
     if (el.tag === 'button' && String(el.type).toLowerCase() === 'submit') return 'send';
     if (el.tag === 'input' && /^(submit|image)$/i.test(el.type || '')) return 'send';
-    return 'none';
+    return type === 'click' && isUnclear(el) ? 'send' : 'none';
   }
   if ((type === 'press_key' || type === 'type') && (pressEnter || type === 'press_key')) {
     if (game && type === 'type') return 'none';
