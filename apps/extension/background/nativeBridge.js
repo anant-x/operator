@@ -404,22 +404,26 @@ export class NativeBridge {
   // ---- what the bridge may touch ----
 
   async sites() { return (await this.c.storage.local.get(SITES_KEY))[SITES_KEY] || {}; }
+  // Read-modify-write of the allowed sites, one at a time: two changes at once must not undo each
+  // other (a site just removed would come back, or one just allowed would be lost).
+  #sitesChain = Promise.resolve();
+  #updateSites(fn) {
+    const next = this.#sitesChain.then(async () => { const s = await this.sites(); fn(s); await this.c.storage.local.set({ [SITES_KEY]: s }); return s; });
+    this.#sitesChain = next.catch(() => {});
+    return next;
+  }
   async grant(url, { subdomains = false, by = 'owner' } = {}) {
     const o = originOf(url);
     if (!o) throw fail('bad_request', 'Only http and https sites can be allowed.');
-    const s = await this.sites();
-    s[o] = { granted_at: Date.now(), by, subdomains: Boolean(subdomains) };
-    await this.c.storage.local.set({ [SITES_KEY]: s });
+    const s = await this.#updateSites((x) => { x[o] = { granted_at: Date.now(), by, subdomains: Boolean(subdomains) }; });
     this.event('site.allowed', { origin: o });
     try { this.onSiteAllowed?.(o); } catch { /* a listener never breaks a grant */ }
     return { origin: o, sites: s };
   }
   async revoke(url) {
     const o = originOf(url) || String(url);
-    const s = await this.sites();
-    const had = Boolean(s[o]);
-    delete s[o];
-    await this.c.storage.local.set({ [SITES_KEY]: s });
+    let had = false;
+    const s = await this.#updateSites((x) => { had = Boolean(x[o]); delete x[o]; });
     if (had) this.event('site.removed', { origin: o });
     return { origin: o, removed: had, sites: s };
   }
