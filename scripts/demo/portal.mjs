@@ -9,13 +9,17 @@
 //
 //   node scripts/demo/portal.mjs            needs a display; start your screen recorder first
 //   node scripts/demo/portal.mjs --fast     without the pauses, to check it
+//   DEMO_VIDEO=demo.mp4 node scripts/demo/portal.mjs
+//                                           also records both windows' pages, uncut (needs ffmpeg)
+import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { recorder } from './record.mjs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium } from 'playwright-core';
 import { until } from '../../tests/helpers/daemon.js';
-import { startChromium } from '../../tests/helpers/chrome.js';
+import { startChromium, devtools } from '../../tests/helpers/chrome.js';
 import { startPortal } from '../../tests/helpers/portal.js';
 import { startHarness } from '../../tests/visual/harness.mjs';
 
@@ -27,6 +31,8 @@ const root = mkdtempSync(join(tmpdir(), 'operator-demo-'));
 const udd = join(root, 'chrome-profile'), extDir = join(root, 'Operator', 'Chrome Extension');
 mkdirSync(join(root, 'Downloads'));
 
+const git = (...a) => execFileSync('git', a, { encoding: 'utf8' }).trim();
+const build = git('rev-parse', '--short', 'HEAD') + (git('status', '--porcelain') ? ' with local changes' : '');
 const portal = await startPortal();
 let caption = 'Starting';
 const board = createServer((req, res) => {
@@ -40,14 +46,14 @@ body{margin:0;font:17px/1.45 system-ui,sans-serif;color:#1c2430;display:grid;gri
 header{padding:14px 22px;background:#1d2b40;color:#fff;font-size:20px}iframe{border:0;width:100%;height:100%}
 footer{display:flex;gap:26px;align-items:center;padding:16px 22px;border-top:3px solid #1d2b40;background:#f3f5f8}
 #n{font-size:54px;font-weight:700;line-height:1;min-width:48px;text-align:center}ul{margin:0;padding-left:18px}small{color:#55606f}</style>
-<header id="c"></header><iframe src="${portal.site}/portal"></iframe>
-<footer><div id="n">0</div><div><b>changes saved by the portal's server</b><ul id="l"></ul><small>Mock portal. Fixed steps, no AI model.</small></div></footer>
-<script>setInterval(async()=>{const s=await(await fetch('/now')).json();c.textContent=s.caption;n.textContent=s.changes.length;
+<header><span id="c"></span><time id="t" style="float:right;font-variant-numeric:tabular-nums"></time></header><iframe src="${portal.site}/portal"></iframe>
+<footer><div id="n">0</div><div><b>changes saved by the portal's server</b><ul id="l"></ul><small>Mock portal. Fixed steps, no AI model. A script presses Approve and Decline. Operator build ${build}.</small></div></footer>
+<script>setInterval(async()=>{const s=await(await fetch('/now')).json();c.textContent=s.caption;t.textContent=new Date().toLocaleTimeString('en-GB');n.textContent=s.changes.length;
 l.replaceChildren(...[...s.changes.map(x=>'saved: '+x),...s.failed.map(x=>'HTTP 500, not saved: '+x)].map(t=>Object.assign(document.createElement('li'),{textContent:t})))},200)</script>`);
 });
 await new Promise((r) => board.listen(0, '127.0.0.1', r));
 
-let h, ui, chrome;
+let h, ui, chrome, video;
 try {
   h = await startHarness({ env: { OPERATOR_CHROME_NM_DIRS: join(udd, 'NativeMessagingHosts'), OPERATOR_CHROME_EXTENSION_DIR: extDir, OPERATOR_CHROME_NO_OPEN: '1' } });
   const half = Math.floor(W / 2);
@@ -60,6 +66,17 @@ try {
     extraArgs: [`--window-position=${half},0`, `--window-size=${W - half},${H}`, '--test-type'] });
   await until(async () => (await h.owner.call('endpoint.list')).find((e) => e.name === 'chrome'), { timeoutMs: 40000, message: 'Chrome to connect' });
   await h.owner.callEndpoint('chrome', 'sites.grant', { origin: portal.site }, { effect: 'act' });
+  if (process.env.DEMO_VIDEO) {
+    video = await recorder(process.env.DEMO_VIDEO);
+    const own = await page.context().newCDPSession(page);
+    await video.add({ send: (m, p) => own.send(m, p), onFrame: (f) => own.on('Page.screencastFrame', f) });
+    // Only the portal's tab is attached to: Operator's own background tab stays as Chrome leaves it.
+    const cdp = await devtools(udd, () => chrome.child.exitCode !== null);
+    const { targetInfos } = await cdp.send('Target.getTargets');
+    const { targetId } = targetInfos.find((t) => t.type === 'page' && t.url.includes(`:${board.address().port}/`));
+    const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+    await video.add({ send: (m, p) => cdp.send(m, p, sessionId), onFrame: (f) => cdp.on((x) => { if (x.sessionId === sessionId && x.method === 'Page.screencastFrame') f(x.params); }) });
+  }
   console.log('ready');
   await pause(4);
 
@@ -103,6 +120,7 @@ try {
   await scene('4. Server answers HTTP 500, approved', 'Submit hall form', true, { saved: 0, status: 'failed', say: 'ends as Failed' });
   console.log('done', JSON.stringify({ changes: portal.mutations, refused: portal.failed }));
   await pause(2);
+  if (video) console.log('video', await video.save());
 } finally {
   await chrome?.stop();
   await h?.stop();
