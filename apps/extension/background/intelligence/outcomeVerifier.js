@@ -1,5 +1,7 @@
 // @ts-check
 import { ACTION_TYPE } from '../../shared/types.js';
+import { inferConsequence } from '../../shared/vendor/consequence.js';
+import { httpErrorSince } from '../../shared/httpErrors.js';
 
 const VALIDATION_ERROR_PATTERN = /\b(invalid|required|please enter|error|must be|cannot be blank|failed validation)\b/i;
 
@@ -67,6 +69,20 @@ export function verifyOutcome(action, prevObs, nextObs, execResult = {}, expecte
   }
 
   const evidence = [];
+
+  // A submit the server answered with an error is not done, even though the page changed to say so.
+  const target = (prevObs.elements || []).find((e) => (action.operatorId ? e.operatorId === action.operatorId : e.isFocused));
+  const httpError = httpErrorSince(prevObs, nextObs);
+  if (httpError && inferConsequence(action.type, target || {}, { url: prevObs.url, pressEnter: Boolean(action.pressEnter), key: action.key }) !== 'none') {
+    return {
+      executionSucceeded: true,
+      outcomeVerified: false,
+      confidence: 0.1,
+      summary: `The server answered with an error (${httpError}). It may or may not have been saved: check before trying again.`,
+      evidence: [httpError],
+      recoveryRequired: true,
+    };
+  }
 
   // Dedicated WhatsApp Web send verification: composer cleared + message in thread
   if (

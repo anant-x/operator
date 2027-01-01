@@ -1,5 +1,6 @@
 // @ts-check
 import { ACTION_TYPE, PERMISSION_MODE } from '../types.js';
+import { chineseConsequence, inferConsequence, readable } from '../vendor/consequence.js';
 
 const CRITICAL_PATTERNS = [
   /\b(change\s*password|reset\s*password|two-?factor|2fa|security\s*settings|api\s*key|recovery\s*code)\b/i,
@@ -19,6 +20,7 @@ const MANDATORY_MESSAGING_PATTERNS = [
 
 const MANDATORY_ACADEMIC_PATTERNS = [
   /\b(submit\s*assignment|turn\s*in|submit\s*quiz|take\s*the\s*quiz|start\s*quiz|begin\s*quiz|submit\s*exam|resubmit\s*assignment)\b/i,
+  /(提交|遞交|递交|繳交|缴交|呈交|上載|上载|上傳|上传)(作業|作业|功課|測驗|测验|考試|考试|試卷|试卷|報告|报告)|交(作業|作业|功課)|開始(測驗|考試)|开始(测验|考试)/,
 ];
 
 const MEDIUM_RISK_KEYWORDS = [
@@ -331,7 +333,7 @@ export function evaluateActionPolicy(
     targetElement ||
     (action.type === ACTION_TYPE.PRESS_KEY && observation?.elements?.find((e) => e.isFocused));
 
-  const elementText = [
+  const elementText = readable([
     effectiveElement?.text || '',
     effectiveElement?.label || '',
     effectiveElement?.name || '',
@@ -339,9 +341,10 @@ export function evaluateActionPolicy(
     effectiveElement?.href || '',
     effectiveElement?.formAction || '',
     effectiveElement?.surroundingText || '',
-  ]
-    .join(' ')
-    .trim();
+  ].join(' '));
+  // By what the element itself says, in English or Chinese (the rules the app uses).
+  const consequence = inferConsequence(action.type, effectiveElement || {}, { url: currentUrl, pressEnter: Boolean(action.pressEnter), key: action.key });
+  const ownLabel = [effectiveElement?.text, effectiveElement?.label, effectiveElement?.name].filter(Boolean).join(' ');
 
   // Sensitive input fields — ALWAYS mandatory
   if (action.type === ACTION_TYPE.TYPE && effectiveElement) {
@@ -443,6 +446,17 @@ export function evaluateActionPolicy(
       }
     }
 
+    if (['payment', 'purchase', 'delete', 'account'].includes(chineseConsequence(ownLabel)) && consequence !== 'none') {
+      return {
+        blocked: false,
+        requiresApproval: true,
+        reason: `High-impact action detected on "${effectiveElement?.text || effectiveElement?.label || 'element'}".`,
+        riskLevel: 'high',
+        mandatory: true,
+        policyRule: 'high_risk_keyword',
+      };
+    }
+
     for (const pattern of MANDATORY_MESSAGING_PATTERNS) {
       if (pattern.test(elementText)) {
         return {
@@ -485,6 +499,16 @@ export function evaluateActionPolicy(
           };
         }
       }
+      if (consequence !== 'none' && action.type !== ACTION_TYPE.TYPE && !(action.type === ACTION_TYPE.PRESS_KEY && effectiveElement?.tag === 'input')) {
+        return {
+          blocked: false,
+          requiresApproval: true,
+          reason: `Form submission or state-changing action on "${effectiveElement?.text || effectiveElement?.label || 'element'}".`,
+          riskLevel: 'medium',
+          mandatory: false,
+          policyRule: 'consequential_control',
+        };
+      }
       if ((effectiveElement?.type || '').toLowerCase() === 'submit') {
         return {
           blocked: false,
@@ -520,14 +544,16 @@ export function autonomousPolicy(action, targetElement, settings = {}, observati
   }
   if (READ_ONLY_TYPES.has(action.type) || action.type === ACTION_TYPE.WAIT_UNTIL || action.type === ACTION_TYPE.SAY) return allow('read_only');
   const el = targetElement || (action.type === ACTION_TYPE.PRESS_KEY ? observation?.elements?.find((e) => e.isFocused) : null);
-  const text = [el?.text, el?.label, el?.name, el?.placeholder, el?.href, el?.formAction].filter(Boolean).join(' ');
+  const text = readable([el?.text, el?.label, el?.name, el?.placeholder, el?.href, el?.formAction].filter(Boolean).join(' '));
+  const label = [el?.text, el?.label, el?.name].filter(Boolean).join(' ');
   if (action.type === ACTION_TYPE.TYPE && el &&
       (SENSITIVE_INPUT_TYPES.has(String(el.type || '').toLowerCase()) || SENSITIVE_FIELD_PATTERNS.some((re) => re.test(text)))) {
     return ask(`Entering text into a sensitive field (${el.label || el.name || el.type || 'protected input'}) needs you.`, 'sensitive_input_field');
   }
   if ([ACTION_TYPE.CLICK, ACTION_TYPE.RIGHT_CLICK, ACTION_TYPE.PRESS_KEY].includes(action.type) || action.pressEnter) {
     if (CRITICAL_PATTERNS.some((re) => re.test(text))) return ask(`Account/security change on "${el?.text || el?.label || 'element'}" needs you.`, 'critical_action_keyword');
-    if (MONEY_PATTERN.test(text) || (el?.href && MONEY_URL_PATTERN.test(el.href))) return ask(`Spending money ("${el?.text || el?.label || 'payment'}") needs you.`, 'payment_requires_human');
+    if (/(刪除|删除|註銷|注销|停用)(帳|账|賬)|(更改|重設|重置|修改)密[碼码]/.test(readable(label))) return ask(`Account/security change on "${el?.text || el?.label || 'element'}" needs you.`, 'critical_action_keyword');
+    if (MONEY_PATTERN.test(text) || ['payment', 'purchase'].includes(chineseConsequence(label)) || (el?.href && MONEY_URL_PATTERN.test(el.href))) return ask(`Spending money ("${el?.text || el?.label || 'payment'}") needs you.`, 'payment_requires_human');
   }
   return allow('autonomous');
 }

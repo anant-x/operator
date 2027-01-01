@@ -527,8 +527,24 @@
       tables: extractTables(doc, win),
       pagination: detectPagination(doc, win),
       elements,
+      httpErrors: httpErrors(win),
       timestamp: Date.now(),
     };
+  }
+
+  /** Requests by this page, and the page load itself, that the server answered with an error status. */
+  function httpErrors(win) {
+    const perf = win.performance;
+    if (typeof perf?.getEntriesByType !== 'function') return [];
+    const loads = perf.getEntriesByType('navigation');
+    const requests = perf.getEntriesByType('resource').filter((e) => /^(fetch|xmlhttprequest)$/.test(e.initiatorType));
+    // 404 is left out for requests: pages probe for optional things all the time.
+    const bad = [...loads.filter((e) => e.responseStatus >= 400), ...requests.filter((e) => e.responseStatus >= 400 && e.responseStatus !== 404)];
+    return bad.slice(-20).map((e) => {
+      let path = '';
+      try { path = new URL(e.name).pathname.slice(0, 120); } catch { /* not a URL */ }
+      return { status: e.responseStatus, path, at: Math.round(perf.timeOrigin + e.startTime) };
+    });
   }
 
   ns.observePage = observePage;

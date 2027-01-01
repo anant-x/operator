@@ -598,7 +598,8 @@ export class LoopMethods {
   /** APPROVAL GATE: policy blocks, or a pending approval the owner must decide. Returns the safety result to act on. */
   async _gate(task, settings, decision, action, ctx) {
     const { observation, targetTab, stepNumber } = ctx;
-    const targetElement = observation?.elements?.find((el) => el.operatorId === action.operatorId);
+    const targetElement = observation?.elements?.find((el) => el.operatorId === action.operatorId)
+      || (action.type === 'press_key' ? observation?.elements?.find((el) => el.isFocused) : undefined);
     const safety = evaluateActionSafety(action, targetElement, decision, settings, observation, {
       originDomain: task.originDomain,
       goal: task.goal,
@@ -629,7 +630,7 @@ export class LoopMethods {
     // into its answer box), never by the model's say-so alone.
     const round = observation?.krillion;
     const game = Boolean(action.gamePrompt && round?.accepting && round.answerId && round.answerId === action.operatorId);
-    const consequence = inferConsequence(action.type, targetElement || {}, { url: observation?.url || '', pressEnter: Boolean(action.pressEnter), game });
+    const consequence = inferConsequence(action.type, targetElement || {}, { url: observation?.url || '', pressEnter: Boolean(action.pressEnter), game, key: action.key });
     const appDecides = task.origin === 'operator';
     if (safety.requiresApproval || (appDecides && consequence !== 'none')) {
       task.status = TASK_STATUS.WAITING_APPROVAL;

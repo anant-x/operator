@@ -194,15 +194,18 @@ export class ChromeAgent extends ToolAgent {
     const type = String(i.type);
     const needsElement = ['click', 'type', 'select', 'hover'].includes(type) || (type === 'press_key' && (i.element || i.target));
     const { el, page } = needsElement || i.element || i.target ? await this.element(tab, i) : { el: null, page: this.pages.get(tab) || await this.observe(tab) };
+    // A key press without an element goes to whatever has the focus: that is what it may submit.
+    const focused = type === 'press_key' && !el ? (await this.observe(tab)).elements.find((e) => e.focused) || null : null;
+    const target = el || focused;
     if (needsElement && !el) throw Error(`There is no element ${i.element || `"${i.target}"`} in tab ${tab} now. Observe the page again.`);
     if (type === 'type' && el?.sensitive) throw Error('Operator does not type into password, card or code fields. Ask the owner to do that in Chrome.');
-    const inferred = inferConsequence(type, el || {}, { url: page?.url, pressEnter: Boolean(i.press_enter) });
+    const inferred = inferConsequence(type, target || {}, { url: page?.url, pressEnter: Boolean(i.press_enter), key: i.key });
     const declared = RANK[i.consequence] != null ? i.consequence : 'none';
     const consequence = RANK[declared] > RANK[inferred] ? declared : inferred;
     if (consequence !== 'none' && this.openUncertain.length) {
       throw Error(`First settle the interrupted action(s) with reconcile_action: ${this.openUncertain.map((u) => `${u.id} (${u.intent?.describe || u.kind})`).join('; ')}`);
     }
-    const label = (el?.label || el?.text || el?.name || el?.placeholder || type).slice(0, 80);
+    const label = (target?.label || target?.text || target?.name || target?.placeholder || type).slice(0, 80);
     const host = hostOf(page?.url);
     const describe = `${type === 'type' ? `Type "${String(i.text || '').slice(0, 80)}" into` : type === 'press_key' ? `Press ${i.key || 'Enter'} in` : `${type[0].toUpperCase()}${type.slice(1)}`} "${label}" on ${host}`;
     await this.lockTab(tab);
@@ -215,8 +218,11 @@ export class ChromeAgent extends ToolAgent {
     const key = consequence === 'none' ? `${ctx.id}:chrome:${this.run_id}:${++this.n}` : `${ctx.id}:chrome:${consequence}:${host}:${sha([page?.url, label, i.text, el?.value, i.key].join('|'))}`;
     const done = await ctx.act(`chrome.${type}`, { describe, tab, url: page?.url, element: label, text: String(i.text || '').slice(0, 500), consequence },
       async () => {
-        const r = await this.call('page.act', { tab, action, expect, settle_ms: 500 });
-        return { verified: r.verified, evidence: r.evidence, message: r.message, value: r.value, observation: r.observation };
+        // What the owner approved is this element on this page: Chrome checks it is still the one before acting.
+        const approved = consequence !== 'none' && target ? { url: page?.url, tag: target.tag, type: target.type, text: target.text, label: target.label, href: target.href } : undefined;
+        const r = await this.call('page.act', { tab, action, expect, approved, settle_ms: 500 });
+        // A submit the server refused is not done, even though the page changed to say so.
+        return { verified: r.verified && !(consequence !== 'none' && r.evidence?.http_error), evidence: r.evidence, message: r.message, value: r.value, observation: r.observation };
       },
       { key, consequential: consequence !== 'none', verify: (r) => ({ verified: r.verified, evidence: JSON.stringify(r.evidence).slice(0, 1000) }) });
     if (done.duplicate) return `Not repeated: this already happened earlier in this task (${done.action.intent?.describe}).`;

@@ -51,3 +51,19 @@ string; and the report counts what it removed. Review it before you share it any
 The repository contains no credentials. Release signing keys exist only as GitHub Actions secrets
 and in the owner's offline backup. Tests build any key-shaped value at run time and use local fake
 providers; no test talks to a real provider or account.
+
+## What the approval gate looks at, and what it does not
+
+A browser action asks when the element's own label, in English or Chinese, says it sends, submits,
+enrols, drops, buys, pays, deletes or changes account security, or when it is a form's submit
+button. Full-width, zero-width and look-alike letters are read as a person reads them, and Enter or
+Space on a button counts as a click. An approval is for one element on one page: if the page
+changed while it waited, nothing is done. A consequential action the server answers with an HTTP
+error is reported as failed, never as done.
+
+It does not catch everything: a plain button with only an icon, a label in another language, or a
+vague one ("OK", "Continue") asks only when the model itself declares the action as consequential.
+A server error that arrives after the page was checked is not seen either. In the extension's **Full
+autonomy** mode (its default for tasks started in the side panel) submits and course changes do not
+ask; money, passwords and account deletion always do. Tasks from the app always go through the
+app's policy.

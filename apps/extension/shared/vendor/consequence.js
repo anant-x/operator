@@ -6,22 +6,56 @@
 const RISK = [
   ['payment', /\b(pay( now)?|payment|send money|transfer|tip)\b/i],
   ['purchase', /\b(buy|purchase|place (your )?order|checkout|check out|subscribe|book now|reserve|rent)\b/i],
-  ['delete', /\b(delete|remove|discard|trash|unsubscribe|cancel (my )?(account|subscription|order)|leave group|block)\b/i],
+  ['delete', /\b(drop(?![- ]?(down|files?|box|here|zone)\b)|withdraw|un-?enrol(l)?|de-?register|delete|remove|discard|trash|unsubscribe|cancel (my )?(account|subscription|order)|leave group|block)\b/i],
   ['account', /\b(password|two[- ]factor|2fa|security (key|settings)|sign out (of )?all|deactivate)\b/i],
-  ['send', /\b(send|submit|post|publish|reply|comment|share|apply|turn in|hand in|upload|confirm|sign( and submit)?|save and submit|tweet|message)\b/i],
+  ['send', /\b(enrol(l|ling)?|register|swap|send|submit|post|publish|reply|comment|share|apply|turn in|hand in|upload|confirm|sign( and submit)?|save and submit|tweet|message)\b/i],
 ];
+
+// The same rules for Chinese labels (Traditional and Simplified). Chinese has no word boundaries, so
+// a label that only mentions one of these (提交記錄, "submission history") asks too: one extra
+// question, never a missed submit.
+const RISK_ZH = [
+  ['payment', /付款|支付|繳費|缴费|繳款|缴款|繳交(?!作業|功課|報告)|缴交(?!作业|报告)|轉賬|轉帳|转账|匯款|汇款|充值|增值|提款|提現|提现/],
+  ['purchase', /購買|购买|下單|下单|結帳|結賬|结账|結算|结算|訂購|订购|預訂|预订|租用/],
+  ['delete', /刪除|删除|移除|清空|退選|退选|退課|退课|退科|退修|撤銷|撤销|撤回|註銷|注销|取消(選|选|訂|订|預|预|報|报|註|注|登|申|課|课)/],
+  ['account', /密碼|密码|雙重(驗證|認證)|双重(验证|认证)|停用/],
+  ['send', /提交|遞交|递交|繳交|缴交|呈交|送出|發送|发送|傳送|传送|寄出|發佈|發布|发布|發表|发表|回覆|回复|評論|评论|留言|分享|訂閱|订阅|申請|申请|報名|报名|註冊|注册|登記|登记|選課|选课|選科|选科|加選|加选|加入課程|加入课程|上載|上载|上傳|上传|確認|确认|確定|确定|簽署|签署|交(作業|作业|功課)/],
+];
+
+// Cyrillic and Greek letters that look like Latin ones ("Subm\u0456t").
+const LOOKALIKE = Object.fromEntries([...'аеорсухіјѕһԁԛԝοανΑΒΕΗΙΚΜΝΟΡΤΥΧΖАВЕКМНОРСТУХІЈЅ'].map((c, i) => [c, 'aeopcyxijshdqwoavABEHIKMNOPTYXZABEKMHOPCTYXIJS'[i]]));
+
+/** A label as a person reads it: full-width forms folded, invisible characters gone, look-alikes as Latin. */
+export const readable = (s) => [...String(s ?? '').normalize('NFKC').replace(/[\p{Cf}\u034f\u115f\u1160\u3164]/gu, '')].map((c) => LOOKALIKE[c] ?? c).join('').replace(/\s+/g, ' ').trim();
+
+/** The category of a Chinese label, or 'none'. */
+export const chineseConsequence = (label) => { const s = readable(label).replace(/ /g, ''); return RISK_ZH.find(([, re]) => re.test(s))?.[0] || 'none'; };
+
+const labelCategory = (label) => RISK.find(([, re]) => re.test(label))?.[0] || chineseConsequence(label);
+
+/** Pressing Enter or Space on one of these is a click on it. */
+const PRESSABLE = /^(button|link|menuitem|option|tab|switch|checkbox|radio)$/;
+const isPressable = (el) => ['button', 'a', 'summary'].includes(el.tag) || PRESSABLE.test(el.role || '') || (el.tag === 'input' && /^(submit|image|button|reset|checkbox|radio)$/i.test(el.type || ''));
+const ACTIVATES = /^(enter|return|numpadenter|space|spacebar| )$/i;
+
 export const RANK = { none: 0, send: 1, delete: 2, account: 2, purchase: 3, payment: 3 };
 
 /**
  * @param {string} type click | select | type | press_key | …
  * @param {{text?:string,label?:string,name?:string,value?:string,tag?:string,type?:string,role?:string}} [el]
- * @param {{url?:string, pressEnter?:boolean, game?:boolean}} [o] `game`: the engine recognised the
+ * @param {{url?:string, pressEnter?:boolean, game?:boolean, key?:string}} [o] `key`: the key pressed
+ *   (Enter when not given). `game`: the engine recognised the
  *   field as a game's answer box (a Krillion round): typing an answer there sends nothing to anyone.
  */
-export function inferConsequence(type, el = {}, { url = '', pressEnter = false, game = false } = {}) {
-  const label = [el.text, el.label, el.name, el.value && el.tag === 'input' && /submit|button/.test(el.type || '') ? el.value : ''].filter(Boolean).join(' ');
-  if (type === 'click' || type === 'select') {
-    for (const [cat, re] of RISK) if (re.test(label)) return cat;
+export function inferConsequence(type, el = {}, { url = '', pressEnter = false, game = false, key = 'Enter' } = {}) {
+  const label = readable([el.text, el.label, el.name, el.value && el.tag === 'input' && /submit|button/.test(el.type || '') ? el.value : ''].filter(Boolean).join(' '));
+  if (type === 'press_key' && isPressable(el)) {
+    if (!ACTIVATES.test(key || 'Enter')) return 'none';
+    type = 'click';
+  }
+  if (type === 'click' || type === 'right_click' || type === 'select') {
+    const cat = labelCategory(label);
+    if (cat !== 'none') return cat;
     if (el.tag === 'button' && String(el.type).toLowerCase() === 'submit') return 'send';
     if (el.tag === 'input' && /^(submit|image)$/i.test(el.type || '')) return 'send';
     return 'none';

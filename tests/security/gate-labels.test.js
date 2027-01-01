@@ -1,0 +1,66 @@
+// The approval gate by label, key and server answer: what asks, what does not, in both engines.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { inferConsequence } from '../../packages/routing/consequence.js';
+import { evaluateActionPolicy } from '../../apps/extension/shared/policy/policyEngine.js';
+import { verifyAction, sameTarget } from '../../apps/extension/background/nativeBridge.js';
+import { verifyOutcome } from '../../apps/extension/background/intelligence/outcomeVerifier.js';
+import { DEFAULT_SETTINGS } from '../../apps/extension/shared/types.js';
+
+const button = (text) => ({ operatorId: 'op-1', tag: 'button', type: 'button', text });
+const ask = { ...DEFAULT_SETTINGS, permissionMode: 'ask' };
+const click = { type: 'click', operatorId: 'op-1' };
+const obs = (o = {}) => ({ url: 'https://portal.example/', title: 'P', visibleText: 'a', timestamp: 1000, elements: [button('提交')], ...o });
+
+const RISKY = {
+  send: ['提交', '遞交', '发送', '傳送', '確認', '确定', '申請', '報名', '選課', '加選', '上載作業', '繳交作業', 'Enrol', 'Finish enrolling', 'Register', 'Subm\u0456t', 'Ｓｕｂｍｉｔ', 'Sub\u200bmit', '\u202eSubmit', '提 交'],
+  delete: ['Drop COMP1011', 'Withdraw', 'Unenrol', '退選', '退选', '退課', '刪除', '取消選課', '撤回'],
+  payment: ['繳費', '缴费', '付款', '轉賬'],
+  purchase: ['購買', '立即购买', '結帳'],
+  account: ['更改密碼'],
+};
+const SAFE = ['View timetable', 'Next', 'Drop-down menu', 'Drop files here', 'Enrolment guide', '查看時間表', '下載', '搜尋', '下一頁', '返回', '取消', ''];
+
+test('a plain button is judged by what it says, in English, Chinese and disguised forms', () => {
+  for (const [category, labels] of Object.entries(RISKY)) for (const l of labels) assert.equal(inferConsequence('click', button(l)), category, l);
+  for (const l of SAFE) assert.equal(inferConsequence('click', button(l)), 'none', l);
+});
+
+test('Enter or Space on a button is a click on it; other keys are not', () => {
+  for (const key of [undefined, 'Enter', ' ', 'Space']) assert.equal(inferConsequence('press_key', button('提交'), { key }), 'send', String(key));
+  assert.equal(inferConsequence('press_key', button('提交'), { key: 'Tab' }), 'none');
+  assert.equal(inferConsequence('press_key', button('Next'), { key: 'Enter' }), 'none');
+});
+
+test('the extension asks about the same labels when it asks at all', () => {
+  for (const l of Object.values(RISKY).flat()) assert.equal(evaluateActionPolicy(click, button(l), {}, ask, obs(), {}).requiresApproval, true, l);
+  for (const l of SAFE) assert.equal(evaluateActionPolicy(click, button(l), {}, ask, obs(), {}).requiresApproval, false, l);
+  // On a trusted site ordinary submits pass, as in English; coursework, money and deletions never do.
+  const trusted = { ...DEFAULT_SETTINGS, permissionMode: 'always_allow_trusted', allowedDomains: 'portal.example' };
+  const on = (l) => evaluateActionPolicy(click, button(l), {}, trusted, obs(), {}).requiresApproval;
+  assert.deepEqual(['提交', '提交作業', '繳費', '刪除', '退選'].map(on), [false, true, true, true, true]);
+});
+
+test('full autonomy still hands money and account deletion to the human in Chinese', () => {
+  const on = (l) => evaluateActionPolicy(click, button(l), {}, { ...DEFAULT_SETTINGS }, obs(), {}).requiresApproval;
+  assert.deepEqual(['繳費', '购买', '刪除帳戶', '更改密碼', '提交'].map(on), [true, true, true, true, false]);
+});
+
+test('a submit the server refused is never confirmed, in either engine', () => {
+  const after = obs({ visibleText: 'Something went wrong', httpErrors: [{ status: 500, path: '/api/change', at: 1200 }] });
+  assert.equal(verifyAction(click, obs(), after).evidence.http_error, 'HTTP 500 from /api/change');
+  assert.equal(verifyOutcome(click, obs(), after, { ok: true }).outcomeVerified, false);
+  // An error from before the click, or after a click that submits nothing, says nothing about it.
+  const old = obs({ visibleText: 'Saved', httpErrors: [{ status: 500, path: '/x', at: 900 }] });
+  assert.equal(verifyAction(click, obs(), old).evidence.http_error, undefined);
+  const next = { elements: [button('Next')] };
+  assert.equal(verifyOutcome(click, obs(next), { ...after, ...next }, { ok: true }).outcomeVerified, true);
+});
+
+test('an approval holds for the element and page that were approved, not for its id', () => {
+  const approved = { url: 'https://portal.example/#a', tag: 'button', type: 'button', text: 'Submit form' };
+  assert.equal(sameTarget(approved, button('Submit form'), 'https://portal.example/'), true);
+  assert.equal(sameTarget(approved, button('Drop all subjects'), 'https://portal.example/'), false);
+  assert.equal(sameTarget(approved, button('Submit form'), 'https://portal.example/other'), false);
+  assert.equal(sameTarget(approved, undefined, 'https://portal.example/'), false);
+});

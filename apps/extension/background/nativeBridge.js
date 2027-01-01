@@ -12,6 +12,7 @@
 //   * typing into password, card and code fields is the owner's alone.
 // Each action is checked afterwards and the answer says what changed (verified actions).
 import { pickFrames, frameSnapshot } from '../shared/frames.js';
+import { httpErrorSince } from '../shared/httpErrors.js';
 
 export const HOST_NAME = 'dev.anant_x.operator';
 export const PROTOCOL = 2;
@@ -122,6 +123,12 @@ export function compactObservation(o, { maxText = 20000 } = {}) {
 
 const digest = (s) => { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return (h >>> 0).toString(36); };
 
+/** Is this still the element and the page the owner approved? Element ids are renumbered when a page changes. */
+export function sameTarget(approved, target, url) {
+  const page = (u) => String(u || '').split('#')[0];
+  return Boolean(target) && page(approved.url) === page(url) && ['tag', 'type', 'text', 'label', 'href'].every((k) => String(approved[k] || '') === String(target[k] || ''));
+}
+
 /**
  * What an action changed, from observations before and after. An action counts as verified when
  * the page shows its effect: the typed or chosen value is in the field, or (for a click or key)
@@ -135,6 +142,8 @@ export function verifyAction(action, before, after, expect = {}) {
     text_changed: digest(String(before?.visibleText || '')) !== digest(String(after?.visibleText || '')),
     url: after?.url, title: after?.title,
   };
+  const httpError = httpErrorSince(before, after);
+  if (httpError) evidence.http_error = httpError;
   let verified;
   if (action.type === 'type') {
     const want = String(action.text ?? '');
@@ -614,6 +623,7 @@ export class NativeBridge {
       if (before.securityChallenge?.detected) throw fail('unverified', `${before.securityChallenge.type} on this page needs you.`);
       const target = (before.elements || []).find((e) => e.operatorId === action.operatorId);
       if (['click', 'hover', 'right_click', 'type', 'select'].includes(action.type) && !target) throw fail('not_found', `Element ${action.operatorId} is not on the page any more. Observe the page again.`);
+      if (p.approved && !sameTarget(p.approved, target || (before.elements || []).find((e) => e.isFocused), before.url)) throw fail('stale_approval', 'The page changed after this was approved, so nothing was done. Observe the page and ask again.');
       if (action.type === 'type' && target?.redacted && role !== 'owner') throw fail('forbidden', 'Operator does not type into password, card or code fields. You can do that in Chrome.');
       const r = await this.c.tabs.sendMessage(t.id, { type: 'OPERATOR_CS_EXECUTE', action }, TOP);
       if (!r?.ok) throw fail('failed', r?.error || 'The action did not run.');
