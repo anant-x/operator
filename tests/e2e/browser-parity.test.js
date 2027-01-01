@@ -186,7 +186,11 @@ test('the same browser command from the desktop and from the side panel runs on 
   // ---- Parity ----
   // The steps each run carried out, from the extension's own history. (The app's run planned its
   // first navigation twice: the first was refused, before the tab moved, until the site was allowed.)
-  const history = await panel.evaluate(async () => (await chrome.storage.local.get('operator_task_history')).operator_task_history || []);
+  // A task is marked completed just before its record is written, so both records are waited for.
+  const history = await until(async () => {
+    const all = await panel.evaluate(async () => (await chrome.storage.local.get('operator_task_history')).operator_task_history || []);
+    return all.filter((x) => x.goal === command).length >= 2 && all;
+  }, { timeoutMs: 10000, message: 'both tasks to be in the history' });
   const ran = (origin) => history.filter((x) => x.goal === command && (x.origin || 'extension') === origin).map((x) => x.activity.map((st) => st.type));
   assert.deepEqual(ran('operator'), [['navigate', 'type', 'click', 'done']], JSON.stringify(log));
   assert.deepEqual(ran('extension'), ran('operator'), 'the same steps from both interfaces');
