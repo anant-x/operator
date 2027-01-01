@@ -92,6 +92,22 @@ export function isDomainAllowed(url, allowedDomainsStr = '') {
   return parseDomainList(allowedDomainsStr).some((a) => host === a || host.endsWith(`.${a}`));
 }
 
+const elementSignature = (e) => `${e?.tag || ''}|${e?.type || ''}|${e?.text || ''}|${e?.label || ''}|${e?.href || ''}|${e?.formAction || ''}`.trim().toLowerCase();
+
+/**
+ * The approved element's id in a newer look at the same page. Ids are positions, so they shift when
+ * the page changes. Null unless exactly one element was, and is, the approved one.
+ */
+export function findApprovedElement(prevObservation, currentObservation, operatorId) {
+  if (!operatorId || !prevObservation?.url || prevObservation.url !== currentObservation?.url) return null;
+  const approved = (prevObservation.elements || []).find((e) => e.operatorId === operatorId);
+  if (!approved) return null;
+  const sig = elementSignature(approved);
+  const same = (o) => (o.elements || []).filter((e) => elementSignature(e) === sig);
+  const now = same(currentObservation);
+  return same(prevObservation).length === 1 && now.length === 1 ? now[0].operatorId : null;
+}
+
 export function isApprovalStale(prevObservation, currentObservation, action) {
   if (!action) {
     return { stale: true, reason: 'Missing action for approval verification.' };
@@ -115,8 +131,8 @@ export function isApprovalStale(prevObservation, currentObservation, action) {
     if (!currEl) {
       return { stale: true, reason: `Target element ${action.operatorId} is no longer present on the page.` };
     }
-    const prevSig = `${prevEl?.tag || ''}|${prevEl?.type || ''}|${prevEl?.text || ''}|${prevEl?.label || ''}|${prevEl?.href || ''}|${prevEl?.formAction || ''}`.trim().toLowerCase();
-    const currSig = `${currEl?.tag || ''}|${currEl?.type || ''}|${currEl?.text || ''}|${currEl?.label || ''}|${currEl?.href || ''}|${currEl?.formAction || ''}`.trim().toLowerCase();
+    const prevSig = elementSignature(prevEl);
+    const currSig = elementSignature(currEl);
     if (prevSig && currSig && prevSig !== currSig) {
       return { stale: true, reason: `Target element "${currEl.label || currEl.text || action.operatorId}" changed while awaiting approval.` };
     }

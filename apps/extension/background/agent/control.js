@@ -1,7 +1,7 @@
 // Task control for the browser agent: retry, monitor ticks, pause/resume/stop, approvals, chat
 // replies, user messages, waiting for the human, and the task queue. Mixed into AgentRunner.
 import { ACTION_TYPE, TASK_STATUS } from '../../shared/types.js';
-import { evaluateActionSafety, extractHostname, isApprovalStale } from '../../shared/safety.js';
+import { evaluateActionSafety, extractHostname, findApprovedElement, isApprovalStale } from '../../shared/safety.js';
 import { needsHuman } from '../router.js';
 import { createId, humanHandoff, observationFingerprint, sleep } from './steps.js';
 
@@ -110,21 +110,44 @@ export class ControlMethods {
     } catch {
       freshObs = null;
     }
+    let approved = decision;
     const stale = isApprovalStale(prevObservation, freshObs, decision.action);
-    if (stale.stale) {
+    if (stale.stale && !freshObs) {
       task.pendingApproval = {
         ...task.pendingApproval,
         id: `${task.id}:${task.pendingApproval.stepNumber}:${Date.now().toString(36)}`,
-        prevObservation: freshObs || prevObservation,
         reason: `${stale.reason} Please confirm again.`,
       };
       await this._appendLog(task, 'warn', `Approval verification failed: ${stale.reason}`);
       await this._emitState();
       return task;
     }
+    if (stale.stale) {
+      // The id in the decision belongs to the page as it was. Act only on the element that was
+      // approved; asking again with the old id would put the old name on whatever has it now.
+      const operatorId = findApprovedElement(prevObservation, freshObs, decision.action.operatorId);
+      if (!operatorId) {
+        await this.store.appendAuditLog?.({
+          taskId: task.id,
+          dotId: task.dotId,
+          actionType: decision.action.type,
+          domain: extractHostname(freshObs.url || ''),
+          riskLevel: riskLevel || 'medium',
+          decision: 'expired',
+          reason: stale.reason,
+        });
+        task.pendingApproval = null;
+        task.lastActionResult = { ok: false, error: `${stale.reason} Nothing was done. Look at the page again and choose the next step.` };
+        task.status = TASK_STATUS.RUNNING;
+        await this._appendLog(task, 'warn', `Approval not used: ${stale.reason}`);
+        this._kickoffLoop();
+        return task;
+      }
+      approved = { ...decision, action: { ...decision.action, operatorId } };
+    }
     const settings = await this.store.getSettings();
-    const freshTarget = freshObs?.elements?.find((el) => el.operatorId === decision.action.operatorId);
-    const recheck = evaluateActionSafety(decision.action, freshTarget, decision, settings, freshObs, {
+    const freshTarget = freshObs?.elements?.find((el) => el.operatorId === approved.action.operatorId);
+    const recheck = evaluateActionSafety(approved.action, freshTarget, approved, settings, freshObs, {
       originDomain: task.originDomain,
       goal: task.goal,
       managedTabIds: task.managedTabIds,
@@ -136,7 +159,7 @@ export class ControlMethods {
       await this.store.appendAuditLog?.({
         taskId: task.id,
         dotId: task.dotId,
-        actionType: decision.action.type,
+        actionType: approved.action.type,
         domain: extractHostname(freshObs?.url || ''),
         riskLevel: recheck.riskLevel || 'critical',
         policyRule: recheck.policyRule || '',
@@ -153,7 +176,7 @@ export class ControlMethods {
     await this.store.appendAuditLog?.({
       taskId: task.id,
       dotId: task.dotId,
-      actionType: decision.action.type,
+      actionType: approved.action.type,
       domain: extractHostname(freshObs?.url || prevObservation?.url || ''),
       riskLevel: riskLevel || 'medium',
       decision: 'approved',
@@ -161,10 +184,10 @@ export class ControlMethods {
     });
     task.pendingApproval = null;
     task.status = TASK_STATUS.RUNNING;
-    await this._appendLog(task, 'success', `User approved action: ${decision.action.type}`);
+    await this._appendLog(task, 'success', `User approved action: ${approved.action.type}`);
 
     try {
-      await this._executeAndVerifyStep(task, tabId, decision, prevObservation, recheck);
+      await this._executeAndVerifyStep(task, tabId, approved, approved === decision ? prevObservation : freshObs, recheck);
     }catch(error){
       if(!await this._uncertain(task,error))throw error;
     }

@@ -5,10 +5,10 @@ import {
   extractHostname,
   isDomainAllowed,
   isDomainBlocked,
-  isApprovalStale,
+  findApprovedElement, isApprovalStale,
 } from './policy/policyEngine.js';
 
-export { extractHostname, isDomainAllowed, isDomainBlocked, isApprovalStale, evaluateActionPolicy };
+export { extractHostname, isDomainAllowed, isDomainBlocked, findApprovedElement, isApprovalStale, evaluateActionPolicy };
 
 /**
  * Evaluates whether a planned action requires explicit user approval before execution.
