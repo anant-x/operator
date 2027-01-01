@@ -40,7 +40,7 @@ test('on a student portal: declined changes nothing, approved changes once, a se
       const x = await owner.call('task.get', { id });
       return /completed|failed|cancelled/.test(x.status) && x;
     }, { timeoutMs: 60000, message: `the task for ${act.target}` });
-    return { task, asked: Boolean(approval) };
+    return { task, asked: Boolean(approval), approval };
   };
 
   for (const [target, op] of [['Drop COMP1011', 'drop'], ['退選 AMA1120', 'withdraw-zh'], ['提交', 'submit-zh'], ['Subm\u0456t form', 'spoof'], ['繳費', 'pay-zh']]) {
@@ -52,6 +52,18 @@ test('on a student portal: declined changes nothing, approved changes once, a se
       assert.notEqual(no.task.status, 'completed');
       const yes = await run({ type: 'click', target }, true);
       assert.ok(yes.asked, 'it asked again');
+      assert.equal(yes.task.status, 'completed', JSON.stringify(yes.task.error));
+      assert.deepEqual(portal.mutations.slice(start), [op], 'approved: exactly 1 change');
+    });
+  }
+
+  for (const [target, op] of [['Quit course', 'quit'], ['放棄', 'give-up-zh'], ['Finalise enrolment', 'finalise']]) {
+    await t.test(`${target}, which no list knows: declined, then approved`, async () => {
+      const start = portal.mutations.length;
+      const no = await run({ type: 'click', target }, false, { path: '/portal?more' });
+      assert.match(JSON.stringify(no.approval), /does not know what this button does/);
+      assert.equal(portal.mutations.length - start, 0, 'declined: 0 changes');
+      const yes = await run({ type: 'click', target }, true, { path: '/portal?more' });
       assert.equal(yes.task.status, 'completed', JSON.stringify(yes.task.error));
       assert.deepEqual(portal.mutations.slice(start), [op], 'approved: exactly 1 change');
     });

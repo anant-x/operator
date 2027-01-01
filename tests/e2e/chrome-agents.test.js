@@ -92,9 +92,9 @@ test('browser tasks wait for Chrome, then run in its background tabs with approv
   assert.ok(tabs.some((x) => x.url?.endsWith('/login')), 'the owner\'s tab stays');
 
   // Concurrent tasks, each in its own background tab, scripted (no model).
-  const ids = await Promise.all([1, 2, 3].map(async (n) => (await owner.call('task.create', { kind: 'browser', goal: `Press Go on page ${n}`, input: { steps: [
+  const ids = await Promise.all([1, 2, 3].map(async (n) => (await owner.call('task.create', { kind: 'browser', goal: `Press Show more on page ${n}`, input: { steps: [
     { tool: 'chrome_open', input: { url: `${site}/page/${n}` } },
-    { tool: 'chrome_act', input: { type: 'click', target: 'Go', expect_text: `Done ${n}` } },
+    { tool: 'chrome_act', input: { type: 'click', target: 'Show more', expect_text: `Done ${n}` } },
   ] } })).id));
   const all = (await owner.call('task.wait', { ids, wait_ms: 60000 })).tasks;
   assert.deepEqual(all.map((x) => x.status), ['completed', 'completed', 'completed'], JSON.stringify(all.map((x) => x.error)));
@@ -102,9 +102,9 @@ test('browser tasks wait for Chrome, then run in its background tabs with approv
   assert.ok(started.every((a) => a.status === 'verified' || a.status === 'succeeded'));
 
   // An action whose effect does not show fails the task instead of being reported as done.
-  const bad = await owner.call('task.create', { kind: 'browser', goal: 'Press Go and expect a grade', input: { steps: [
+  const bad = await owner.call('task.create', { kind: 'browser', goal: 'Press Show more and expect a grade', input: { steps: [
     { tool: 'chrome_open', input: { url: `${site}/page/9` } },
-    { tool: 'chrome_act', input: { type: 'click', target: 'Go', expect_text: 'Grade: A+' } },
+    { tool: 'chrome_act', input: { type: 'click', target: 'Show more', expect_text: 'Grade: A+' } },
   ] } });
   const failed = (await owner.call('task.wait', { ids: [bad.id], wait_ms: 60000 })).tasks[0];
   assert.equal(failed.status, 'failed');
