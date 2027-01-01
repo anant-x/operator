@@ -26,7 +26,7 @@ export const WRITTEN = {
 
 // Wording from a real student system, not ours: a random sample (seed 1301) of 100 of the 582 short
 // strings that start with a verb in ten of Moodle 4.5's English language files. Each was sorted by
-// hand before the rule was written. `either` depends on the page (it may only open a form) and is
+// Claude, which also wrote the rule, before writing it: a second person has not checked the sorting. `either` depends on the page (it may only open a form) and is
 // reported, not judged. Eight of the 100 are field names or messages, not buttons, and are left out.
 export const MOODLE = {
   risky: [

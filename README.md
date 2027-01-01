@@ -18,7 +18,7 @@ in the public 18.1.0 download.
   model. Only labels that clearly look, move around or back out run without asking. Anything else asks.
 - **The proof:** [`tests/e2e/safety-gate.test.js`](tests/e2e/safety-gate.test.js). It runs the real service, extension and
   browser, and counts what the portal's server saved. Declined is 0 changes, approved is exactly 1.
-- **How often it is wrong:** on 72 labels sampled from Moodle's own wording and sorted by hand before the rule was
+- **How often it is wrong:** on 72 labels sampled from Moodle's own wording, and sorted by Claude before the rule was
   written, it missed 0 of 34 risky ones and asked needlessly about 16 of 38 harmless ones. The labels are in
   [`tests/fixtures/button-labels.js`](tests/fixtures/button-labels.js).
 - **With a live model:** [one early run](scripts/demo/results/2027-01-01-live-model.json), before the rule above got
