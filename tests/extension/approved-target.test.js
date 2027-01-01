@@ -62,3 +62,31 @@ test('an unchanged page: the approved button is clicked once; a page that cannot
   assert.equal(blind.task.status, TASK_STATUS.WAITING_APPROVAL);
   assert.equal(blind.task.pendingApproval.prevObservation, same);
 });
+
+test('equal buttons in different rows: when the rows shift, the other row\'s button is not clicked', async () => {
+  const drop = (id, row) => ({ operatorId: id, tag: 'button', type: 'submit', text: 'Drop', label: 'Drop', formAction: '/drop', surroundingText: row });
+  for (const now of [
+    page([drop('op-17', 'AMA1120 Drop')]),
+    page([drop('op-17', 'AMA1120 Drop'), drop('op-18', 'COMP1011 Drop')]),
+  ]) {
+    const w = waiting(page([drop('op-17', 'COMP1011 Drop'), drop('op-18', 'AMA1120 Drop')]), now);
+    await w.approve(); await w.approve();
+    assert.deepEqual(w.ran, []);
+    assert.equal(w.task.pendingApproval, null);
+  }
+  // Rows with no text of their own: only the page's text shows that they moved.
+  const plain = (visibleText) => ({ ...page([drop('op-17', ''), drop('op-18', '')]), visibleText });
+  const moved = waiting(plain('COMP1011 AMA1120'), plain('AMA1120 COMP1012'));
+  await moved.approve(); await moved.approve();
+  assert.deepEqual(moved.ran, []);
+  const same = page([drop('op-17', 'COMP1011 Drop'), drop('op-18', 'AMA1120 Drop')]);
+  const w = waiting(same, same);
+  await w.approve();
+  assert.deepEqual(w.ran, ['Drop']);
+});
+
+test('the same button under the same id on another page of the site: nothing is clicked', async () => {
+  const w = waiting(page([course('op-16'), submit('op-17')]), page([course('op-16'), submit('op-17')], 'https://moodle.example/mod/assign/view.php?id=9'));
+  await w.approve(); await w.approve();
+  assert.deepEqual(w.ran, []);
+});

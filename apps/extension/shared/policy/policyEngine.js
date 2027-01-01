@@ -94,6 +94,19 @@ export function isDomainAllowed(url, allowedDomainsStr = '') {
 
 const elementSignature = (e) => `${e?.tag || ''}|${e?.type || ''}|${e?.text || ''}|${e?.label || ''}|${e?.href || ''}|${e?.formAction || ''}`.trim().toLowerCase();
 
+/** With equal elements on the page (a Drop button per row), the same id and name can be another row's. */
+function sameButtonElsewhere(before, now, prevEl, currEl) {
+  const sig = elementSignature(prevEl);
+  const same = (o) => (o.elements || []).filter((e) => elementSignature(e) === sig);
+  const was = same(before);
+  const is = same(now);
+  if (was.length < 2 && is.length < 2) return false;
+  const row = (e) => e.surroundingText || '';
+  if (was.length !== is.length || row(prevEl) !== row(currEl)) return true;
+  // Rows that read alike say nothing about which one this is: the whole page has to read the same.
+  return was.filter((e) => row(e) === row(prevEl)).length > 1 && (before.visibleText || '') !== (now.visibleText || '');
+}
+
 /**
  * The approved element's id in a newer look at the same page. Ids are positions, so they shift when
  * the page changes. Null unless exactly one element was, and is, the approved one.
@@ -135,6 +148,12 @@ export function isApprovalStale(prevObservation, currentObservation, action) {
     const currSig = elementSignature(currEl);
     if (prevSig && currSig && prevSig !== currSig) {
       return { stale: true, reason: `Target element "${currEl.label || currEl.text || action.operatorId}" changed while awaiting approval.` };
+    }
+    if (prevObservation.url && currentObservation.url && prevObservation.url !== currentObservation.url) {
+      return { stale: true, reason: 'The page changed to another address while awaiting approval.' };
+    }
+    if (prevEl && sameButtonElsewhere(prevObservation, currentObservation, prevEl, currEl)) {
+      return { stale: true, reason: `The page has more than one "${currEl.label || currEl.text || action.operatorId}" and changed while awaiting approval.` };
     }
   }
   return { stale: false, reason: '' };
