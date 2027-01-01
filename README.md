@@ -1,5 +1,7 @@
 # Operator demo on real websites
 
+**Watch it here: https://anant-x.github.io/operator/**
+
 `operator-real-websites-demo.mp4`: 3 min 11 s, 1080p, uncut, recorded 1 January 2027.
 
 A live AI (gpt-6.3-astra) gets one request in plain English and chooses its own steps. No accounts are used.

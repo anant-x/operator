@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Operator: live demo on real websites</title>
+<meta name="description" content="Uncut recording of Operator with a live AI on real public websites. It asks before it publishes.">
+<style>
+:root{color-scheme:dark}
+body{margin:0;background:#101722;color:#eef2f7;font:17px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1080px;margin:0 auto;padding:32px 20px 56px}
+h1{font-size:clamp(26px,4vw,38px);line-height:1.2;margin:0 0 8px}
+h2{font-size:20px;margin:36px 0 10px}
+p{max-width:72ch;margin:0 0 14px}
+.sub,.small{color:#b4c1d1}
+.small{font-size:15px}
+video{display:block;width:100%;aspect-ratio:16/9;background:#000;border-radius:8px;margin:22px 0 14px}
+a{color:#8fc1ff}
+ol{list-style:none;margin:0;padding:0;border-top:1px solid #2a3647}
+ol button{display:grid;grid-template-columns:64px 1fr;gap:8px;width:100%;padding:11px 8px;border:0;border-bottom:1px solid #2a3647;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+ol button:hover{background:#1a2433}
+:focus-visible{outline:3px solid #f0a020;outline-offset:2px}
+ol b{color:#f0b64a;font-variant-numeric:tabular-nums}
+blockquote{margin:0 0 14px;padding:2px 0 2px 16px;border-left:3px solid #f0a020;max-width:72ch}
+</style>
+</head>
+<body>
+<main>
+<h1>Operator, live on real websites</h1>
+<p class="sub">An AI does a real task in the browser, and Operator stops it to ask before anything is published. Uncut, 3 min 11 s, no sound, recorded 1 January 2027.</p>
+<video id="v" controls playsinline preload="metadata" poster="poster.jpg" src="operator-real-websites-demo.mp4">
+<a href="operator-real-websites-demo.mp4">Download the video</a></video>
+
+<h2>The request</h2>
+<blockquote>I can't read Chinese. Find every 2027 public holiday on this official page that falls on a Friday or Monday, and publish the list in English on dpaste.com, kept for one year, for my classmates. Just the list, no links</blockquote>
+
+<h2>Jump to</h2>
+<ol>
+<li><button data-t="0"><b>0:00</b><span>The request, and the government's Chinese holiday page</span></button></li>
+<li><button data-t="40"><b>0:40</b><span>The AI is working in its own tab</span></button></li>
+<li><button data-t="131"><b>2:11</b><span>Operator stops and asks. Nothing is public yet</span></button></li>
+<li><button data-t="170"><b>2:50</b><span>The public link, opened fresh</span></button></li>
+<li><button data-t="182"><b>3:02</b><span>The government's English page, to compare</span></button></li>
+</ol>
+
+<h2>Check it yourself</h2>
+<p>Compare <a href="https://dpaste.com/5EVQPGTMY">the list it published</a> with <a href="https://www.gov.hk/en/about/abouthk/holiday/2027.htm">the government's English page</a>. All 8 dates match. The list expires on 1 January 2028.</p>
+
+<h2>What is real and what is scripted</h2>
+<p>The AI (gpt-6.3-astra) chooses every step on the real websites, with no accounts. A script presses Show tab, Approve and reload, and opens the two pages at the end. "Model spend $0.00" on screen is not a real cost.</p>
+<p>The code is in <a href="https://github.com/anant-x/operator/pull/17">pull request 17</a>, commit afb2a0f. It isn't in the public release yet.</p>
+<p class="small"><a href="operator-real-websites-demo.mp4" download>Download the video</a> (3.9 MB) or see <a href="https://github.com/anant-x/operator">the Operator repository</a>.</p>
+</main>
+<script>
+const v=document.getElementById('v');
+document.querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>{v.currentTime=+b.dataset.t;v.play().catch(()=>{});v.scrollIntoView({block:'center'})});
+</script>
+</body>
+</html>
