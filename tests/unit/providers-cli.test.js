@@ -75,7 +75,10 @@ test('outputs that are errors are reported, not treated as answers', () => {
 test('the router uses them only when turned on, for consultation and checks without tools', async (t) => {
   const dir = await fakes(t);
   assert.equal(await findCli('claude-code', { env: { PATH: dir }, home: '/nonexistent' }), join(dir, 'claude'));
-  assert.equal(await findCli('codex', { env: { PATH: '/nonexistent' }, home: '/nonexistent' }), null);
+  // Not installed anywhere it looks (the machine running this may have the real one in /opt/homebrew/bin).
+  const looked = [];
+  assert.equal(await findCli('codex', { env: { PATH: '/nonexistent' }, home: '/nonexistent', exists: async (p) => { looked.push(p); return false; } }), null);
+  assert.ok(looked.includes('/nonexistent/codex') && looked.includes('/opt/homebrew/bin/codex'), String(looked));
   // Only the tools' folder on PATH, as in a Mac app; node is found because it sits beside them here.
   await writeFile(join(dir, 'node'), `#!/bin/sh\nexec ${process.execPath} "$@"\n`); await chmod(join(dir, 'node'), 0o755);
   const env = { PATH: dir, HOME: '/nonexistent' };

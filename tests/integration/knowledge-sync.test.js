@@ -66,7 +66,8 @@ test('two devices keep one knowledge base through the sync API', { timeout: 6000
   assert.equal((await ownerA.call('memory.get', { id: shared.id })).content, 'The owner’s gym is on 7th Street');
   assert.equal((await ownerB.call('memory.get', { id: shared.id })).content, 'The owner’s gym is on 7th Street');
 
-  // Forgetting on one device forgets everywhere.
+  // Forgetting on one device forgets everywhere (after the edits above, which are dated up to 20 ms ahead).
+  await sleep(30);
   await ownerA.call('memory.forget', { id: shared.id });
   await syncA.run(); await syncB.run();
   assert.equal((await ownerB.call('memory.get', { id: shared.id })).status, 'deleted');
