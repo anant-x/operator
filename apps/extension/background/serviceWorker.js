@@ -14,13 +14,14 @@ import { parseDocument } from '../shared/files/documentParser.js';
 import { parseDomainList } from '../shared/policy/policyEngine.js';
 import { searchChats } from '../shared/memory.js';
 import { connectMail, disconnectMail, readMail, searchMail } from './connectors/gmail.js';
-import { frameSnapshot, pickFrames } from '../shared/frames.js';
+import { readFrames } from '../shared/frames.js';
 import { makeClip, attachClip } from './media.js';
 import { suggestions } from './intelligence/briefing.js';
 import { DeviceWorker } from './sync/deviceWorker.js';
 import { SyncManager } from './sync/syncManager.js';
 import { NativeBridge } from './nativeBridge.js';
 import { wakeTab } from '../shared/frozenTab.js';
+import { waitForPage } from '../shared/pageReady.js';
 
 chrome.storage.local.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' }).catch(() => {});
 
@@ -139,16 +140,6 @@ async function waitForTabComplete(tabId, timeoutMs = 10000) {
 // Only the top frame runs the agent's content script; pin every message to it so an injected
 // child frame can never answer in its place.
 const TOP_FRAME = { frameId: 0 };
-
-/** Text and controls inside embedded iframes, read-only. Empty when there are none or they cannot be read. */
-async function readFrames(tabId) {
-  try {
-    const results = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: frameSnapshot });
-    return pickFrames(results);
-  } catch {
-    return [];
-  }
-}
 
 async function ensureContentScripts(tabId) {
   await wakeTab(chrome, tabId);
@@ -272,7 +263,7 @@ const chromeBrowserAdapter = {
   },
 
   async observeTab(tabId) {
-    await waitForTabComplete(tabId);
+    await waitForPage(chrome, tabId);
     const tab = await chrome.tabs.get(tabId);
     if (!tab.url || /^(chrome|edge|about|chrome-extension):/i.test(tab.url)) {
       return {
@@ -300,7 +291,7 @@ const chromeBrowserAdapter = {
     }
     const observation = response.observation;
     if (observation?.iframeCount > 0) {
-      const frames = await readFrames(tabId);
+      const frames = await readFrames(chrome, tabId);
       if (frames.length) observation.frames = frames;
     }
     return observation;

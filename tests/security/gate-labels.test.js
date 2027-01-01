@@ -64,3 +64,13 @@ test('an approval holds for the element and page that were approved, not for its
   assert.equal(sameTarget(approved, button('Submit form'), 'https://portal.example/other'), false);
   assert.equal(sameTarget(approved, undefined, 'https://portal.example/'), false);
 });
+
+test('choosing when something expires is not deleting it; choosing to delete is', () => {
+  const menu = (label, text = '') => ({ operatorId: 'op-1', tag: 'select', label, text });
+  for (const l of ['Delete in', 'Delete after', 'Expire in', 'Auto-delete after']) assert.equal(inferConsequence('select', menu(l), { choice: 'one year' }), 'none', l);
+  for (const choice of ['now', 'Immediately', 'Delete now', '立即刪除', '', undefined]) assert.equal(inferConsequence('select', menu('Delete in'), { choice }), 'delete', String(choice));
+  for (const l of ['Delete', 'Delete account', 'Delete in bulk', 'Bulk action: delete', 'Delete in all folders']) assert.equal(inferConsequence('select', menu(l), { choice: 'all' }), 'delete', l);
+  assert.equal(inferConsequence('click', { tag: 'button', text: 'Delete in one click' }, { choice: 'one year' }), 'delete');
+  const pick = { type: 'select', operatorId: 'op-1', text: 'one year' };
+  assert.equal(evaluateActionPolicy(pick, menu('Delete in'), {}, ask, obs({ elements: [menu('Delete in')] }), {}).requiresApproval, false);
+});

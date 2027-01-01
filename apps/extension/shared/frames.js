@@ -2,6 +2,8 @@
 // top-frame only so element ids and message replies are never ambiguous; frames are read with
 // chrome.scripting.executeScript({ allFrames: true }) and shown to the model as text.
 
+import { answered } from './frozenTab.js';
+
 export const MAX_FRAMES = 5;
 export const MAX_FRAME_TEXT = 2000;
 
@@ -36,4 +38,16 @@ export function pickFrames(results, { max = MAX_FRAMES, maxText = MAX_FRAME_TEXT
     if (out.length >= max) break;
   }
   return out;
+}
+
+/**
+ * The child frames of a page that can be read now. Chrome answers only when every frame has loaded,
+ * so one advert that never does would hold up the task for good: after a moment, the frames are read
+ * as they are, and one that still gives nothing is left out.
+ */
+export async function readFrames(chrome, tabId, { waitMs = 800, nowMs = 500 } = {}) {
+  const ask = (ms, now) => answered(chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: frameSnapshot, ...now }), ms);
+  try {
+    return pickFrames(await ask(waitMs, {}).catch((e) => { if (e?.code !== 'tab_unresponsive') throw e; return ask(nowMs, { injectImmediately: true }); }));
+  } catch { return []; }
 }

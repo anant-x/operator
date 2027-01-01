@@ -5,6 +5,10 @@
 
   const ns = (root.__operator = root.__operator || {});
 
+  // When this page began to be left, 0 while it stays (read by shared/pageReady.js).
+  root.__operatorLeaving = 0;
+  root.addEventListener?.('beforeunload', () => { root.__operatorLeaving = Date.now(); }, true);
+
   // ---------- Live watch (real-time page monitoring, no LLM calls) ----------
   ns.watches = ns.watches || new Map();
 

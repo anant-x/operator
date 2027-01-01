@@ -11,7 +11,7 @@
 //   * only Operator's own background tabs and downloads are closed or cancelled by an agent;
 //   * typing into password, card and code fields is the owner's alone.
 // Each action is checked afterwards and the answer says what changed (verified actions).
-import { pickFrames, frameSnapshot } from '../shared/frames.js';
+import { readFrames } from '../shared/frames.js';
 import { httpErrorSince } from '../shared/httpErrors.js';
 import { wakeTab, answered } from '../shared/frozenTab.js';
 
@@ -480,7 +480,7 @@ export class NativeBridge {
       case 'tabs.close': return this.#tabsClose(p, role);
       case 'tabs.activate': { const t = await this.c.tabs.update(Number(p.tab), { active: true }); await this.c.windows.update(t.windowId, { focused: true }); return { tab: this.#tabInfo(t, true) }; }
       case 'page.context': return this.#context(role);
-      case 'page.observe': { const t = await this.#allowedTab(p.tab, role); return { tab: t.id, observation: compactObservation(await this.#observe(t.id), { maxText: Math.min(Number(p.max_text) || 20000, 200000) }), frames: p.frames ? await this.#frames(t.id) : undefined }; }
+      case 'page.observe': { const t = await this.#allowedTab(p.tab, role); return { tab: t.id, observation: compactObservation(await this.#observe(t.id), { maxText: Math.min(Number(p.max_text) || 20000, 200000) }), frames: p.frames ? await readFrames(this.c, t.id) : undefined }; }
       case 'page.read': return this.#read(p, role);
       case 'page.wait': return this.#wait(p, role);
       case 'page.screenshot': return this.#screenshot(p, role);
@@ -584,10 +584,6 @@ export class NativeBridge {
         await sleep(300);
       }
     }
-  }
-
-  async #frames(tabId) {
-    try { return pickFrames(await answered(this.c.scripting.executeScript({ target: { tabId, allFrames: true }, func: frameSnapshot }))); } catch { return []; }
   }
 
   async #read(p, role) {

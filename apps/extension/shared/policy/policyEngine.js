@@ -343,7 +343,7 @@ export function evaluateActionPolicy(
     effectiveElement?.surroundingText || '',
   ].join(' '));
   // By what the element itself says, in English or Chinese (the rules the app uses).
-  const consequence = inferConsequence(action.type, effectiveElement || {}, { url: currentUrl, pressEnter: Boolean(action.pressEnter), key: action.key });
+  const consequence = inferConsequence(action.type, effectiveElement || {}, { url: currentUrl, pressEnter: Boolean(action.pressEnter), key: action.key, choice: action.text });
   const ownLabel = [effectiveElement?.text, effectiveElement?.label, effectiveElement?.name].filter(Boolean).join(' ');
 
   // Sensitive input fields — ALWAYS mandatory

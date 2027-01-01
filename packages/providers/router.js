@@ -208,7 +208,7 @@ export class Router {
    * attempts and the redaction report. With conversationId the exchange is appended in the
    * daemon so the conversation survives restarts and can continue on another provider.
    */
-  async chat({ route, prefer, exclude, system, messages, tools, maxTokens, effort, signal, sensitivity = 'personal',
+  async chat({ route, prefer, exclude, system, messages, tools, maxTokens, effort, signal, attemptMs, sensitivity = 'personal',
     conversationId, taskId, title, persist = true } = {}) {
     const needsVision = messages.some((m) => parts(m.content).some((p) => p.type === 'image'));
     const tried = [];
@@ -241,7 +241,9 @@ export class Router {
       catch (e) { tried.push({ provider, model, error: e.message }); lastError = e; continue; }
       const started = this.now();
       try {
-        const response = await cfg.adapter.chat({ model, system, messages: safe.messages, tools, maxTokens, effort, signal });
+        // `attemptMs`: how long each model gets before the next one is asked (a caller racing a clock).
+        const limit = attemptMs ? AbortSignal.timeout(attemptMs) : null;
+        const response = await cfg.adapter.chat({ model, system, messages: safe.messages, tools, maxTokens, effort, signal: limit ? (signal ? AbortSignal.any([signal, limit]) : limit) : signal });
         const latencyMs = this.now() - started;
         // Which provider made each tool call, so a later fallback to another provider can tell its
         // own calls (sent back natively) from foreign ones.
