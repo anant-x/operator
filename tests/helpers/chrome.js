@@ -61,6 +61,8 @@ export async function startChromium({ udd, extDir, downloads, url = 'about:blank
   // As Playwright's own launch does: Linux CI runners (Ubuntu 24.04) block the user namespaces
   // Chromium's sandbox needs, and Playwright's Chromium has no setuid helper, so it would abort.
   if (process.platform === 'linux' || process.getuid?.() === 0) args.unshift('--no-sandbox');
+  // On a Mac the cookie key lives in the owner's keychain: a test browser must neither wait for it nor ask.
+  if (process.platform === 'darwin') args.unshift('--use-mock-keychain');
   // Google Chrome itself (unlike Chromium) ignores --load-extension; it loads one over the DevTools pipe.
   const branded = /Google Chrome$/.test(bin);
   if (branded) args.splice(0, args.length, '--remote-debugging-pipe', '--enable-unsafe-extension-debugging', ...args.filter((x) => !/^--(load-extension|disable-extensions-except)=/.test(x)));
