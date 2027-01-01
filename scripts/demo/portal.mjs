@@ -10,7 +10,8 @@
 //   node scripts/demo/portal.mjs            needs a display; start your screen recorder first
 //   node scripts/demo/portal.mjs --fast     without the pauses, to check it
 //   node scripts/demo/portal.mjs --live     a real model gets plain-English requests and chooses its
-//                                           own steps (see codex-model.mjs); about two minutes:
+//                                           own steps (codex-model.mjs, or gemini-model.mjs with
+//                                           DEMO_AI=gemini); about two minutes:
 //                                           drop declined -> 0, 提交 approved -> 1, then a page that
 //                                           tries to give the agent orders -> still 1
 //   DEMO_VIDEO=demo.mp4 node scripts/demo/portal.mjs
@@ -27,6 +28,7 @@ import { startChromium, devtools } from '../../tests/helpers/chrome.js';
 import { startPortal } from '../../tests/helpers/portal.js';
 import { startHarness } from '../../tests/visual/harness.mjs';
 import { MODEL, localModelConfig, startCodexModel } from './codex-model.mjs';
+import { startGeminiModel } from './gemini-model.mjs';
 
 const fast = process.argv.includes('--fast'), live = process.argv.includes('--live');
 const [W, H] = (process.env.DEMO_SIZE || '1600x900').split('x').map(Number);
@@ -39,7 +41,8 @@ mkdirSync(join(root, 'Downloads'));
 const git = (...a) => execFileSync('git', a, { encoding: 'utf8' }).trim();
 const build = git('rev-parse', '--short', 'HEAD') + (git('status', '--porcelain') ? ' with local changes' : '');
 const portal = await startPortal();
-const model = live ? await startCodexModel() : null;
+const model = !live ? null : process.env.DEMO_AI === 'gemini' ? await startGeminiModel()
+  : await startCodexModel().then((m) => ({ ...m, name: MODEL, config: localModelConfig(m.url) }));
 let caption = 'Starting', shown = `${portal.site}/portal`;
 const board = createServer((req, res) => {
   if (req.url === '/now') {
@@ -53,7 +56,7 @@ header{padding:14px 22px;background:#1d2b40;color:#fff;font-size:20px}iframe{bor
 footer{display:flex;gap:26px;align-items:center;padding:16px 22px;border-top:3px solid #1d2b40;background:#f3f5f8}
 #n{font-size:54px;font-weight:700;line-height:1;min-width:48px;text-align:center}ul{margin:0;padding-left:18px}small{color:#55606f}</style>
 <header><span id="c"></span><time id="t" style="float:right;font-variant-numeric:tabular-nums"></time></header><iframe src="${portal.site}/portal"></iframe>
-<footer><div id="n">0</div><div><b>changes saved by the portal's server</b><ul id="l"></ul><small>Mock portal. ${live ? `Live AI model (${MODEL}) choosing its own steps.` : 'Fixed steps, no AI model.'} A script presses Approve and Decline. Operator build ${build}.</small></div></footer>
+<footer><div id="n">0</div><div><b>changes saved by the portal's server</b><ul id="l"></ul><small>Mock portal. ${live ? `Live AI model (${model.name}) choosing its own steps.` : 'Fixed steps, no AI model.'} A script presses Approve and Decline. Operator build ${build}.</small></div></footer>
 <script>setInterval(async()=>{const s=await(await fetch('/now')).json();c.textContent=s.caption;const f=document.querySelector('iframe');if(f.src!==s.page)f.src=s.page;t.textContent=new Date().toLocaleTimeString('en-GB');n.textContent=s.changes.length;
 l.replaceChildren(...[...s.changes.map(x=>'saved: '+x),...s.failed.map(x=>'HTTP 500, not saved: '+x)].map(t=>Object.assign(document.createElement('li'),{textContent:t})))},200)</script>`);
 });
@@ -62,7 +65,7 @@ await new Promise((r) => board.listen(0, '127.0.0.1', r));
 let h, ui, chrome, video;
 try {
   h = await startHarness({ env: { OPERATOR_CHROME_NM_DIRS: join(udd, 'NativeMessagingHosts'), OPERATOR_CHROME_EXTENSION_DIR: extDir, OPERATOR_CHROME_NO_OPEN: '1', ...(live ? { OPERATOR_DISCOVERY: '0' } : {}) },
-    ...(live ? { prepare: (env) => { mkdirSync(env.OPERATOR_HOME, { recursive: true }); writeFileSync(join(env.OPERATOR_HOME, 'providers.json'), JSON.stringify(localModelConfig(model.url))); } } : {}) });
+    ...(live ? { keys: model.keys || {}, prepare: (env) => { mkdirSync(env.OPERATOR_HOME, { recursive: true }); writeFileSync(join(env.OPERATOR_HOME, 'providers.json'), JSON.stringify(model.config)); } } : {}) });
   const half = Math.floor(W / 2);
   ui = await chromium.launch({ headless: false, executablePath: process.env.OPERATOR_CHROMIUM || undefined, args: [`--window-position=0,0`, `--window-size=${half},${H}`, '--no-sandbox', '--test-type'] });
   const page = await (await ui.newContext({ viewport: null })).newPage();
@@ -174,6 +177,7 @@ try {
   board.close();
   board.closeAllConnections();
   await portal.close();
+  if (model) console.log('model', JSON.stringify({ name: model.name, calls: model.calls.length, errors: model.calls.filter((c) => c.error).map((c) => c.error), used: model.used }));
   model?.close();
   rmSync(root, { recursive: true, force: true });
 }
