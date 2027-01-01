@@ -8,7 +8,8 @@ import { promisify } from 'node:util';
 
 const SIZE = { maxWidth: 1600, maxHeight: 1800 };
 
-export async function recorder(file) {
+/** `strip`: the last page added is a caption strip across the top, this many pixels high. */
+export async function recorder(file, { strip = 0 } = {}) {
   await promisify(execFile)('ffmpeg', ['-version']);
   const dir = mkdtempSync(join(tmpdir(), 'operator-video-'));
   const sides = [];
@@ -17,15 +18,21 @@ export async function recorder(file) {
     async add(page) {
       const side = { page, frames: [], n: sides.length };
       sides.push(side);
-      const first = new Promise((r) => page.onFrame((p) => {
+      let got;
+      const first = new Promise((r) => { got = r; });
+      const keep = (from) => from.onFrame((p) => {
         const path = join(dir, `${side.n}-${side.frames.length}.jpg`);
         writeFileSync(path, Buffer.from(p.data, 'base64'));
         side.frames.push({ path, at: p.metadata.timestamp });
-        page.send('Page.screencastFrameAck', { sessionId: p.sessionId }).catch(() => {});
-        r();
-      }));
-      await page.send('Page.startScreencast', { format: 'jpeg', quality: 92, ...SIZE });
+        from.send('Page.screencastFrameAck', { sessionId: p.sessionId }).catch(() => {});
+        got();
+      });
+      const start = (from) => from.send('Page.startScreencast', { format: 'jpeg', quality: 92, ...SIZE });
+      keep(page);
+      await start(page);
       await first;
+      // Another tab of the same window: Chrome only draws the tab in front, so the two never mix.
+      return { also: async (tab) => { keep(tab); await start(tab); } };
     },
     /** Stops, writes the video and resolves to what is in it. */
     async save() {
@@ -40,8 +47,11 @@ export async function recorder(file) {
         writeFileSync(path, `${list.join('\n')}\nfile '${shown.at(-1).path}'\n`);
         return ['-f', 'concat', '-safe', '0', '-i', path];
       });
-      const fit = sides.map((s) => `[${s.n}:v]fps=30,scale=960:1080:force_original_aspect_ratio=decrease,pad=960:1080:(ow-iw)/2:(oh-ih)/2:color=0x0d0d0f,setsar=1[v${s.n}]`);
-      const graph = `${fit.join(';')};${sides.map((s) => `[v${s.n}]`).join('')}hstack=inputs=${sides.length}[v]`;
+      const halves = strip ? sides.slice(0, -1) : sides, h = 1080 - strip;
+      const box = (s, w, hh) => `[${s.n}:v]fps=30,scale=${w}:${hh}:force_original_aspect_ratio=decrease,pad=${w}:${hh}:(ow-iw)/2:(oh-ih)/2:color=0x0d0d0f,setsar=1[v${s.n}]`;
+      const fit = [...halves.map((s) => box(s, 960, h)), ...(strip ? [box(sides.at(-1), 1920, strip)] : [])];
+      const row = `${halves.map((s) => `[v${s.n}]`).join('')}hstack=inputs=${halves.length}`;
+      const graph = `${fit.join(';')};${row}${strip ? `[row];[v${sides.at(-1).n}][row]vstack` : ''}[v]`;
       const out = resolve(file);
       await promisify(execFile)('ffmpeg', ['-y', '-v', 'error', ...inputs, '-filter_complex', graph, '-map', '[v]', '-t', (end - start).toFixed(3), '-c:v', 'libx264', '-crf', '20', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', out], { maxBuffer: 1 << 24 });
       const frames = sides.map((s) => s.frames.length);
