@@ -88,10 +88,17 @@ try {
   }
 
   const read = async (tab) => (await tab.send('Runtime.evaluate', { expression: 'location.href + "\\n" + (document.body?.innerText || "")' }).catch(() => null))?.result?.value || '';
+  const siteOf = (s) => { try { return new URL(s.split('\n')[0]).origin; } catch { return ''; } };
+  // The owner's own tab, opened at a page and filmed there.
+  const open = async (url) => {
+    await mine.send('Page.navigate', { url });
+    await until(async () => siteOf(await read(mine)) === siteOf(url), { timeoutMs: 20000, message: `${url} to open` });
+    if (side) await side.again(mine);
+  };
   for (const [n, t] of TASKS.entries()) {
     const head = `${n + 1}. ${t.title}`, started = Date.now(), calls = model.calls.length;
     await cdp.send('Target.activateTarget', { targetId: mine.targetId });
-    await mine.send('Page.navigate', { url: t.url });
+    await open(t.url);
     await page.goto(h.url + 'index.html#agents');
     await say(`${head}: before. You ask: "${t.request}"`);
     await pause(5);
@@ -121,6 +128,7 @@ try {
       if (tab) {
         const now = await read(tab);
         if (now && now !== text) {
+          if (side && siteOf(now) !== siteOf(text)) await side.again(tab);
           text = now;
           if (/^https:\/\/dpaste\.com\/[A-Z0-9]{6,}/.test(text)) link = text.split('\n')[0];
           if (process.env.DEMO_PAGE_LOG) appendFileSync(process.env.DEMO_PAGE_LOG, `\n=== ${new Date().toLocaleTimeString('en-GB')}\n${text}`);
@@ -165,18 +173,18 @@ try {
       await say(`${head}: opening the public link fresh: ${link}`);
       await mine.send('Page.navigate', { url: 'about:blank' });
       await pause(0.7);
-      await mine.send('Page.navigate', { url: link });
+      await open(link);
       await pause(7);
       const posted = await read(mine);
       Object.assign(r, { link, found: HOLIDAYS.filter((d) => hasDate(posted, d)).length, of: HOLIDAYS.length, posted: posted.slice(0, 1500) });
       await say(`${head}: now the government's own English page. ${r.found} of ${r.of} match`);
-      await mine.send('Page.navigate', { url: GOV_EN });
+      await open(GOV_EN);
       await pause(9);
     }
     if (t.id === 'krillion') {
       r.last = text.slice(0, 1200);
       await say(`${head}: finished. Opening krillion.io again: the game's own result`);
-      await mine.send('Page.navigate', { url: t.url });
+      await open(t.url);
       await pause(9);
       r.page = (await read(mine)).slice(0, 2000);
     }

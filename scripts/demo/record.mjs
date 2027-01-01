@@ -28,11 +28,13 @@ export async function recorder(file, { strip = 0 } = {}) {
         got();
       });
       const start = (from) => from.send('Page.startScreencast', { format: 'jpeg', quality: 92, ...SIZE });
+      const again = async (from) => { await from.send('Page.stopScreencast').catch(() => {}); await start(from).catch(() => {}); };
       keep(page);
       await start(page);
       await first;
       // Another tab of the same window: Chrome only draws the tab in front, so the two never mix.
-      return { also: async (tab) => { keep(tab); await start(tab); } };
+      // `again`: after a move to another site, where Chrome draws the tab from a new process and the old stream ends.
+      return { again, also: async (tab) => { keep(tab); await start(tab); } };
     },
     /** Stops, writes the video and resolves to what is in it. */
     async save() {
