@@ -2,7 +2,7 @@
 import { ACTION_TYPE, PERMISSION_MODE } from '../types.js';
 import { isGameMove } from './gameMove.js';
 import { chineseConsequence, inferConsequence, readable } from '../vendor/consequence.js';
-import { approvedTarget, sameTarget } from '../vendor/target.js';
+import { approvedTarget, findApproved } from '../vendor/target.js';
 
 const CRITICAL_PATTERNS = [
   /\b(change\s*password|reset\s*password|two-?factor|2fa|security\s*settings|api\s*key|recovery\s*code)\b/i,
@@ -112,20 +112,17 @@ export function isApprovalStale(prevObservation, currentObservation, action) {
     }
   }
   if (action.operatorId || action.type === ACTION_TYPE.PRESS_KEY) {
-    const at = (o) => (o.elements || []).find((e) => (action.operatorId ? e.operatorId === action.operatorId : e.isFocused));
-    const prevEl = at(prevObservation), currEl = at(currentObservation);
     if (prevObservation.url !== currentObservation.url) {
       return { stale: true, reason: 'The page moved to another address while awaiting approval.' };
     }
-    if (!currEl && !(action.type === ACTION_TYPE.PRESS_KEY && !prevEl)) {
-      return { stale: true, reason: `Target element ${action.operatorId || 'with the focus'} is no longer present on the page.` };
-    }
-    if (currEl && !sameTarget(approvedTarget(prevEl, prevObservation.url, action.type), currEl, currentObservation.url)) {
-      return { stale: true, reason: `Target element "${prevEl?.label || prevEl?.text || action.operatorId}" changed while awaiting approval.` };
-    }
-    if (String(prevEl?.formAction || '') !== String(currEl?.formAction || '')) {
-      return { stale: true, reason: 'The form now goes somewhere else.' };
-    }
+    const was = (prevObservation.elements || []).find((e) => (action.operatorId ? e.operatorId === action.operatorId : e.isFocused));
+    const focused = (currentObservation.elements || []).some((e) => e.isFocused);
+    if (!was) return action.operatorId || focused ? { stale: true, reason: 'What was approved is not on the page.' } : { stale: false, reason: '' };
+    const now = findApproved(approvedTarget(was, prevObservation.url, action.type), currentObservation.elements, currentObservation.url, action.operatorId);
+    if (!now) return { stale: true, reason: `"${was.label || was.text || action.operatorId || 'The field'}" changed or is gone since this was approved.` };
+    if (String(was.formAction || '') !== String(now.formAction || '')) return { stale: true, reason: 'The form now goes somewhere else.' };
+    // It may have another id by now.
+    if (action.operatorId) return { stale: false, reason: '', operatorId: now.operatorId };
   }
   return { stale: false, reason: '' };
 }

@@ -462,7 +462,8 @@
   }
 
   /** Without what ticks by itself, which says nothing about which row this is. */
-  const steady = (text) => text.replace(/\b(\d+|an?|a few) ?(s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?) ago\b|\bjust now\b|\b\d{1,2}:\d\d:\d\d\b/gi, ' ').replace(/\s+/g, ' ').trim();
+  const COUNTS = /\b\d[\d,.]*k? ?((seats?|places?|spots?|tickets?) (left|remaining|available|taken|free)|views?|viewers?|(people )?(viewing|watching|online)( now)?|likes?|unread|followers?)\b/gi;
+  const steady = (text) => text.replace(COUNTS, ' ').replace(/\b(\d+|an?|a few) ?(s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?) ago\b|\bjust now\b|\b\d{1,2}:\d\d:\d\d\b/gi, ' ').replace(/\s+/g, ' ').trim();
 
   /** A long part of the page goes by its first heading and the one right above the element: the rest of it lives its own life. */
   function headingsFor(el, scope) {
@@ -474,9 +475,19 @@
   /** Cut for display, with a digest of the whole, so a change past the cut still shows. */
   function brief(text) {
     if (text.length <= CONTEXT_MAX) return text;
-    let h = 2166136261;
-    for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
-    return `${text.slice(0, CONTEXT_MAX)}… #${(h >>> 0).toString(36)}`;
+    return `${text.slice(0, CONTEXT_MAX)}… #${hash(text)}`;
+  }
+
+  // Which element this is, for as long as the page lives. Ids are positions and are given out anew.
+  const known = (ns.knownElements = ns.knownElements || { ids: new WeakMap(), page: Math.random().toString(36).slice(2, 8), last: 0 });
+  const nodeOf = (el) => { if (!known.ids.has(el)) known.ids.set(el, `${known.page}${++known.last}`); return known.ids.get(el); };
+
+  const hash = (text) => { let h = 2166136261; for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619); return (h >>> 0).toString(36); };
+
+  /** What a row carries that is not shown: the record's id in an attribute, a link or a hidden field. */
+  function hiddenIn(row) {
+    return [row, ...(row.querySelectorAll?.('*') || [])].slice(0, 80).flatMap((n) => [...(n.attributes || [])]
+      .filter((a) => /^(id|name|value|href|action|formaction|for|data-.+)$/i.test(a.name)).map((a) => `${a.name}=${a.value}`)).join('|');
   }
 
   function addContexts(elements, chat = '') {
@@ -512,11 +523,20 @@
         else item.context = (text.length > CONTEXT_MAX && headingsFor(el, at)) || brief(steady(text));
         continue;
       }
-      // Alike in every way: then only their order tells them apart.
+      // Alike in every way: the owner sees which one by its order, and the engines go by what the row
+      // carries unseen, or else by the very element.
       const distinct = new Set(group.map((g) => steady(g.text))).size === group.length;
       const seen = new Map();
-      for (const g of group) seen.set(g.text, [...(seen.get(g.text) || []), g.item]);
-      for (const [text, items] of seen) items.forEach((item, i) => { item.context = `${brief(distinct ? steady(text) : text)}${items.length > 1 ? ` (${i + 1} of ${items.length})` : ''}`.trim(); });
+      for (const g of group) seen.set(g.text, [...(seen.get(g.text) || []), g]);
+      for (const [text, same] of seen) {
+        const shown = brief(distinct ? steady(text) : text);
+        if (same.length === 1) { same[0].item.context = shown; continue; }
+        const carried = same.map((g) => hash(hiddenIn(g.at || g.el)));
+        same.forEach((g, i) => {
+          g.item.context = `${shown} (${i + 1} of ${same.length})`.trim();
+          g.item.identity = carried.filter((c) => c === carried[i]).length === 1 ? carried[i] : `${carried[i]}@${nodeOf(g.el)}`;
+        });
+      }
     }
   }
 

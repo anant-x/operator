@@ -34,22 +34,36 @@ const labelCategory = (label) => RISK.find(([, re]) => re.test(label))?.[0] || c
 
 // The only labels that run without asking. The whole label has to read as looking, moving around or
 // backing out; anything else, and anything joined on ("View and accept"), is asked about.
-const THING = '(menu|navigation|sidebar|side panel|panel|dialog|window|pop-?up|help|calendar|filters?|search)';
+// Not "thread", "poll" or "topic": closing one of those ends it for everybody.
+const THING = '(the )?(menu|navigation|sidebar|side panel|panel|drawer|dialog|window|pop-?up|tooltip|dropdown|help|keyboard (help|shortcuts)|calendar|filters?|search|toolbar|table of contents|video|image|photo|gallery|player|preview|composer|map|minimap)';
 const HARMLESS = new RegExp(`^(${[
-  'next|previous|prev|back|go back|back to .+|cancel|close|dismiss|menu|home|help|faq|more|details|calendar|today|refresh|reload|zoom (in|out)|load more',
+  'next|previous|prev|back|go back|back to .+|cancel|close|dismiss|menu|home|help|faq|more|details|calendar|today|refresh|reload|zoom (in|out)|load (more|older|newer|previous)( .+)?',
+  // A step of a wizard may save the one before it, so "Go to next step" asks.
+  'go to (?!.*\\b(next|final|last|end|finish|step|live|sleep)\\b).+', 'skip (forward|back|backward|to (main )?(content|navigation|search))', 'continue (reading|watching|browsing|editing)',
   '(next|previous|prev) (page|week|month|day|year|section|slide|result|results|item)',
   `(open|close) ${THING}`, `(expand|collapse)( all| ${THING}| section)?`,
   '(view|see|show|search|browse|find|filter|sort|download|print|preview|read|learn)( .+)?',
+  // Opens the page where something is managed, or the list to pick from: "a group" is none in
+  // particular yet. "Select plan" and "Choose COMP1011" may settle it, so those ask.
+  'manage .+', '(select|choose|pick) an? .+', 'cancel (the |this |my )?(reply|comment|edit|editing|search)',
 ].join('|')})$`, 'i');
-const HARMLESS_ZH = /^((查看|檢視|检视|查閱|查阅|瀏覽|浏览|顯示|显示|搜尋|搜索|篩選|筛选|排序|下載|下载|列印|打印|預覽|预览).{0,10}|(下|上)一?(頁|页|週|周|月|天)|返回|關閉|关闭|取消|更多|展開|展开|收起|主頁|主页|首頁|首页|說明|说明|幫助|帮助)$/;
+const HARMLESS_ZH = /^((查看|檢視|检视|查閱|查阅|瀏覽|浏览|顯示|显示|搜尋|搜索|篩選|筛选|排序|下載|下载|列印|打印|預覽|预览).{0,10}|(下|上)一?(頁|页|週|周|月|天)|返回|關閉|关闭|取消|更多|展開|展开|收起|主頁|主页|首頁|首页|說明|说明|幫助|帮助|管理.{1,10}|(選擇|选择)一(個|个|項|项|位|種|种|門|门).{1,8})$/;
 const JOINED = /[:;,&+|/]|\b(and|then|or|interest|support|public|publicly|everyone|install)\b/i;
 const JOINED_ZH = /[並并和及後后再、，：；]|同意|接受|安裝|安装/;
+
+// "Show on course page", "Show grades to students": that is for others to see, not for the owner.
+const TO_OTHERS = /^(show|print|download) (.+ )?(to|on) (?!(the |a )?map$|one page$|me$|(the |my )?(screen|page)$)/i;
+const TO_OTHERS_ZH = /^(顯示|显示)(給|给|於|于|在)/;
 
 const harmlessLabel = (s) => {
   const t = s.replace(/[^\p{L}\p{N}\s:;,&+|/、，：；-]/gu, ' ').replace(/\s+/g, ' ').trim();
   const zh = t.replace(/ /g, '');
-  return (HARMLESS.test(t) && !JOINED.test(t) && t.split(' ').length <= 7) || (HARMLESS_ZH.test(zh) && !JOINED_ZH.test(zh));
+  return (HARMLESS.test(t) && !JOINED.test(t) && !TO_OTHERS.test(t) && t.split(' ').length <= 7) || (HARMLESS_ZH.test(zh) && !JOINED_ZH.test(zh) && !TO_OTHERS_ZH.test(zh));
 };
+
+// "View parent post", "Cancel reply": here the word names a thing that is there, and nothing is posted.
+const NOT_POSTING = /^((view|see|read|find|search|preview|print|download) ((the|this|my|your|all|full|parent|original|previous|next|last|first|latest|new|unread) )*(posts?|repl(y|ies)|comments?|messages?)|cancel (the |this |my )?(reply|comment))$/i;
+const categoryOf = (parts) => labelCategory(parts.map(readable).filter((s) => s && !NOT_POSTING.test(s)).join(' '));
 
 // Where the click only puts the cursor somewhere, or sets a choice that a later button sends.
 const FIELD_ROLE = /^(textbox|searchbox|combobox|listbox|option|tab|checkbox|radio|slider|spinbutton)$/;
@@ -59,15 +73,20 @@ const isField = (el) => ['textarea', 'select', 'option', 'label', 'summary'].inc
 const ACTION_URL = /[/=_-](add|accept|approve|book|cancel|confirm|deactivate|delete|disable|drop|enable|enrol|enroll|join|leave|log-?out|sign-?out|pay|quit|register|remove|reset|save|submit|subscribe|unenrol|unenroll|unsubscribe|update|vote|withdraw)(?=$|[/?&#.])/i;
 const isPlainLink = (el) => el.tag === 'a' && !/^(button|switch|menuitem)$/.test(el.role || '') && /^(https?:|[/.?]|[^:#]+$)/i.test(el.href || '') && !ACTION_URL.test(el.href);
 
+// A site puts its anti-forgery token in a link when following it changes something (Moodle's
+// "mod.php?show=12&sesskey=…" makes an activity visible to students), whatever the link says.
+const CHANGES_BY_LINK = /[?&;](sesskey|_?csrf[\w-]*|authenticity_token|_wpnonce)=/i;
+
 /** A control whose label does not say that pressing it is harmless: the owner is asked. */
 export function isUnclear(el = {}) {
+  if (el.tag === 'a' && CHANGES_BY_LINK.test(el.href || '')) return true;
   if (isField(el) || isPlainLink(el)) return false;
   const parts = [el.text, el.label, el.tag === 'input' ? el.value : ''].map(readable).filter((s) => /[\p{L}\p{N}]/u.test(s));
   return !parts.length || !parts.every(harmlessLabel);
 }
 
 /** Asked about only because the label is not one Operator knows: the approval says so. */
-export const isUnknownButton = (el = {}) => isUnclear(el) && labelCategory(readable([el.text, el.label, el.name].filter(Boolean).join(' '))) === 'none'
+export const isUnknownButton = (el = {}) => isUnclear(el) && categoryOf([el.text, el.label, el.name]) === 'none'
   && !(/^(button|input)$/.test(el.tag) && /^(submit|image)$/i.test(el.type || ''));
 
 /** Pressing Enter or Space on one of these is a click on it. */
@@ -99,13 +118,14 @@ const setsExpiry = (el, choice) => el.tag === 'select' && EXPIRY.test(readable(e
  */
 export function inferConsequence(type, el = {}, { url = '', pressEnter = false, game = false, key = 'Enter', choice = '' } = {}) {
   if (type === 'select' && setsExpiry(el, choice)) return 'none';
-  const label = readable([el.text, el.label, el.name, el.value && el.tag === 'input' && /submit|button/.test(el.type || '') ? el.value : ''].filter(Boolean).join(' '));
+  const parts = [el.text, el.label, el.name, el.value && el.tag === 'input' && /submit|button/.test(el.type || '') ? el.value : ''];
+  const label = readable(parts.filter(Boolean).join(' '));
   if (type === 'press_key' && isPressable(el)) {
     if (!ACTIVATES.test(key || 'Enter')) return 'none';
     type = 'click';
   }
   if (type === 'click' || type === 'right_click' || type === 'select') {
-    const cat = labelCategory(label);
+    const cat = categoryOf(parts);
     if (cat !== 'none') return cat;
     if (el.tag === 'button' && String(el.type).toLowerCase() === 'submit') return 'send';
     if (el.tag === 'input' && /^(submit|image)$/i.test(el.type || '')) return 'send';

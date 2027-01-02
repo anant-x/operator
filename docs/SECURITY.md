@@ -58,13 +58,19 @@ A browser action asks when the element's own label, in English or Chinese, says 
 enrols, drops, buys, pays, deletes or changes account security, or when it is a form's submit
 button. Full-width, zero-width and look-alike letters are read as a person reads them, and Enter or
 Space on a button counts as a click. A button whose label Operator does not know asks as well.
+What runs without asking is a short list: looking, moving around, backing out, and opening a page or
+a list to pick from ("Manage courses", "Select a group"). "Select plan" may settle the choice, and
+"Show grades to students" is for others to see, so both ask. So does any link that carries an
+anti-forgery token, whatever it says.
 
 An approval is for one element, in one row, on one page, and it says which: `Click "Drop" next to
 "COMP1011 Programming"`. Right before acting, both engines compare the element with the one that was
-approved: its label, the text of its row, and the page's whole address. If any of them changed while
-the approval waited, nothing is done. Clocks and ages ("2 minutes
-ago") do not count as a change, and a long section goes by its headings. Two controls that are alike in
-every way, row included, are told apart only by their order.
+approved: its label, the text of its row, and the page's whole address. If it only moved (a banner or
+a new row on top), it is found again. If its row or the address changed while the approval waited,
+nothing is done. Clocks, ages ("2 minutes ago") and counters ("12 seats left") do not count as a
+change; prices and amounts do. A long section goes by its headings. Rows that read alike in every way
+are told apart by what they carry unseen (a record's id) or by the element itself. If the site gives
+them nothing of the kind and reuses the element for another record, Operator cannot tell.
 
 A consequential action the server answers with an HTTP error is never reported as done. The app's own
 agent records it as "may or may not have happened", which has to be settled before anything like it is
@@ -72,8 +78,7 @@ tried again. A failed request whose path names a tracker (`/telemetry/…`, `/be
 another request went through.
 
 It does not catch everything: it goes by the label, so a button that says "View" and does something
-else gets through, and tick boxes, tabs and plain links do not ask.
-A server error that arrives after the page was checked is not seen either. In the extension's **Full
+else gets through, and tick boxes, tabs and plain links do not ask. A server error that arrives after the page was checked is not seen either. In the extension's **Full
 autonomy** mode (its default for tasks started in the side panel) submits and course changes do not
 ask; money, passwords and account deletion always do. Tasks from the app always go through the
 app's policy.

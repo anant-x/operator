@@ -2,7 +2,7 @@
 // tell it from its neighbours: shared by the app and the extension's engine (copied into the
 // extension by scripts/sync-packages.js).
 
-const FIELDS = ['tag', 'type', 'text', 'label', 'href', 'context'];
+const FIELDS = ['tag', 'type', 'text', 'label', 'href', 'context', 'identity'];
 const str = (v) => String(v ?? '');
 
 /**
@@ -16,6 +16,17 @@ const str = (v) => String(v ?? '');
  */
 export function sameTarget(approved, target, url) {
   return Boolean(target) && str(approved.url) === str(url) && [...FIELDS, 'value'].every((k) => !(k in approved) || str(approved[k]) === str(target[k]));
+}
+
+/**
+ * The approved element on the page as it is now, or null. Element ids are positions: a banner on top
+ * shifts them all, and the button that was approved is still that button. It has to be the only one
+ * that matches; without an id (a key press) it has to have the focus.
+ */
+export function findApproved(approved, elements = [], url, operatorId) {
+  const same = elements.filter((e) => sameTarget(approved, e, url) && (operatorId || e.isFocused));
+  // An app from before rows were sent cannot tell rows apart: then only the id it named will do.
+  return 'context' in approved ? (same.length === 1 ? same[0] : null) : same.find((e) => !operatorId || e.operatorId === operatorId) || null;
 }
 
 /** What the owner approves: the element as it was shown. Enter sends what a field holds, so its value counts there. */
