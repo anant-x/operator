@@ -24,11 +24,12 @@ const isSignal = (v) => v === BREAK || v === NEXT;
 // fails with the reason and what the owner can do.
 export const PROVIDER_RETRY_DELAYS = [2000, 5000, 10000, 20000, 30000, 60000];
 // Against a running clock waiting is losing: a model gets this long, and a busy one is asked again at
-// once, this many times, before the ordinary waits begin.
+// once, this many times, before the ordinary waits begin. A provider that says how long to wait is
+// not asked sooner, round or not.
 const LIVE_CALL_MS = 10000;
 const LIVE_TRIES = 4;
-export const providerRetryDelay = ({ n, live, liveTries = 0, retryInMs = 0 }) => (live && liveTries < LIVE_TRIES ? 300
-  : Math.max(PROVIDER_RETRY_DELAYS[n - 1], Math.min(Number(retryInMs) || 0, 120000)));
+export const providerRetryDelay = ({ n, live, liveTries = 0, retryInMs = 0 }) => Math.max(live && liveTries < LIVE_TRIES ? 300 : PROVIDER_RETRY_DELAYS[n - 1],
+  Math.min(Number(retryInMs) || 0, 120000));
 const SAYS = {
   overloaded: 'is overloaded', rate_limit: 'is limiting requests', server: 'had a server error',
   timeout: 'did not answer in time', network: 'could not be reached',

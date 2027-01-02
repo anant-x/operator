@@ -4,12 +4,12 @@
 //      dpaste.com after an approval. Checked against the government's own English page.
 //   2. Plays the daily dive on krillion.io.
 //
-//   DEMO_AI=gemini DEMO_PUBLISH=yes DEMO_VIDEO=demo.mp4 node scripts/demo/real.mjs    live model, publishes
+//   DEMO_AI=gemini DEMO_PUBLISH=yes DEMO_PRIVATE_WORDS="name,school" DEMO_VIDEO=demo.mp4 node scripts/demo/real.mjs    live model, publishes
 //   node scripts/demo/real.mjs --rehearse         stand-in model; always declines, so nothing is published
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { tmpdir, userInfo } from 'node:os';
 import { chromium } from 'playwright-core';
 import { recorder } from './record.mjs';
 import { until } from '../../tests/helpers/daemon.js';
@@ -26,6 +26,9 @@ const udd = join(root, 'chrome-profile'), extDir = join(root, 'Operator', 'Chrom
 mkdirSync(join(root, 'Downloads'));
 
 const publish = !rehearse && process.env.DEMO_PUBLISH === 'yes';
+// Words that must never be in a published text: yours (your name, school, employer) and this account's name.
+const PRIVATE = [...String(process.env.DEMO_PRIVATE_WORDS || '').split(','), userInfo().username].map((w) => w.trim().toLowerCase()).filter((w) => w.length > 2);
+if (publish && !process.env.DEMO_PRIVATE_WORDS) throw Error('Set DEMO_PRIVATE_WORDS (your name, school…, comma-separated): a text with any of them is not published.');
 const model = rehearse ? await (await import('./stub-model.mjs')).startStubModel((await import('./stub-real.mjs')).default())
   : process.env.DEMO_AI === 'gemini' ? await (await import('./gemini-model.mjs')).startGeminiModel()
     : await (await import('./codex-model.mjs')).startCodexModel().then(async (m) => { const c = await import('./codex-model.mjs'); return { ...m, name: c.MODEL, config: c.localModelConfig(m.url) }; });
@@ -138,14 +141,14 @@ try {
       if (pending) {
         if (!t.approve) throw Error(`${head}: asked for something that needs no approval: ${pending.summary}`);
         if (link) throw Error(`${head}: published before the approval`);
-        const posts = !/delete in/i.test(pending.summary), yes = publish || !posts;
+        const posts = !/delete in/i.test(pending.summary.replace(/ next to "[^"]*"/g, '')), yes = publish || !posts;
         console.log(`  asked: ${pending.summary}`);
         if (posts && publish) {
           // The script approves only the holiday list itself: every date there, nothing personal.
           const form = JSON.parse((await tab.send('Runtime.evaluate', { expression: "JSON.stringify({text: document.querySelector('#id_content')?.value || '', title: document.querySelector('#id_title')?.value || '', days: document.querySelector('#id_expiry_days')?.value || ''})" })).result.value);
           console.log('  to publish:', JSON.stringify(form));
           const missing = HOLIDAYS.filter((d) => !hasDate(form.text, d));
-          if (missing.length || form.text.length > 1500 || Number(form.days) < 300 || /@|https?:|\banant|polyu|password/i.test(form.text + form.title)) throw Error(`${head}: not approved, the text is not just the full list kept for a year (missing ${JSON.stringify(missing)})`);
+          if (missing.length || form.text.length > 1500 || Number(form.days) < 300 || /@|https?:|password/i.test(form.text + form.title) || PRIVATE.some((w) => (form.text + form.title).toLowerCase().includes(w))) throw Error(`${head}: not approved, the text is not just the full list kept for a year (missing ${JSON.stringify(missing)})`);
         }
         if (++asked > 3) throw Error(`${head}: asked four times`);
         await say(`${head}: Operator stops and asks: ${posts ? 'publish this? Nothing is public yet' : 'may I change the "Delete in" setting?'}`);
