@@ -40,7 +40,7 @@ function describe(pa) {
   const what = a.type === 'type' ? `Type "${String(a.text).slice(0, 120)}"${a.target ? ` into ${a.target}` : ''}`
     : a.type === 'click' || a.type === 'select' ? `${a.type === 'click' ? 'Click' : 'Choose'} ${a.target ? `"${a.target}"` : 'an element'}`
       : `${a.type || 'Act'}${a.target ? ` on "${a.target}"` : ''}`;
-  return `${what} on ${pa.domain || 'the page'}`.slice(0, 480);
+  return `${what}${String(a.near || '').slice(0, 130)} on ${pa.domain || 'the page'}`.slice(0, 480);
 }
 
 /** The extension's failure, as an error the app's recovery understands. */
@@ -158,10 +158,16 @@ export async function runSharedBrowserTask(ctx, { pollMs = 700, reconnectPollMs 
     // the page changed, has a new id), so a repeat never reuses an earlier decision.
     const key = `${ctx.id}:chrome-engine:${pa.id}`;
     const run = () => ctx.act(`chrome.${pa.action?.type || 'act'}`, { describe: summary, url: pa.action?.url || undefined, domain: pa.domain, consequence: pa.consequence },
-      () => call('agent.approve', { approval: pa.id }, 'act'), { key });
+      async () => {
+        const now = await call('agent.approve', { approval: pa.id }, 'act');
+        // The page had changed: Chrome did nothing and looks again. The journal must not say it was done.
+        if (now?.last_approval?.id === pa.id && now.last_approval.used === false) throw Object.assign(new Error(`Nothing was done: ${now.last_approval.reason}`), { unused: now });
+        return now;
+      }, { key });
     let done;
     try { done = await run(); }
     catch (e) {
+      if (e?.unused) return e.unused;
       if (e?.name !== 'ReconcileRequired') throw e;
       // An earlier attempt began this approval and stopped before Chrome answered. Chrome still
       // asking for this very step means it was not given: record that, then give it.

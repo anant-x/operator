@@ -2,6 +2,7 @@ import {workflow} from '../shared/workflows.js';
 // @ts-check
 import { getAsset, saveAsset } from '../media/library.js';
 import { API_PROVIDERS, MSG_TYPE, TASK_STATUS, MEMORY_TYPES } from '../shared/types.js';
+import { nextTo } from '../shared/vendor/target.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -218,7 +219,7 @@ function renderTask(task) {
     $('btn-approve').classList.toggle('hidden', inApp);
     $('btn-reject').textContent = inApp ? 'Decline' : 'Cancel';
     const target = approval.targetElement
-      ? `Target: ${approval.targetElement.label || approval.targetElement.text || approval.targetElement.operatorId}`
+      ? `Target: ${approval.targetElement.label || approval.targetElement.text || approval.targetElement.operatorId}${nextTo(approval.targetElement)}`
       : approval.decision?.action?.url || '';
     $('approval-target').textContent = target;
   }
@@ -1102,10 +1103,10 @@ function agentCard(a) {
   if (st === 'waiting_approval' && a.pendingApproval?.authority === 'operator') {
     // A task from the Operator app is approved there (its policy, a standing rule, or you in the
     // app); declining works from here too.
-    body = `<div class="agent-ask"><strong>Waiting for approval in Operator</strong><div>${escapeHtml(a.pendingApproval.reason || 'Confirm this action.')}</div>
+    body = `<div class="agent-ask"><strong>Waiting for approval in Operator</strong><div>${escapeHtml(a.pendingApproval.reason || 'Confirm this action.')}</div>${a.pendingApproval.target ? `<div class="hint">${escapeHtml(a.pendingApproval.target)}</div>` : ''}
       <div class="form-footer"><button type="button" class="btn btn-xs btn-danger-outline" data-a-reject="${id}">Decline</button></div></div>`;
   } else if (st === 'waiting_approval' && a.pendingApproval) {
-    body = `<div class="agent-ask"><strong>Approval needed</strong><div>${escapeHtml(a.pendingApproval.reason || 'Confirm this action.')}</div>
+    body = `<div class="agent-ask"><strong>Approval needed</strong><div>${escapeHtml(a.pendingApproval.reason || 'Confirm this action.')}</div>${a.pendingApproval.target ? `<div class="hint">${escapeHtml(a.pendingApproval.target)}</div>` : ''}
       <div class="form-footer"><button type="button" class="btn btn-xs btn-primary" data-a-approve="${id}">Approve</button>
       <button type="button" class="btn btn-xs btn-danger-outline" data-a-reject="${id}">Reject</button></div></div>`;
   } else if (st === 'waiting_user_input' && a.pendingSite) {

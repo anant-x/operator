@@ -13,6 +13,7 @@
 // Each action is checked afterwards and the answer says what changed (verified actions).
 import { pickFrames, frameSnapshot } from '../shared/frames.js';
 import { httpErrorSince } from '../shared/httpErrors.js';
+import { sameTarget } from '../shared/vendor/target.js';
 import { wakeTab, answered } from '../shared/frozenTab.js';
 
 export const HOST_NAME = 'dev.anant_x.operator';
@@ -116,19 +117,13 @@ export function compactObservation(o, { maxText = 20000 } = {}) {
       text: e.text || undefined, label: e.label || undefined, placeholder: e.placeholder || undefined,
       name: e.name || undefined, value: e.redacted ? undefined : (e.value || undefined), sensitive: e.redacted || undefined,
       href: e.href || undefined, checked: e.checked || undefined, disabled: e.disabled || undefined,
-      options: e.options, focused: e.isFocused || undefined, in_modal: e.inModal || undefined,
+      options: e.options, focused: e.isFocused || undefined, in_modal: e.inModal || undefined, context: e.context || undefined,
     })),
     whatsapp: o.whatsapp?.isWhatsApp ? o.whatsapp : undefined,
   };
 }
 
 const digest = (s) => { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return (h >>> 0).toString(36); };
-
-/** Is this still the element and the page the owner approved? Element ids are renumbered when a page changes. */
-export function sameTarget(approved, target, url) {
-  const page = (u) => String(u || '').split('#')[0];
-  return Boolean(target) && page(approved.url) === page(url) && ['tag', 'type', 'text', 'label', 'href'].every((k) => String(approved[k] || '') === String(target[k] || ''));
-}
 
 /**
  * What an action changed, from observations before and after. An action counts as verified when

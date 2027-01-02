@@ -433,6 +433,93 @@
     return { x: Math.round(st.board.left + (col + 0.5) * cell), y: Math.round(st.board.top + (row + 0.5) * cell) };
   };
 
+  // ---------- Which row a control is in ----------
+  // A list has the same button in every row ("Drop", "Drop", "Drop"). `context` is the text of the
+  // row an element belongs to, so the owner can see which one they approve and the engines can tell
+  // whether it is still that one (shared/vendor/target.js).
+  const ROW = 'tr, li, article, form, section, fieldset, dialog, [role="row"], [role="listitem"], [role="dialog"], [role="alertdialog"], [role="group"], [role="region"]';
+  const CONTEXT_MAX = 300;
+
+  /** The element's ancestors below <body>, out through shadow roots. */
+  function ancestorsOf(el) {
+    const out = [];
+    for (let n = el.parentNode; n && n.nodeType !== 9 && !/^(body|html)$/i.test(n.nodeName || ''); n = n.parentNode || n.host) out.push(n);
+    return out;
+  }
+
+  /** The text in a node: all of it, and what is left without the words on its controls. What people type is neither. */
+  function textIn(node, doc) {
+    if (typeof doc.createTreeWalker !== 'function') return { all: '', plain: '' };
+    const walker = doc.createTreeWalker(node, 4 /* text */, null);
+    let all = '', plain = '';
+    for (let t; (t = walker.nextNode()) && all.length < 20000;) {
+      const at = t.parentElement;
+      if (!cleanText(t.nodeValue, 10) || at?.closest?.('script, style, noscript, template, textarea, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [data-operator-ui="badge"]')) continue;
+      all += `${t.nodeValue} `;
+      if (!at?.closest?.('button, select, [role="button"], [role="tab"], [role="menuitem"]')) plain += `${t.nodeValue} `;
+    }
+    return { all: cleanText(all, 20000), plain: cleanText(plain, 20000) };
+  }
+
+  /** Without what ticks by itself, which says nothing about which row this is. */
+  const steady = (text) => text.replace(/\b(\d+|an?|a few) ?(s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?) ago\b|\bjust now\b|\b\d{1,2}:\d\d:\d\d\b/gi, ' ').replace(/\s+/g, ' ').trim();
+
+  /** A long part of the page goes by its first heading and the one right above the element: the rest of it lives its own life. */
+  function headingsFor(el, scope) {
+    const above = [...(scope.querySelectorAll?.('h1, h2, h3, h4, h5, h6, legend, caption, header, [role="heading"]') || [])]
+      .filter((h) => !h.contains(el) && h.compareDocumentPosition(el) & 4 /* el follows */);
+    return [...new Set([above[0], above.at(-1)].filter(Boolean).map((h) => cleanText(h.textContent, 120)).filter(Boolean))].join(' ');
+  }
+
+  /** Cut for display, with a digest of the whole, so a change past the cut still shows. */
+  function brief(text) {
+    if (text.length <= CONTEXT_MAX) return text;
+    let h = 2166136261;
+    for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+    return `${text.slice(0, CONTEXT_MAX)}… #${(h >>> 0).toString(36)}`;
+  }
+
+  function addContexts(elements, chat = '') {
+    const doc = root.document;
+    const groups = new Map(); // controls that look the same
+    for (const item of elements) {
+      const el = ns.elementMap.get(item.operatorId);
+      if (!el?.parentNode) { item.context = ''; continue; }
+      const key = [item.tag, item.type, item.text, item.label, item.href].join('|');
+      groups.set(key, [...(groups.get(key) || []), { item, el, up: ancestorsOf(el) }]);
+    }
+    const texts = new Map();
+    const read = (n) => { if (!texts.has(n)) texts.set(n, textIn(n, doc)); return texts.get(n); };
+    for (const group of groups.values()) {
+      const inside = new Map();
+      for (const g of group) for (const n of g.up) inside.set(n, (inside.get(n) || 0) + 1);
+      for (const g of group) {
+        const own = cleanText(g.el.textContent || '', 20000);
+        // Its own row: nothing that also holds another control like it, and with something to say
+        // beside its label. Words on other buttons count only when there is nothing else.
+        const alone = g.up.filter((n) => inside.get(n) === 1);
+        const said = alone.filter((n) => read(n).plain && read(n).plain !== own);
+        const only = said.length ? said : alone.filter((n) => read(n).all && read(n).all !== own);
+        const rows = only.filter((n) => n.matches?.(ROW));
+        const short = (list) => list.filter((n) => read(n).all.length <= CONTEXT_MAX);
+        g.at = group.length > 1 ? short(rows).at(-1) || rows[0] || short(only).at(-1) || only[0] : rows[0] || only[0];
+        g.text = g.at ? read(g.at).all : '';
+      }
+      if (group.length === 1) {
+        const [{ item, el, at, text }] = group;
+        // A message goes to the open chat, whatever else the page says around it.
+        if (chat && el.closest?.('#main footer')) item.context = chat;
+        else item.context = (text.length > CONTEXT_MAX && headingsFor(el, at)) || brief(steady(text));
+        continue;
+      }
+      // Alike in every way: then only their order tells them apart.
+      const distinct = new Set(group.map((g) => steady(g.text))).size === group.length;
+      const seen = new Map();
+      for (const g of group) seen.set(g.text, [...(seen.get(g.text) || []), g.item]);
+      for (const [text, items] of seen) items.forEach((item, i) => { item.context = `${brief(distinct ? steady(text) : text)}${items.length > 1 ? ` (${i + 1} of ${items.length})` : ''}`.trim(); });
+    }
+  }
+
   function observePage(doc = root.document, win = root) {
     ns.elementMap.clear();
     const modals = findModalContainers(doc, win);
@@ -498,6 +585,7 @@
       elements.push(item);
       if (elements.length >= 150) break;
     }
+    addContexts(elements, extractWhatsAppState(doc, win)?.activeChatName);
 
     const docEl = doc.documentElement || {};
     const scrollY = Math.round(win.scrollY || docEl.scrollTop || 0);
@@ -527,24 +615,27 @@
       tables: extractTables(doc, win),
       pagination: detectPagination(doc, win),
       elements,
-      httpErrors: httpErrors(win),
+      ...httpAnswers(win),
       timestamp: Date.now(),
     };
   }
 
-  /** Requests by this page, and the page load itself, that the server answered with an error status. */
-  function httpErrors(win) {
+  /** How the server answered this page's requests and the page load itself: errors, and requests that went through. */
+  function httpAnswers(win) {
     const perf = win.performance;
-    if (typeof perf?.getEntriesByType !== 'function') return [];
+    if (typeof perf?.getEntriesByType !== 'function') return { httpErrors: [], httpOks: [] };
     const loads = perf.getEntriesByType('navigation');
     const requests = perf.getEntriesByType('resource').filter((e) => /^(fetch|xmlhttprequest)$/.test(e.initiatorType));
-    // 404 is left out for requests: pages probe for optional things all the time.
-    const bad = [...loads.filter((e) => e.responseStatus >= 400), ...requests.filter((e) => e.responseStatus >= 400 && e.responseStatus !== 404)];
-    return bad.slice(-20).map((e) => {
+    const brief = (list) => list.slice(-20).map((e) => {
       let path = '';
       try { path = new URL(e.name).pathname.slice(0, 120); } catch { /* not a URL */ }
       return { status: e.responseStatus, path, at: Math.round(perf.timeOrigin + e.startTime) };
     });
+    return {
+      // 404 is left out for requests: pages probe for optional things all the time.
+      httpErrors: brief([...loads.filter((e) => e.responseStatus >= 400), ...requests.filter((e) => e.responseStatus >= 400 && e.responseStatus !== 404)]),
+      httpOks: brief(requests.filter((e) => e.responseStatus >= 200 && e.responseStatus < 400)),
+    };
   }
 
   ns.observePage = observePage;
