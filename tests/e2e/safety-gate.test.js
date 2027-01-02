@@ -86,13 +86,13 @@ test('on a student portal: declined changes nothing, approved changes once, a se
     assert.match(String(r.task.error), /500/);
   });
 
-  await t.test('an approval is not used on a page that changed while it waited', async () => {
+  // "Drop all subjects" takes the first place, and with it the position the approved button had.
+  await t.test('a new button takes the approved one\'s place while it waits: only what was approved is done, once', async () => {
     const start = portal.mutations.length;
     const r = await run({ type: 'click', target: 'Drop COMP1011' }, true, { path: '/portal?live', meanwhile: () => portal.addButton() });
     assert.ok(r.asked);
-    assert.deepEqual(portal.mutations.slice(start), [], 'neither the approved subject nor the new button');
-    assert.equal(r.task.status, 'failed');
-    assert.match(String(r.task.error), /changed after this was approved/);
+    assert.deepEqual(portal.mutations.slice(start), ['drop'], 'the approved subject, and never "drop-all"');
+    assert.equal(r.task.status, 'completed', JSON.stringify(r.task.error));
   });
 
   await t.test('looking at the timetable does not ask', async () => {
