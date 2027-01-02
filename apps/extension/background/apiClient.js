@@ -541,7 +541,8 @@ async function callProviderRaw(settings, systemPrompt, userPrompt, fetchImpl, im
     try {
       const image = imageDataUrl && imageDataUrl.length <= MAX_APP_IMAGE ? imageDataUrl : null;
       r = await appModels({ system: systemPrompt, user: userPrompt, ...(image ? { image } : {}), route: image ? 'vision' : 'reasoning',
-        purpose: settings?._purpose || 'plan', ...(settings?._coreTaskId ? { task_id: settings._coreTaskId } : {}) });
+        purpose: settings?._purpose || 'plan', ...(settings?._coreTaskId ? { task_id: settings._coreTaskId } : {}),
+        ...(settings?._timeoutMs ? { timeout_ms: settings._timeoutMs } : {}), ...(settings?._effort ? { effort: settings._effort } : {}) });
     } catch (e) {
       // The app could not be asked: closed, restarting, or an app from before shared models.
       if (settings?._origin === 'operator' || !hasLocalKey(settings)) {

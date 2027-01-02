@@ -201,7 +201,7 @@ export class ChromeAgent extends ToolAgent {
     const target = el || focused;
     if (needsElement && !el) throw Error(`There is no element ${i.element || `"${i.target}"`} in tab ${tab} now. Observe the page again.`);
     if (type === 'type' && el?.sensitive) throw Error('Operator does not type into password, card or code fields. Ask the owner to do that in Chrome.');
-    const inferred = inferConsequence(type, target || {}, { url: page?.url, pressEnter: Boolean(i.press_enter), key: i.key });
+    const inferred = inferConsequence(type, target || {}, { url: page?.url, pressEnter: Boolean(i.press_enter), key: i.key, choice: i.text ?? i.value });
     const declared = RANK[i.consequence] != null ? i.consequence : 'none';
     const consequence = RANK[declared] > RANK[inferred] ? declared : inferred;
     if (consequence !== 'none' && this.openUncertain.length) {

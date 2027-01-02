@@ -208,7 +208,7 @@ export class Router {
    * attempts and the redaction report. With conversationId the exchange is appended in the
    * daemon so the conversation survives restarts and can continue on another provider.
    */
-  async chat({ route, prefer, exclude, system, messages, tools, maxTokens, effort, signal, sensitivity = 'personal',
+  async chat({ route, prefer, exclude, system, messages, tools, maxTokens, effort, signal, attemptMs, sensitivity = 'personal',
     conversationId, taskId, title, persist = true } = {}) {
     const needsVision = messages.some((m) => parts(m.content).some((p) => p.type === 'image'));
     const tried = [];
@@ -240,8 +240,10 @@ export class Router {
       try { safe = applyBoundary(messages, { trust: cfg.trust || 'public', sensitivity, images: cfg.images !== false }); }
       catch (e) { tried.push({ provider, model, error: e.message }); lastError = e; continue; }
       const started = this.now();
+      // `attemptMs`: how long each model gets before the next one is asked (a caller racing a clock).
+      const limit = attemptMs ? AbortSignal.timeout(attemptMs) : null;
       try {
-        const response = await cfg.adapter.chat({ model, system, messages: safe.messages, tools, maxTokens, effort, signal });
+        const response = await cfg.adapter.chat({ model, system, messages: safe.messages, tools, maxTokens, effort, signal: limit ? (signal ? AbortSignal.any([signal, limit]) : limit) : signal });
         const latencyMs = this.now() - started;
         // Which provider made each tool call, so a later fallback to another provider can tell its
         // own calls (sent back natively) from foreign ones.
@@ -267,7 +269,10 @@ export class Router {
       } catch (e) {
         if (signal?.aborted) throw e;
         const latencyMs = this.now() - started;
-        const c = this.registry.noteFailure(provider, model, classifyError(e));
+        // Cut short by this caller's own hurry: that says nothing about the provider, so it stays
+        // available to every other task (no breaker, not marked unreachable).
+        const hurried = Boolean(limit?.aborted) && (e === limit.reason || ['AbortError', 'TimeoutError'].includes(e?.name));
+        const c = hurried ? classifyError(limit.reason) : this.registry.noteFailure(provider, model, classifyError(e));
         tried.push({ provider, model, error: String(e.message || e).slice(0, 300), status: e.status, kind: c.kind });
         await this.#record({ provider, model, latencyMs, costUsd: null, ok: false, taskId, route, error: e.message, kind: c.kind });
         lastError = e;
@@ -285,7 +290,7 @@ export class Router {
           }
         } else if (c.kind === 'auth' || c.kind === 'quota') {
           await this.#announce('provider.unusable', { provider, kind: c.kind, message: c.message.slice(0, 300) });
-        } else if (TRANSIENT.has(c.kind)) this.#fail(provider); // the provider's circuit breaker counts every transient failure
+        } else if (!hurried && TRANSIENT.has(c.kind)) this.#fail(provider); // the provider's circuit breaker counts every transient failure
         await sleep(50);
       }
     }

@@ -97,14 +97,28 @@ const ACTIVATES = /^(enter|return|numpadenter|space|spacebar| )$/i;
 
 export const RANK = { none: 0, send: 1, delete: 2, account: 2, purchase: 3, payment: 3 };
 
+// "Delete in: one year" chooses when something expires; the form's own button, which asks, is what
+// does it. Only a menu with exactly such a label, and only a length of time as the choice.
+const EXPIRY = /^(auto[- ]?)?(delete|remove|expire)s? (in|after):?$/i;
+const A_WHILE = /^(in |after )?(an?|one|two|three|four|five|six|seven|eight|nine|ten|\d+) ?(hour|day|week|month|year)s?$/i;
+/** What the page shows for a choice named by its value or its text, matched as content/actionExecutor.js picks it. */
+function shown(options, choice) {
+  if (!Array.isArray(options)) return choice;
+  const want = String(choice ?? '').trim().toLowerCase(), is = (x) => String(x || '').trim().toLowerCase();
+  return want ? (options.find((o) => is(o.value) === want) || options.find((o) => is(o.text) === want) || options.find((o) => is(o.text).includes(want)))?.text : '';
+}
+const setsExpiry = (el, choice) => el.tag === 'select' && EXPIRY.test(readable(el.label)) && A_WHILE.test(readable(shown(el.options, choice)));
+
 /**
  * @param {string} type click | select | type | press_key | …
  * @param {{text?:string,label?:string,name?:string,value?:string,tag?:string,type?:string,role?:string}} [el]
- * @param {{url?:string, pressEnter?:boolean, game?:boolean, key?:string}} [o] `key`: the key pressed
+ * @param {{url?:string, pressEnter?:boolean, game?:boolean, key?:string, choice?:string}} [o] `choice`: the option a menu is set to. `key`: the key pressed
  *   (Enter when not given). `game`: the engine recognised the
- *   field as a game's answer box (a Krillion round): typing an answer there sends nothing to anyone.
+ *   field as a game's answer box, or the button as one of its moves (a Krillion round): that sends
+ *   nothing to anyone. A risky word or a form's submit button is asked about all the same.
  */
-export function inferConsequence(type, el = {}, { url = '', pressEnter = false, game = false, key = 'Enter' } = {}) {
+export function inferConsequence(type, el = {}, { url = '', pressEnter = false, game = false, key = 'Enter', choice = '' } = {}) {
+  if (type === 'select' && setsExpiry(el, choice)) return 'none';
   const parts = [el.text, el.label, el.name, el.value && el.tag === 'input' && /submit|button/.test(el.type || '') ? el.value : ''];
   const label = readable(parts.filter(Boolean).join(' '));
   if (type === 'press_key' && isPressable(el)) {
@@ -116,7 +130,7 @@ export function inferConsequence(type, el = {}, { url = '', pressEnter = false, 
     if (cat !== 'none') return cat;
     if (el.tag === 'button' && String(el.type).toLowerCase() === 'submit') return 'send';
     if (el.tag === 'input' && /^(submit|image)$/i.test(el.type || '')) return 'send';
-    return type === 'click' && isUnclear(el) ? 'send' : 'none';
+    return type === 'click' && !game && isUnclear(el) ? 'send' : 'none';
   }
   if ((type === 'press_key' || type === 'type') && (pressEnter || type === 'press_key')) {
     if (game && type === 'type') return 'none';

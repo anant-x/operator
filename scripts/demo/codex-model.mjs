@@ -16,7 +16,7 @@ function ask(prompt, images) {
   const files = images.map((b64, i) => { const f = join(dir, `${i}.img`); writeFileSync(f, Buffer.from(b64, 'base64')); return f; });
   return new Promise((resolve, reject) => {
     const args = ['exec', '--ignore-user-config', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral', '--color', 'never', '--json',
-      '--disable', 'shell_tool', '-m', MODEL, '-c', 'model_reasoning_effort="low"', '-o', out, ...files.flatMap((f) => ['-i', f]), '-'];
+      '--disable', 'shell_tool', '--disable', 'plugins', '--disable', 'apps', '-m', MODEL, '-c', 'model_reasoning_effort="low"', '-o', out, ...files.flatMap((f) => ['-i', f]), '-'];
     const child = spawn('codex', args, { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '', stderr = '';
     const timer = setTimeout(() => child.kill('SIGTERM'), 90000);

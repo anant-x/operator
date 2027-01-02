@@ -337,6 +337,9 @@ export class InstallManager {
     const others = [...new Set(instances.filter((i) => !i.self && ['app', 'host'].includes(i.role)).map((i) => i.app))];
     for (const app of others) {
       if (copies.some((c) => c.path === app && !c.self && c.path !== canonical && !TEMPORARY.has(c.location))) continue; // reported with its copy above
+      // On a Mac every app runs from <name>.app/Contents/MacOS: only Operator's own bundles count, and a
+      // bundle that is already gone counts when its program was called Operator.
+      if (!(await this.bundle(app)) && (existsSync(join(app, 'Contents', 'Info.plist')) || !/^operator.*\.app$/i.test(app.split('/').at(-1)))) continue;
       const procs = instances.filter((i) => i.app === app && ['app', 'host'].includes(i.role));
       add({ id: `instance:${app}`, kind: 'other_instance', summary: `Another copy of Operator is running from ${app}.`, evidence: procs.map((r) => `pid ${r.pid} (${r.role}): ${r.command.slice(0, 120)}`),
         owner_action: 'Quit the other copy so only one Operator manages the core.',

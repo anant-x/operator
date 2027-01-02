@@ -9,7 +9,8 @@ import { isRepeat } from '../router.js';
 import { selectPlaybooks } from '../playbooks.js';
 import { semanticScores } from '../intelligence/embeddings.js';
 import { advanceMatch } from '../chessMatch.js';
-import { gameAction, selectGameAnswer } from '../gameActions.js';
+import { isGameMove } from '../../shared/policy/gameMove.js';
+import { gameAction, isLiveRound, selectGameAnswer } from '../gameActions.js';
 import { buildMemoryContext } from '../../shared/memory.js';
 import { LOOP_TRACKED, actionSignature, countTrailingUnverifiedSame, enrichChess, humanHandoff, sleep } from './steps.js';
 import { inferConsequence, stricter } from '../../shared/vendor/consequence.js';
@@ -22,6 +23,13 @@ const isSignal = (v) => v === BREAK || v === NEXT;
 // place, with the wait shown: it does not count as a failed step. After the last try the task
 // fails with the reason and what the owner can do.
 export const PROVIDER_RETRY_DELAYS = [2000, 5000, 10000, 20000, 30000, 60000];
+// Against a running clock waiting is losing: a model gets this long, and a busy one is asked again at
+// once, this many times, before the ordinary waits begin. A provider that says how long to wait is
+// not asked sooner, round or not.
+const LIVE_CALL_MS = 10000;
+const LIVE_TRIES = 4;
+export const providerRetryDelay = ({ n, live, liveTries = 0, retryInMs = 0 }) => Math.max(live && liveTries < LIVE_TRIES ? 300 : PROVIDER_RETRY_DELAYS[n - 1],
+  Math.min(Number(retryInMs) || 0, 120000));
 const SAYS = {
   overloaded: 'is overloaded', rate_limit: 'is limiting requests', server: 'had a server error',
   timeout: 'did not answer in time', network: 'could not be reached',
@@ -102,11 +110,13 @@ export class LoopMethods {
   /** A provider failure: wait and try again in place (shown as retrying), or stop with the reason. */
   async _providerFailure(task, err, token) {
     const who = whoFailed(err);
-    const n = (task.providerRetries || 0) + 1;
+    const quick = Boolean(task.liveRound) && (task.liveTries || 0) < LIVE_TRIES;
+    const n = Math.max(1, (task.providerRetries || 0) + (quick ? 0 : 1));
     if (err.transient && n <= PROVIDER_RETRY_DELAYS.length) {
-      const wait = Math.max(PROVIDER_RETRY_DELAYS[n - 1], Math.min(Number(err.retryInMs) || 0, 120000));
+      const wait = providerRetryDelay({ n, live: task.liveRound, liveTries: task.liveTries, retryInMs: err.retryInMs });
+      if (quick) task.liveTries = (task.liveTries || 0) + 1;
       const nextAt = Date.now() + wait;
-      task.providerRetries = n;
+      if (!quick) task.providerRetries = n;
       task.retry = { kind: err.kind, provider: err.provider || '', model: err.model || '', via: err.via || 'extension', attempt: n,
         of: PROVIDER_RETRY_DELAYS.length, next_at: nextAt, reason: String(err.message || '').slice(0, 300) };
       task.lastActionResult = null;
@@ -340,7 +350,8 @@ export class LoopMethods {
 
     await this._setPhase(task, 'planning', `Planning step ${stepNumber}…`);
     await this._appendLog(task, 'info', `Step ${stepNumber}: Planning next action...`);
-    let decision = gameAction(task, observation) || await this.planner.planNextStep(this._modelSettings(task, settings, 'plan'), {
+    task.liveRound = isLiveRound(observation);
+    let decision = gameAction(task, observation) || await this.planner.planNextStep({ ...this._modelSettings(task, settings, 'plan'), ...(task.liveRound ? { _timeoutMs: LIVE_CALL_MS, _effort: 'low' } : {}) }, {
       goal: task.goal,
       stepNumber,
       maxSteps,
@@ -374,6 +385,7 @@ export class LoopMethods {
     });
 
     if (task.providerRetries || task.retry) { task.providerRetries = 0; task.retry = null; }
+    task.liveTries = 0;
 
     // Update token/usage & cost meter
     if (decision._usage) {
@@ -626,11 +638,9 @@ export class LoopMethods {
     // What the action does, by the same rules the app uses (packages/routing/consequence.js). A task
     // from the app takes every consequential action to the app's policy, whatever this extension's
     // own permission mode allows; this extension's policy still applies on top.
-    // A game move only by what the page shows (a Krillion round open for answers, this action typing
-    // into its answer box), never by the model's say-so alone.
-    const round = observation?.krillion;
-    const game = Boolean(action.gamePrompt && round?.accepting && round.answerId && round.answerId === action.operatorId);
-    const consequence = inferConsequence(action.type, targetElement || {}, { url: observation?.url || '', pressEnter: Boolean(action.pressEnter), game, key: action.key });
+    // A game move only by what the page shows, never by the model's say-so alone.
+    const game = isGameMove(observation, action, targetElement);
+    const consequence = inferConsequence(action.type, targetElement || {}, { url: observation?.url || '', pressEnter: Boolean(action.pressEnter), game, key: action.key, choice: action.text });
     const appDecides = task.origin === 'operator';
     if (safety.requiresApproval || (appDecides && consequence !== 'none')) {
       task.status = TASK_STATUS.WAITING_APPROVAL;

@@ -38,6 +38,7 @@ export function modelHandler(router, { log = () => {} } = {}) {
       const r = await router.chat({
         route, system: String(p.system || '').slice(0, 100000), messages: [{ role: 'user', content }],
         maxTokens: Math.max(256, Math.min(8192, Number(p.max_tokens) || 4096)), sensitivity: 'personal',
+        ...(Number(p.timeout_ms) >= 1000 ? { attemptMs: Math.min(Number(p.timeout_ms), 120000) } : {}), ...(p.effort === 'low' ? { effort: 'low' } : {}),
         ...(typeof p.task_id === 'string' && /^[\w-]{1,80}$/.test(p.task_id) ? { taskId: p.task_id } : {}),
       });
       return {

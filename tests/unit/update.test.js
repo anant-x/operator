@@ -234,7 +234,7 @@ test('bundle checks: identity, build, signature and where Operator runs from', a
 
   // An update whose core cannot run on this processor says so (not "reports build unknown").
   const next = join(dir, 'Next.app');
-  makeBundle(next, { version: '1.0.1', build: 2, daemon: '/bin/true', publicKey: keys.public, feed: 'http://127.0.0.1:1/feed' });
+  makeBundle(next, { version: '1.0.1', build: 2, daemon: existsSync('/bin/true') ? '/bin/true' : '/usr/bin/true', publicKey: keys.public, feed: 'http://127.0.0.1:1/feed' });
   const current = { id: BUNDLE_ID, path: join(dir, 'Current.app') };
   await assert.rejects(verifyBundle(next, current, { build: 2, version: '1.0.1' }, { platform: 'linux', exec: async () => { throw Object.assign(new Error('spawn ENOEXEC'), { stderr: 'Bad CPU type in executable' }); } }),
     /not built for this Mac's processor/);

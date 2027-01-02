@@ -173,6 +173,7 @@ test('the registry keeps retired models and refused keys across restarts', async
     // A provider that lists the model again un-retires it only after a success.
     b.noteSuccess('gemini', 'gemini-2.5-pro');
     assert.equal(b.blocked('gemini', 'gemini-2.5-pro'), null);
+    await b.saving; // the folder is removed next
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

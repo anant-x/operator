@@ -14,7 +14,7 @@ function fakeApp(dir, version, build) {
   const p = join(dir, 'Operator.app');
   for (const sub of ['Contents/MacOS', 'Contents/Helpers', 'Contents/Resources/apps/desktop/update', 'Contents/Resources/apps/core', 'Contents/Resources/apps/extension']) mkdirSync(join(p, sub), { recursive: true });
   writeFileSync(join(p, 'Contents/Info.plist'), `<plist><dict><key>CFBundleIdentifier</key><string>dev.anant-x.operator</string><key>CFBundleShortVersionString</key><string>${version}</string><key>CFBundleVersion</key><string>${build}</string></dict></plist>`);
-  for (const f of ['Contents/MacOS/Operator', 'Contents/Helpers/node', 'Contents/Helpers/operatord']) { copyFileSync('/bin/true', join(p, f)); chmodSync(join(p, f), 0o755); }
+  for (const f of ['Contents/MacOS/Operator', 'Contents/Helpers/node', 'Contents/Helpers/operatord']) { copyFileSync(existsSync('/bin/true') ? '/bin/true' : '/usr/bin/true', join(p, f)); chmodSync(join(p, f), 0o755); }
   for (const f of ['Contents/Resources/update.json', 'Contents/Resources/package.json', 'Contents/Resources/apps/desktop/start.js', 'Contents/Resources/apps/desktop/update/install.sh', 'Contents/Resources/apps/core/host.js', 'Contents/Resources/apps/extension/manifest.json']) writeFileSync(join(p, f), '{}');
   return p;
 }

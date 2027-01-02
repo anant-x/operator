@@ -2,7 +2,7 @@
 // scripts/build-mac.sh does and check that the copy is self-contained.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { access, mkdtemp, rm, symlink, writeFile, chmod, readFile } from 'node:fs/promises';
+import { access, mkdtemp, rm, symlink, writeFile, chmod, readFile, realpath } from 'node:fs/promises';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
@@ -11,7 +11,7 @@ import { importClosure } from '../../scripts/import-closure.js';
 import { parsePlist } from '../../apps/desktop/update/plist.js';
 
 async function staged(t) {
-  const dir = await mkdtemp(join(tmpdir(), 'op-bundle-'));
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'op-bundle-')));
   t.after(() => rm(dir, { recursive: true, force: true }));
   await stage(dir, { nodeModules: false });
   await symlink(join(ROOT, 'node_modules'), join(dir, 'node_modules'));

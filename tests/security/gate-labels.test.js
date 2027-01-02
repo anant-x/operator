@@ -193,3 +193,16 @@ test('a model can tell the rows of a list apart, and controls that are alone are
   assert.match(sent, /next to \\"AMA1120\\"/);
   assert.doesNotMatch(sent, /Questions\?/);
 });
+
+test('choosing when something expires is not deleting it; choosing to delete is', () => {
+  const menu = (label, text = '') => ({ operatorId: 'op-1', tag: 'select', label, text });
+  for (const l of ['Delete in', 'Delete after', 'Expire in', 'Auto-delete after']) assert.equal(inferConsequence('select', menu(l), { choice: 'one year' }), 'none', l);
+  // A model may name the option by its value: what counts is the option the page shows for it.
+  const dpaste = { ...menu('Delete in'), options: [{ value: '1', text: 'one day' }, { value: '365', text: 'one year' }, { value: '0', text: 'now' }] };
+  for (const [choice, want] of [['365', 'none'], ['one year', 'none'], ['0', 'delete'], ['now', 'delete'], ['7', 'delete']]) assert.equal(inferConsequence('select', dpaste, { choice }), want, choice);
+  for (const choice of ['now', 'Immediately', 'Delete now', '立即刪除', '', undefined]) assert.equal(inferConsequence('select', menu('Delete in'), { choice }), 'delete', String(choice));
+  for (const l of ['Delete', 'Delete account', 'Delete in bulk', 'Bulk action: delete', 'Delete in all folders']) assert.equal(inferConsequence('select', menu(l), { choice: 'all' }), 'delete', l);
+  assert.equal(inferConsequence('click', { tag: 'button', text: 'Delete in one click' }, { choice: 'one year' }), 'delete');
+  const pick = { type: 'select', operatorId: 'op-1', text: 'one year' };
+  assert.equal(evaluateActionPolicy(pick, menu('Delete in'), {}, ask, obs({ elements: [menu('Delete in')] }), {}).requiresApproval, false);
+});

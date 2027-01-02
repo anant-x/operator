@@ -76,12 +76,13 @@ export function geminiAdapter({ apiKey, baseURL = 'https://generativelanguage.go
   return {
     name: 'gemini',
     models,
-    async chat({ model, system, messages, tools = [], maxTokens = 8000, signal }) {
+    async chat({ model, system, messages, tools = [], maxTokens = 8000, effort, signal }) {
       const body = {
         contents: toGemini(messages),
         ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
         ...(tools.length ? { tools: [{ functionDeclarations: tools.map((t) => ({ name: t.name, description: t.description, parameters: cleanSchema(t.input_schema) })) }] } : {}),
-        generationConfig: { maxOutputTokens: maxTokens },
+        // Gemini 3 and later take a thinking level; a quick answer asks for a low one.
+        generationConfig: { maxOutputTokens: maxTokens, ...(effort === 'low' && /^gemini-([3-9]|\d\d)/.test(bareModel(model)) ? { thinkingConfig: { thinkingLevel: 'low' } } : {}) },
       };
       const timeout = AbortSignal.timeout(timeoutMs);
       const res = await fetchImpl(`${baseURL}/models/${encodeURIComponent(bareModel(model))}:generateContent`, {
