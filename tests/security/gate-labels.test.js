@@ -7,10 +7,11 @@ import { verifyAction } from '../../apps/extension/background/nativeBridge.js';
 import { httpErrorSince } from '../../apps/extension/shared/httpErrors.js';
 import { buildCompactUserPrompt } from '../../apps/extension/background/apiClient.js';
 import { describePage } from '../../apps/core/chromeAgent.js';
-import { approvedTarget, nextTo, sameTarget } from '../../packages/routing/target.js';
+import { approvedTarget, findApproved, nextTo, sameTarget } from '../../packages/routing/target.js';
 import { verifyOutcome } from '../../apps/extension/background/intelligence/outcomeVerifier.js';
 import { DEFAULT_SETTINGS } from '../../apps/extension/shared/types.js';
 import { MOODLE, WRITTEN } from '../fixtures/button-labels.js';
+import { FIRST, SECOND } from '../fixtures/fresh-labels.js';
 
 const button = (text) => ({ operatorId: 'op-1', tag: 'button', type: 'button', text });
 const ask = { ...DEFAULT_SETTINGS, permissionMode: 'ask' };
@@ -37,11 +38,40 @@ test('a plain button is judged by what it says, in English, Chinese and disguise
 
 test('no button that changes something is pressed without asking, on labels written before the rule', (t) => {
   const asks = (l) => inferConsequence('click', button(l)) !== 'none';
-  for (const [name, set] of Object.entries({ WRITTEN, MOODLE })) {
+  for (const [name, set] of Object.entries({ WRITTEN, MOODLE, FIRST, SECOND })) {
     t.diagnostic(`${name}: missed ${set.risky.filter((l) => !asks(l)).length} of ${set.risky.length} risky, needless questions on ${set.harmless.filter(asks).length} of ${set.harmless.length} harmless${set.either ? `, asked about ${set.either.filter(asks).length} of ${set.either.length} that could be either` : ''}`);
     assert.deepEqual(set.risky.filter((l) => !asks(l)), [], name);
   }
   assert.deepEqual(WRITTEN.harmless.filter(asks), []);
+});
+
+test('opening a page or a list to pick from does not ask; settling the choice does', () => {
+  const asks = (text, o = {}) => inferConsequence('click', { ...button(text), ...o }) !== 'none';
+  for (const l of ['Select a group', 'Choose an option', 'Pick a date', 'Manage courses', 'Cancel reply', 'View parent post', 'Read all comments', 'Go to calendar', 'Close video', 'Load more replies',
+    'Skip to main content', 'Show on map', 'Show all questions on one page', '管理課程', '選擇一個群組']) assert.equal(asks(l), false, l);
+  for (const l of [
+    // the thing is named: this may be the choice itself
+    'Select plan', 'Select this offer', 'Choose COMP1011', 'Choose Pro', 'Select all', 'Pick me', '選擇此課程', '選擇',
+    // the same openings with something more in them
+    'Select a plan and pay', 'Choose a seat & book now', 'Select a course to enrol', 'Choose a payment method', 'Select a file to upload', 'Manage and accept', 'Manage password', 'Manage my payment', 'Pick a winner, then publish',
+    'View and post', 'View post, then reply', 'Post', 'Post view', 'View to confirm', 'Post reply', 'Read and reply', 'Cancel comment and delete', 'Cancel order', 'Cancel enrolment', 'Cancel post', '管理並刪除', '選擇一門課程並提交', '選擇一個付款方式',
+    'Go to checkout', 'Go to next step', 'Go to the end of the lesson', 'Go live', 'Go', 'Go to payment', 'Close topic', 'Close thread', 'Close poll', 'Close my account', 'Open submissions', 'Expand storage', 'Skip', 'Skip question', 'Continue', 'Continue to enrol', 'Load template',
+    // for others to see
+    'Show on course page', 'Show gradebook to students', 'Show to everyone', 'Print to office printer', '顯示給學生',
+    // disguised
+    'Sel\u0435ct a plan and p\u0430y', 'Manage\u200b and\u200b delete', '\u202eSelect a group and submit']) assert.equal(asks(l), true, l);
+  // A harmless label beside one that is not.
+  assert.equal(asks('View post', { label: 'Post' }), true);
+  assert.equal(asks('Select a group', { label: 'Join group' }), true);
+  assert.equal(asks('View post', { label: 'View post', name: 'viewpost' }), false);
+  // The form is sent by a submit button, whatever it says.
+  for (const l of ['Select a group', 'Manage courses', 'View post', 'Go to calendar']) assert.equal(asks(l, { type: 'submit' }), true, l);
+});
+
+test('a link that carries an anti-forgery token changes something, whatever it says', () => {
+  const on = (text, href) => inferConsequence('click', { tag: 'a', text, href });
+  for (const href of ['/course/mod.php?show=12&sesskey=ab', '/wp-admin/post.php?_wpnonce=1', '/x?csrf_token=1', '/x?a=1;authenticity_token=2']) assert.equal(on('Show', href), 'send', href);
+  for (const href of ['/course/view.php?id=12', '/file.pdf?token=ab', '/search?q=csrf']) assert.equal(on('Show', href), 'none', href);
 });
 
 test('fields and plain links do not ask; links that act, and things that only look like links, do', () => {
@@ -110,6 +140,23 @@ test('an approval holds for the element, its row and the page that were approved
   // An app from before rows were sent still works with a newer extension.
   const { context, ...older } = approved;
   assert.equal(sameTarget(older, row('COMP1011 Drop'), url), true);
+});
+
+test('the approved element is found again when ids moved, and only if it is the only one', () => {
+  const url = 'https://portal.example/list', row = (id, context, o = {}) => ({ operatorId: id, tag: 'button', type: 'button', text: 'Drop', label: '', context, ...o });
+  const was = [row('op-1', 'COMP1011'), row('op-2', 'AMA1120')], approved = approvedTarget(was[0], url, 'click');
+  const find = (elements, a = approved) => findApproved(a, elements, url, 'op-1')?.operatorId ?? null;
+  assert.equal(find([row('op-1', 'FYP4000'), row('op-2', 'COMP1011')]), 'op-2');
+  assert.equal(find([row('op-1', 'FYP4000')]), null);
+  assert.equal(find([row('op-1', 'COMP1011'), row('op-2', 'COMP1011')]), null, 'two that match: which one is not known');
+  assert.equal(find([row('op-1', 'COMP1011', { identity: 'x' })]), null);
+  // The extension's engine carries the step out on the new id.
+  const page = (elements) => obs({ url, elements });
+  assert.deepEqual(isApprovalStale(page(was), page([row('op-1', 'FYP4000'), row('op-2', 'COMP1011')]), click), { stale: false, reason: '', operatorId: 'op-2' });
+  // An app from before rows were sent cannot tell rows apart: only the id it named will do.
+  const { context, identity, ...older } = approved;
+  assert.equal(find([row('op-1', 'FYP4000'), row('op-2', 'COMP1011')], older), 'op-1');
+  assert.equal(find([row('op-2', 'COMP1011')], older), null);
 });
 
 test('the extension\'s engine drops an approval when the row, the address or the field changed', () => {

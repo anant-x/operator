@@ -13,7 +13,7 @@
 // Each action is checked afterwards and the answer says what changed (verified actions).
 import { pickFrames, frameSnapshot } from '../shared/frames.js';
 import { httpErrorSince } from '../shared/httpErrors.js';
-import { sameTarget } from '../shared/vendor/target.js';
+import { findApproved } from '../shared/vendor/target.js';
 import { wakeTab, answered } from '../shared/frozenTab.js';
 
 export const HOST_NAME = 'dev.anant_x.operator';
@@ -117,7 +117,7 @@ export function compactObservation(o, { maxText = 20000 } = {}) {
       text: e.text || undefined, label: e.label || undefined, placeholder: e.placeholder || undefined,
       name: e.name || undefined, value: e.redacted ? undefined : (e.value || undefined), sensitive: e.redacted || undefined,
       href: e.href || undefined, checked: e.checked || undefined, disabled: e.disabled || undefined,
-      options: e.options, focused: e.isFocused || undefined, in_modal: e.inModal || undefined, context: e.context || undefined,
+      options: e.options, focused: e.isFocused || undefined, in_modal: e.inModal || undefined, context: e.context || undefined, identity: e.identity || undefined,
     })),
     whatsapp: o.whatsapp?.isWhatsApp ? o.whatsapp : undefined,
   };
@@ -616,15 +616,16 @@ export class NativeBridge {
   }
 
   async #act(p, role) {
-    const action = p.action || {};
+    let action = p.action || {};
     if (!ACTIONS.has(action.type)) throw fail('bad_request', `Unknown action ${action.type}.`);
     const t = await this.#allowedTab(p.tab, role);
     return this.#locked(t.id, async () => {
       const before = await this.#observe(t.id);
       if (before.securityChallenge?.detected) throw fail('unverified', `${before.securityChallenge.type} on this page needs you.`);
-      const target = (before.elements || []).find((e) => e.operatorId === action.operatorId);
+      const target = p.approved ? findApproved(p.approved, before.elements, before.url, action.operatorId) : (before.elements || []).find((e) => e.operatorId === action.operatorId);
+      if (p.approved && !target) throw fail('stale_approval', 'The page changed after this was approved, so nothing was done. Observe the page and ask again.');
+      if (target && action.operatorId) action = { ...action, operatorId: target.operatorId }; // it may have moved
       if (['click', 'hover', 'right_click', 'type', 'select'].includes(action.type) && !target) throw fail('not_found', `Element ${action.operatorId} is not on the page any more. Observe the page again.`);
-      if (p.approved && !sameTarget(p.approved, target || (before.elements || []).find((e) => e.isFocused), before.url)) throw fail('stale_approval', 'The page changed after this was approved, so nothing was done. Observe the page and ask again.');
       if (action.type === 'type' && target?.redacted && role !== 'owner') throw fail('forbidden', 'Operator does not type into password, card or code fields. You can do that in Chrome.');
       const r = await this.c.tabs.sendMessage(t.id, { type: 'OPERATOR_CS_EXECUTE', action }, TOP);
       if (!r?.ok) throw fail('failed', r?.error || 'The action did not run.');

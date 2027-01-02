@@ -36,12 +36,14 @@ function row(code) {
   return r;
 }
 box.append(row('${WANTED}'));
-if (['rows', 'cards', 'recycled', 'still'].includes(mode)) box.append(row('AMA1120'));
+if (['rows', 'cards', 'recycled', 'still', 'banner'].includes(mode)) box.append(row('AMA1120'));
 const changes = {
   rows: () => box.prepend(row('FYP4000')),
   cards: () => box.prepend(row('FYP4000')),
   swapped: () => box.replaceChildren(row('FYP4000')),
   recycled: () => { const r = box.firstChild; r.firstChild.textContent = r.dataset.code = 'FYP4000'; r.nextSibling.firstChild.textContent = r.nextSibling.dataset.code = '${WANTED}'; },
+  banner: () => { const b = document.createElement('div'); b.innerHTML = '<button type="button">Dismiss</button> <a href="/news">News</a> Library closes early today'; document.body.prepend(b); },
+  fee: () => { box.firstChild.firstChild.textContent += ' late drop fee HK$500'; },
   address: () => { location.hash = '#/subject/FYP4000'; box.replaceChildren(row('FYP4000')); },
 };
 let done = !changes[mode];
@@ -145,8 +147,17 @@ for (const engine of ['app', 'extension']) {
       }
     });
 
-    for (const [mode, what] of [['rows', 'a row arrived above it'], ['cards', 'a card arrived above it, in plain divs'], ['swapped', 'another subject took its place, at the same address'],
-      ['recycled', 'the page reused the button for another subject'], ['address', 'the page moved to another subject']]) {
+    for (const [mode, what] of [['banner', 'a banner arrived on top and every id moved'], ['rows', 'a row arrived above it'], ['cards', 'a card arrived above it, in plain divs'], ['recycled', 'the page reused its button for another subject, and it moved to the next row']]) {
+      await t.test(`${what}: the approved subject is found again and dropped, without a second question`, async () => {
+        const r = await drop(mode, whileWaiting);
+        assert.deepEqual(r.dropped, [WANTED]);
+        assert.equal(r.asked.length, 1);
+        assert.match(r.asked[0].summary, /COMP1011/);
+        assert.equal(r.task.status, 'completed', JSON.stringify(r.task.error));
+      });
+    }
+
+    for (const [mode, what] of [['swapped', 'another subject took its place, at the same address'], ['address', 'the page moved to another subject'], ['fee', 'the row now names a fee']]) {
       await t.test(`${what}: nothing is dropped on that approval`, async () => {
         const r = await drop(mode, whileWaiting);
         assert.deepEqual(r.dropped, [], 'neither the approved subject nor the one now in its place');
@@ -158,9 +169,10 @@ for (const engine of ['app', 'extension']) {
     }
 
     if (engine === 'extension') await t.test('the step is planned again: the next approval names the same subject, and drops that one', async () => {
-      const r = await drop('rows', (n) => (n === 1 ? list.change().then(() => true) : true));
+      const r = await drop('fee', (n) => (n === 1 ? list.change().then(() => true) : true));
       assert.equal(r.asked.length, 2);
-      for (const a of r.asked) assert.match(a.summary, /next to "COMP1011"/);
+      assert.match(r.asked[0].summary, /next to "COMP1011"/);
+      assert.match(r.asked[1].summary, /next to "COMP1011 late drop fee HK\$500"/, 'the owner sees what changed');
       assert.deepEqual(r.dropped, [WANTED]);
       assert.equal(r.task.status, 'completed', JSON.stringify(r.task.error));
     });
