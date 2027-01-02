@@ -136,7 +136,8 @@ test('the same browser command from the desktop and from the side panel runs on 
   const approval = await until(async () => (await owner.call('approval.list', { status: 'pending' })).find((a) => a.task_id === id), { timeoutMs: 60000, message: 'the approval for the submit' })
     .catch(async (e) => assert.fail(`${e.message}: ${JSON.stringify(await get())}\n${JSON.stringify(log)}`));
   assert.match(approval.summary, /Submit answer/);
-  const waiting = await watch((x) => x.progress?.tab?.host === '127.0.0.1', 'the controlled tab to be shown');
+  // The approval exists a moment before the task is marked as waiting for it.
+  const waiting = await watch((x) => taskStatus(x).label === 'Needs you' && x.progress?.tab?.host === '127.0.0.1', 'the task to say it needs the owner, with the tab it controls');
   assert.match(waiting.progress.tab.title, /Courses/);
   const appAgent = (await agentsInChrome()).find((a) => a.coreTaskId === id);
   assert.equal(appAgent.origin, 'operator');
