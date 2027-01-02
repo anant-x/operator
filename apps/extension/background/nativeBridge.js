@@ -12,6 +12,9 @@
 //   * typing into password, card and code fields is the owner's alone.
 // Each action is checked afterwards and the answer says what changed (verified actions).
 import { pickFrames, frameSnapshot } from '../shared/frames.js';
+import { httpErrorSince } from '../shared/httpErrors.js';
+import { findApproved } from '../shared/vendor/target.js';
+import { wakeTab, answered } from '../shared/frozenTab.js';
 
 export const HOST_NAME = 'dev.anant_x.operator';
 export const PROTOCOL = 2;
@@ -114,7 +117,7 @@ export function compactObservation(o, { maxText = 20000 } = {}) {
       text: e.text || undefined, label: e.label || undefined, placeholder: e.placeholder || undefined,
       name: e.name || undefined, value: e.redacted ? undefined : (e.value || undefined), sensitive: e.redacted || undefined,
       href: e.href || undefined, checked: e.checked || undefined, disabled: e.disabled || undefined,
-      options: e.options, focused: e.isFocused || undefined, in_modal: e.inModal || undefined,
+      options: e.options, focused: e.isFocused || undefined, in_modal: e.inModal || undefined, context: e.context || undefined, identity: e.identity || undefined,
     })),
     whatsapp: o.whatsapp?.isWhatsApp ? o.whatsapp : undefined,
   };
@@ -135,6 +138,8 @@ export function verifyAction(action, before, after, expect = {}) {
     text_changed: digest(String(before?.visibleText || '')) !== digest(String(after?.visibleText || '')),
     url: after?.url, title: after?.title,
   };
+  const httpError = httpErrorSince(before, after);
+  if (httpError) evidence.http_error = httpError;
   let verified;
   if (action.type === 'type') {
     const want = String(action.text ?? '');
@@ -394,22 +399,26 @@ export class NativeBridge {
   // ---- what the bridge may touch ----
 
   async sites() { return (await this.c.storage.local.get(SITES_KEY))[SITES_KEY] || {}; }
+  // Read-modify-write of the allowed sites, one at a time: two changes at once must not undo each
+  // other (a site just removed would come back, or one just allowed would be lost).
+  #sitesChain = Promise.resolve();
+  #updateSites(fn) {
+    const next = this.#sitesChain.then(async () => { const s = await this.sites(); fn(s); await this.c.storage.local.set({ [SITES_KEY]: s }); return s; });
+    this.#sitesChain = next.catch(() => {});
+    return next;
+  }
   async grant(url, { subdomains = false, by = 'owner' } = {}) {
     const o = originOf(url);
     if (!o) throw fail('bad_request', 'Only http and https sites can be allowed.');
-    const s = await this.sites();
-    s[o] = { granted_at: Date.now(), by, subdomains: Boolean(subdomains) };
-    await this.c.storage.local.set({ [SITES_KEY]: s });
+    const s = await this.#updateSites((x) => { x[o] = { granted_at: Date.now(), by, subdomains: Boolean(subdomains) }; });
     this.event('site.allowed', { origin: o });
     try { this.onSiteAllowed?.(o); } catch { /* a listener never breaks a grant */ }
     return { origin: o, sites: s };
   }
   async revoke(url) {
     const o = originOf(url) || String(url);
-    const s = await this.sites();
-    const had = Boolean(s[o]);
-    delete s[o];
-    await this.c.storage.local.set({ [SITES_KEY]: s });
+    let had = false;
+    const s = await this.#updateSites((x) => { had = Boolean(x[o]); delete x[o]; });
     if (had) this.event('site.removed', { origin: o });
     return { origin: o, removed: had, sites: s };
   }
@@ -503,7 +512,7 @@ export class NativeBridge {
         if (g && g.windowId === windowId) { await this.c.tabs.group({ tabIds: [tabId], groupId: this.group }); return; }
       }
       this.group = await this.c.tabs.group({ tabIds: [tabId], createProperties: { windowId } });
-      await this.c.tabGroups.update(this.group, { title: 'Operator', color: 'grey', collapsed: true });
+      await this.c.tabGroups.update(this.group, { title: 'Operator', color: 'grey', collapsed: false }); // Chrome freezes the tabs of a collapsed group
     } catch { /* tab groups are a convenience */ }
   }
 
@@ -552,19 +561,20 @@ export class NativeBridge {
   }
 
   async #ensureScripts(tabId) {
-    try { const ping = await this.c.tabs.sendMessage(tabId, { type: 'OPERATOR_CS_PING' }, TOP); if (ping?.ok) return; } catch { /* not injected */ }
-    await this.c.scripting.executeScript({ target: { tabId, frameIds: [0] }, files: SCRIPTS });
+    await wakeTab(this.c, tabId);
+    try { const ping = await answered(this.c.tabs.sendMessage(tabId, { type: 'OPERATOR_CS_PING' }, TOP)); if (ping?.ok) return; } catch (e) { if (e.code) throw e; /* not injected */ }
+    await answered(this.c.scripting.executeScript({ target: { tabId, frameIds: [0] }, files: SCRIPTS }));
   }
 
   async #observe(tabId) {
     for (let i = 0; ; i++) {
       try {
         await this.#ensureScripts(tabId);
-        const r = await this.c.tabs.sendMessage(tabId, { type: 'OPERATOR_CS_OBSERVE' }, TOP);
+        const r = await answered(this.c.tabs.sendMessage(tabId, { type: 'OPERATOR_CS_OBSERVE' }, TOP));
         if (r?.ok) return r.observation;
         throw fail('failed', r?.error || 'Could not read the page.');
       } catch (e) {
-        if (i >= 2) throw fail(e.code || 'failed', `Could not read the page: ${e.message}`);
+        if (i >= 2 || e.code === 'tab_frozen' || e.code === 'tab_unresponsive') throw fail(e.code || 'failed', `Could not read the page: ${e.message}`);
         await this.#complete(tabId, 5000);
         await sleep(300);
       }
@@ -572,13 +582,13 @@ export class NativeBridge {
   }
 
   async #frames(tabId) {
-    try { return pickFrames(await this.c.scripting.executeScript({ target: { tabId, allFrames: true }, func: frameSnapshot })); } catch { return []; }
+    try { return pickFrames(await answered(this.c.scripting.executeScript({ target: { tabId, allFrames: true }, func: frameSnapshot }))); } catch { return []; }
   }
 
   async #read(p, role) {
     const t = await this.#allowedTab(p.tab, role);
     await this.#ensureScripts(t.id);
-    const r = await this.c.tabs.sendMessage(t.id, { type: 'OPERATOR_CS_EXECUTE', action: { type: 'extract', amount: Number(p.offset) || 0 } }, TOP);
+    const r = await answered(this.c.tabs.sendMessage(t.id, { type: 'OPERATOR_CS_EXECUTE', action: { type: 'extract', amount: Number(p.offset) || 0 } }, TOP));
     if (!r?.ok) throw fail('failed', r?.error || 'Could not read the page.');
     return { tab: t.id, ...r.extracted };
   }
@@ -606,13 +616,15 @@ export class NativeBridge {
   }
 
   async #act(p, role) {
-    const action = p.action || {};
+    let action = p.action || {};
     if (!ACTIONS.has(action.type)) throw fail('bad_request', `Unknown action ${action.type}.`);
     const t = await this.#allowedTab(p.tab, role);
     return this.#locked(t.id, async () => {
       const before = await this.#observe(t.id);
       if (before.securityChallenge?.detected) throw fail('unverified', `${before.securityChallenge.type} on this page needs you.`);
-      const target = (before.elements || []).find((e) => e.operatorId === action.operatorId);
+      const target = p.approved ? findApproved(p.approved, before.elements, before.url, action.operatorId) : (before.elements || []).find((e) => e.operatorId === action.operatorId);
+      if (p.approved && !target) throw fail('stale_approval', 'The page changed after this was approved, so nothing was done. Observe the page and ask again.');
+      if (target && action.operatorId) action = { ...action, operatorId: target.operatorId }; // it may have moved
       if (['click', 'hover', 'right_click', 'type', 'select'].includes(action.type) && !target) throw fail('not_found', `Element ${action.operatorId} is not on the page any more. Observe the page again.`);
       if (action.type === 'type' && target?.redacted && role !== 'owner') throw fail('forbidden', 'Operator does not type into password, card or code fields. You can do that in Chrome.');
       const r = await this.c.tabs.sendMessage(t.id, { type: 'OPERATOR_CS_EXECUTE', action }, TOP);

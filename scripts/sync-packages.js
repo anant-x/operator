@@ -13,5 +13,6 @@ copy('packages/agent-sdk/taskGraph.js', 'taskGraph.js', (s) => s.replace("'../co
 // app and the extension, so the same command routes, asks and retries the same way in both.
 copy('packages/routing/intent.js', 'intent.js');
 copy('packages/routing/consequence.js', 'consequence.js');
+copy('packages/routing/target.js', 'target.js');
 copy('packages/providers/errors.js', 'providerErrors.js');
 console.log('synced packages into apps/extension/shared/vendor');

@@ -1,6 +1,7 @@
 // @ts-check
 import { TASK_STATUS } from '../shared/types.js';
 import { AgentRunner } from './agentLoop.js';
+import { nextTo } from '../shared/vendor/target.js';
 
 const OCCUPYING = new Set([
   TASK_STATUS.RUNNING,
@@ -633,7 +634,8 @@ export class AgentPool {
           startedAt: t.startedAt,
           finishedAt: t.finishedAt,
           focused: a.id === this.focusId,
-          pendingApproval: t.pendingApproval ? { reason: t.pendingApproval.reason, action: t.pendingApproval.action || null, authority: t.pendingApproval.authority || 'extension' } : null,
+          pendingApproval: t.pendingApproval ? { reason: t.pendingApproval.reason, action: t.pendingApproval.action || null, authority: t.pendingApproval.authority || 'extension',
+            target: t.pendingApproval.targetElement ? `"${t.pendingApproval.targetElement.label || t.pendingApproval.targetElement.text || 'an element with no label'}"${nextTo(t.pendingApproval.targetElement)}` : '' } : null,
           pendingQuestion: t.pendingQuestion || null,
           finalAnswer: t.finalAnswer ? String(t.finalAnswer).slice(0, 600) : '',
           error: t.error || '',

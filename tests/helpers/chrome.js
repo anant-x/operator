@@ -38,14 +38,14 @@ export function testSite() {
       res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Length': PDF.length, 'Content-Disposition': 'attachment; filename="report.pdf"' });
       return res.end(PDF);
     }
-    if (u.pathname.startsWith('/page/')) return html({ title: `Page ${u.pathname.slice(6)}`, html: `<h1>Page ${u.pathname.slice(6)}</h1><button onclick="this.textContent='Done ${u.pathname.slice(6)}'">Go</button>` });
+    if (u.pathname.startsWith('/page/')) return html({ title: `Page ${u.pathname.slice(6)}`, html: `<h1>Page ${u.pathname.slice(6)}</h1><button onclick="this.textContent='Done ${u.pathname.slice(6)}'">Show more</button>` });
     res.writeHead(404); res.end();
   });
   return { server, submitted };
 }
 
 /** Starts Chromium the way a person's Chrome runs: its own profile folder, the unpacked extension. */
-export async function startChromium({ udd, extDir, downloads, url = 'about:blank' }) {
+export async function startChromium({ udd, extDir, downloads, url = 'about:blank', headless = true, extraArgs = [] }) {
   mkdirSync(join(udd, 'Default'), { recursive: true });
   // Developer mode is on, as in the owner's Chrome (loading the unpacked extension needs it); with it
   // off, Chrome turns the unpacked extension off at its next reload (DISABLE_UNSUPPORTED_DEVELOPER_EXTENSION).
@@ -56,12 +56,15 @@ export async function startChromium({ udd, extDir, downloads, url = 'about:blank
   if (!existsSync(prefsFile)) writeFileSync(prefsFile, JSON.stringify({ download: { default_directory: downloads, prompt_for_download: false }, profile: { exit_type: 'Normal' }, extensions: { ui: { developer_mode: true } } }));
   rmSync(join(udd, 'DevToolsActivePort'), { force: true }); // the previous launch's port, if any
   const bin = process.env.OPERATOR_CHROMIUM || chromium.executablePath();
-  const args = ['--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-gpu', `--user-data-dir=${udd}`,
+  const args = [...(headless ? ['--headless=new'] : []), ...extraArgs, '--no-first-run', '--no-default-browser-check', '--disable-gpu', `--user-data-dir=${udd}`,
     `--disable-extensions-except=${extDir}`, `--load-extension=${extDir}`, '--remote-debugging-port=0', url];
   // As Playwright's own launch does: Linux CI runners (Ubuntu 24.04) block the user namespaces
   // Chromium's sandbox needs, and Playwright's Chromium has no setuid helper, so it would abort.
   if (process.platform === 'linux' || process.getuid?.() === 0) args.unshift('--no-sandbox');
-  const child = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+  // Google Chrome itself (unlike Chromium) ignores --load-extension; it loads one over the DevTools pipe.
+  const branded = /Google Chrome$/.test(bin);
+  if (branded) args.splice(0, args.length, '--remote-debugging-pipe', '--enable-unsafe-extension-debugging', ...args.filter((x) => !/^--(load-extension|disable-extensions-except)=/.test(x)));
+  const child = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe', ...(branded ? ['pipe', 'pipe'] : [])] });
   let err = '', fatal = '';
   let all = '';
   child.stderr.on('data', (d) => {
@@ -92,12 +95,33 @@ export async function startChromium({ udd, extDir, downloads, url = 'about:blank
   try {
     api.developerMode = await turnOnDeveloperMode(udd, () => child.exitCode !== null);
     if (!api.developerMode.before) console.log(`# Chrome reported Developer mode off at launch (${process.platform}); switched it on in chrome://extensions: ${JSON.stringify(api.developerMode)}`);
+    if (branded) await loadUnpacked(child, extDir);
   } catch (e) { api.developerMode = { error: e.message }; } // the caller's wait for the bridge reports it, with diagnose()
   return api;
 }
 
+/** Loads the unpacked extension into Google Chrome over its DevTools pipe. */
+function loadUnpacked(child, path) {
+  const [, , , input, output] = child.stdio;
+  return new Promise((res, rej) => {
+    const timer = setTimeout(() => rej(Error('Chrome did not load the extension')), 20000);
+    let text = '';
+    output.on('data', (d) => {
+      text += d;
+      for (let i; (i = text.indexOf('\0')) >= 0; text = text.slice(i + 1)) {
+        const m = JSON.parse(text.slice(0, i));
+        if (m.id !== 1) continue;
+        clearTimeout(timer);
+        if (m.error) rej(Error(m.error.message)); else res(m.result.id);
+      }
+    });
+    input.on('error', () => {}); // Chrome closed
+    input.write(JSON.stringify({ id: 1, method: 'Extensions.loadUnpacked', params: { path } }) + '\0');
+  });
+}
+
 /** One DevTools session over the port Chrome opened for this launch; commands answered by id. */
-async function devtools(udd, gone, timeoutMs = 30000) {
+export async function devtools(udd, gone, timeoutMs = 30000) {
   const file = join(udd, 'DevToolsActivePort'), end = Date.now() + timeoutMs;
   let text = '';
   while (!(text = existsSync(file) ? readFileSync(file, 'utf8') : '').includes('\n')) {
@@ -109,15 +133,17 @@ async function devtools(udd, gone, timeoutMs = 30000) {
   await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(Error('DevTools refused the connection')); });
   let id = 0;
   const waiting = new Map();
+  const listeners = [];
   ws.onmessage = (m) => {
     const x = JSON.parse(m.data), w = waiting.get(x.id);
+    if (x.method) for (const f of listeners) f(x);
     if (w) { waiting.delete(x.id); if (x.error) w.rej(Error(x.error.message)); else w.res(x.result); }
   };
   const send = (method, params = {}, sessionId) => new Promise((res, rej) => {
     const n = ++id; waiting.set(n, { res, rej });
     ws.send(JSON.stringify({ id: n, method, params, ...(sessionId && { sessionId }) }));
   });
-  return { send, close: () => ws.close() };
+  return { send, on: (f) => listeners.push(f), close: () => ws.close() };
 }
 
 /**
@@ -177,8 +203,8 @@ export async function connectedChrome({ version = '17.1.0' } = {}) {
     site: `http://127.0.0.1:${port}`, other: `http://localhost:${port}`,
     get browser() { return browser; },
     async connect() { return connector.connect({ open: false }); },
-    async launch() {
-      browser = await startChromium({ udd, extDir: env.OPERATOR_CHROME_EXTENSION_DIR, downloads });
+    async launch({ url = undefined } = {}) {
+      browser = await startChromium({ udd, extDir: env.OPERATOR_CHROME_EXTENSION_DIR, downloads, url });
       return until(async () => (await owner.call('endpoint.list').catch(() => [])).find((e) => e.name === 'chrome'), { timeoutMs: 30000, message: 'Chrome to connect' })
         .catch(async (e) => { throw Error(`${e.message}\n${await api.diagnose()}`); });
     },

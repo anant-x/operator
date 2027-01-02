@@ -67,6 +67,15 @@ test('the bridge refuses before it touches the browser', async () => {
   assert.equal((await b.handle('sites.grant', { origin: 'https://x.test/path' }, { role: 'owner' })).origin, 'https://x.test');
 });
 
+test('sites allowed and removed at the same moment are all kept, and a removed site stays removed', async () => {
+  const store = { operator_bridge_sites: { 'https://old.test': { by: 'owner' } } };
+  const copy = (v) => (v === undefined ? v : structuredClone(v)); // chrome.storage hands out copies
+  const chrome = { storage: { local: { get: async (k) => ({ [k]: copy(store[k]) }), set: async (o) => { Object.assign(store, copy(o)); } } }, runtime: { getManifest: () => ({ version: '18.1.0' }) }, tabs: {} };
+  const b = new NativeBridge({ chrome, log: () => {} });
+  await Promise.all([b.revoke('https://old.test'), b.grant('https://a.test'), b.grant('https://b.test'), b.grant('https://c.test')]);
+  assert.deepEqual(Object.keys(await b.sites()).sort(), ['https://a.test', 'https://b.test', 'https://c.test']);
+});
+
 test('the app names the browser, not the placeholder brand Chrome adds', () => {
   assert.equal(browserName([{ brand: 'Google Chrome', version: '140' }, { brand: 'Chromium', version: '140' }, { brand: 'Not=A?Brand', version: '24' }]), 'Google Chrome 140');
   assert.equal(browserName([{ brand: 'Not.A/Brand', version: '24' }, { brand: 'Chromium', version: '158' }]), 'Chromium 158');

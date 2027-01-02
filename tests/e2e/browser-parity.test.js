@@ -136,7 +136,8 @@ test('the same browser command from the desktop and from the side panel runs on 
   const approval = await until(async () => (await owner.call('approval.list', { status: 'pending' })).find((a) => a.task_id === id), { timeoutMs: 60000, message: 'the approval for the submit' })
     .catch(async (e) => assert.fail(`${e.message}: ${JSON.stringify(await get())}\n${JSON.stringify(log)}`));
   assert.match(approval.summary, /Submit answer/);
-  const waiting = await watch((x) => x.progress?.tab?.host === '127.0.0.1', 'the controlled tab to be shown');
+  // The approval exists a moment before the task is marked as waiting for it.
+  const waiting = await watch((x) => taskStatus(x).label === 'Needs you' && x.progress?.tab?.host === '127.0.0.1', 'the task to say it needs the owner, with the tab it controls');
   assert.match(waiting.progress.tab.title, /Courses/);
   const appAgent = (await agentsInChrome()).find((a) => a.coreTaskId === id);
   assert.equal(appAgent.origin, 'operator');
@@ -186,7 +187,11 @@ test('the same browser command from the desktop and from the side panel runs on 
   // ---- Parity ----
   // The steps each run carried out, from the extension's own history. (The app's run planned its
   // first navigation twice: the first was refused, before the tab moved, until the site was allowed.)
-  const history = await panel.evaluate(async () => (await chrome.storage.local.get('operator_task_history')).operator_task_history || []);
+  // A task is marked completed just before its record is written, so both records are waited for.
+  const history = await until(async () => {
+    const all = await panel.evaluate(async () => (await chrome.storage.local.get('operator_task_history')).operator_task_history || []);
+    return all.filter((x) => x.goal === command).length >= 2 && all;
+  }, { timeoutMs: 10000, message: 'both tasks to be in the history' });
   const ran = (origin) => history.filter((x) => x.goal === command && (x.origin || 'extension') === origin).map((x) => x.activity.map((st) => st.type));
   assert.deepEqual(ran('operator'), [['navigate', 'type', 'click', 'done']], JSON.stringify(log));
   assert.deepEqual(ran('extension'), ran('operator'), 'the same steps from both interfaces');

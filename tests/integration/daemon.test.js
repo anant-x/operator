@@ -99,7 +99,9 @@ test('a task delegates a dependency graph, waits without holding the input, and 
   const researcher = await new Worker(c2, {
     name: 'researcher', kinds: ['research'], capacity: 2, handler: async (ctx) => {
       if (ctx.task.goal === 'find flights') {
-        // While the planner waits it must not hold the mouse and keyboard.
+        // While the planner waits it must not hold the mouse and keyboard. This task can start
+        // before the planner has begun to wait.
+        await until(async () => (await c2.call('task.get', { id: ctx.task.parent_id })).status === 'waiting', { timeoutMs: 5000, message: 'the planner to wait' });
         const probe = await c2.call('lock.acquire', { resource: 'input:physical', holder: 'probe', ttl_ms: 1000 });
         lockFreeWhileWaiting = probe.acquired;
         await c2.call('lock.release', { resource: 'input:physical', holder: 'probe' });

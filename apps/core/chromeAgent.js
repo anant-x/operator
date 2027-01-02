@@ -41,7 +41,8 @@ export const CHROME_NOTE = `You work in the owner's own Google Chrome, in backgr
 
 // What the harness treats as consequential is shared with the extension's engine.
 export { inferConsequence, RANK } from '../../packages/routing/consequence.js';
-import { inferConsequence, RANK } from '../../packages/routing/consequence.js';
+import { inferConsequence, isUnknownButton, RANK } from '../../packages/routing/consequence.js';
+import { approvedTarget, lookAlikes, nextTo } from '../../packages/routing/target.js';
 
 const hostOf = (u) => { try { return new URL(u).hostname; } catch { return ''; } };
 const sha = (s) => createHash('sha256').update(String(s)).digest('hex').slice(0, 24);
@@ -54,10 +55,11 @@ async function fileSha256(path) {
 /** The page as the model reads it. */
 export function describePage(o, { maxText = 6000 } = {}) {
   if (!o) return 'The page could not be read.';
+  const alike = lookAlikes(o.elements);
   const lines = (o.elements || []).slice(0, 150).map((e) => {
     const name = [e.label, e.text && e.text !== e.label ? e.text : '', e.placeholder ? `placeholder "${e.placeholder}"` : ''].filter(Boolean).join(' – ').slice(0, 100);
     const extra = [e.type && e.tag === 'input' ? e.type : '', e.value ? `value "${String(e.value).slice(0, 40)}"` : '', e.sensitive ? 'sensitive' : '', e.checked ? 'checked' : '', e.disabled ? 'disabled' : '', e.href ? `→ ${String(e.href).slice(0, 80)}` : ''].filter(Boolean).join(', ');
-    return `[${e.id}] ${e.role || e.tag}${name ? ` "${name}"` : ''}${extra ? ` (${extra})` : ''}`;
+    return `[${e.id}] ${e.role || e.tag}${name ? ` "${name}"` : ''}${alike.has(e) ? nextTo(e, 80) : ''}${extra ? ` (${extra})` : ''}`;
   });
   return [
     `${o.title || '(no title)'} — ${o.url}`,
@@ -194,28 +196,42 @@ export class ChromeAgent extends ToolAgent {
     const type = String(i.type);
     const needsElement = ['click', 'type', 'select', 'hover'].includes(type) || (type === 'press_key' && (i.element || i.target));
     const { el, page } = needsElement || i.element || i.target ? await this.element(tab, i) : { el: null, page: this.pages.get(tab) || await this.observe(tab) };
+    // A key press without an element goes to whatever has the focus: that is what it may submit.
+    const focused = type === 'press_key' && !el ? (await this.observe(tab)).elements.find((e) => e.focused) || null : null;
+    const target = el || focused;
     if (needsElement && !el) throw Error(`There is no element ${i.element || `"${i.target}"`} in tab ${tab} now. Observe the page again.`);
     if (type === 'type' && el?.sensitive) throw Error('Operator does not type into password, card or code fields. Ask the owner to do that in Chrome.');
-    const inferred = inferConsequence(type, el || {}, { url: page?.url, pressEnter: Boolean(i.press_enter) });
+    const inferred = inferConsequence(type, target || {}, { url: page?.url, pressEnter: Boolean(i.press_enter), key: i.key });
     const declared = RANK[i.consequence] != null ? i.consequence : 'none';
     const consequence = RANK[declared] > RANK[inferred] ? declared : inferred;
     if (consequence !== 'none' && this.openUncertain.length) {
       throw Error(`First settle the interrupted action(s) with reconcile_action: ${this.openUncertain.map((u) => `${u.id} (${u.intent?.describe || u.kind})`).join('; ')}`);
     }
-    const label = (el?.label || el?.text || el?.name || el?.placeholder || type).slice(0, 80);
+    const label = (target?.label || target?.text || target?.name || target?.placeholder || (type === 'click' ? 'a button with no label' : type)).slice(0, 80);
     const host = hostOf(page?.url);
-    const describe = `${type === 'type' ? `Type "${String(i.text || '').slice(0, 80)}" into` : type === 'press_key' ? `Press ${i.key || 'Enter'} in` : `${type[0].toUpperCase()}${type.slice(1)}`} "${label}" on ${host}`;
+    const describe = `${type === 'type' ? `Type "${String(i.text || '').slice(0, 80)}" into` : type === 'press_key' ? `Press ${i.key || 'Enter'} in` : `${type[0].toUpperCase()}${type.slice(1)}`} "${label}"${target ? nextTo(target) : ''} on ${host}`;
     await this.lockTab(tab);
     if (consequence !== 'none') {
-      await this.authorize({ category: consequence, summary: `${describe}${type === 'press_key' || i.press_enter ? ` (${String(el?.value || i.text || '').slice(0, 200)})` : ''}`.slice(0, 500), domain: host });
+      const why = declared === 'none' && type === 'click' && isUnknownButton(target || {}) ? '. Operator does not know what this button does' : '';
+      await this.authorize({ category: consequence, summary: `${describe}${type === 'press_key' || i.press_enter ? ` (${String(el?.value || i.text || '').slice(0, 200)})` : ''}${why}`.slice(0, 500), domain: host });
     }
     const action = { type, operatorId: el?.id, text: i.text, value: i.value, key: i.key || (type === 'press_key' ? 'Enter' : undefined), direction: i.direction, pressEnter: Boolean(i.press_enter) };
     const expect = i.expect_text ? { text: String(i.expect_text) } : {};
-    // A send is one real-world effect: the same message to the same place is not sent twice.
-    const key = consequence === 'none' ? `${ctx.id}:chrome:${this.run_id}:${++this.n}` : `${ctx.id}:chrome:${consequence}:${host}:${sha([page?.url, label, i.text, el?.value, i.key].join('|'))}`;
+    // A send is one real-world effect: the same message to the same place is not sent twice. The same
+    // button in another row is another place.
+    const key = consequence === 'none' ? `${ctx.id}:chrome:${this.run_id}:${++this.n}` : `${ctx.id}:chrome:${consequence}:${host}:${sha([page?.url, label, i.text, el?.value, i.key, ...(target && lookAlikes(page.elements).has(target) ? [target.context] : [])].join('|'))}`;
     const done = await ctx.act(`chrome.${type}`, { describe, tab, url: page?.url, element: label, text: String(i.text || '').slice(0, 500), consequence },
-      async () => {
-        const r = await this.call('page.act', { tab, action, expect, settle_ms: 500 });
+      async (journaled) => {
+        // What the owner approved is this element on this page: Chrome checks it is still the one before acting.
+        const approved = consequence !== 'none' && target ? approvedTarget(target, page?.url, type) : undefined;
+        const r = await this.call('page.act', { tab, action, expect, approved, settle_ms: 500 });
+        if (consequence !== 'none' && r.evidence?.http_error) {
+          // Not done, even though the page changed to say so; and not surely undone, so it is settled
+          // before anything like it is tried again (a blind retry could submit twice).
+          if (r.observation) this.pages.set(tab, r.observation); else this.pages.delete(tab);
+          if (journaled?.id && !this.uncertain.some((u) => u.id === journaled.id)) this.uncertain.push({ ...journaled });
+          throw Object.assign(Error(`The server answered with an error (${r.evidence.http_error}), so this is not done. It may or may not have been saved: check before trying again.`), { uncertain: true });
+        }
         return { verified: r.verified, evidence: r.evidence, message: r.message, value: r.value, observation: r.observation };
       },
       { key, consequential: consequence !== 'none', verify: (r) => ({ verified: r.verified, evidence: JSON.stringify(r.evidence).slice(0, 1000) }) });
