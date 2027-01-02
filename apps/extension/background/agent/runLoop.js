@@ -658,7 +658,7 @@ export class LoopMethods {
         reason: safety.requiresApproval ? safety.reason : `This ${action.type} may ${consequence === 'send' ? 'send or submit something' : `${consequence === 'delete' ? 'delete something' : consequence === 'account' ? 'change account security' : 'spend money'}`}.`,
         riskLevel: safety.requiresApproval ? safety.riskLevel : (consequence === 'send' ? 'medium' : 'high'),
         targetElement: targetElement
-          ? { operatorId: targetElement.operatorId, tag: targetElement.tag, text: targetElement.text, label: targetElement.label }
+          ? { operatorId: targetElement.operatorId, tag: targetElement.tag, text: targetElement.text, label: targetElement.label, context: targetElement.context || '' }
           : null,
       };
       await this._appendLog(task, 'warn', `Approval required (${safety.riskLevel}): ${safety.reason}`);

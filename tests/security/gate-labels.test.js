@@ -2,8 +2,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { inferConsequence, isUnknownButton } from '../../packages/routing/consequence.js';
-import { evaluateActionPolicy } from '../../apps/extension/shared/policy/policyEngine.js';
-import { verifyAction, sameTarget } from '../../apps/extension/background/nativeBridge.js';
+import { evaluateActionPolicy, isApprovalStale } from '../../apps/extension/shared/policy/policyEngine.js';
+import { verifyAction } from '../../apps/extension/background/nativeBridge.js';
+import { httpErrorSince } from '../../apps/extension/shared/httpErrors.js';
+import { buildCompactUserPrompt } from '../../apps/extension/background/apiClient.js';
+import { describePage } from '../../apps/core/chromeAgent.js';
+import { approvedTarget, nextTo, sameTarget } from '../../packages/routing/target.js';
 import { verifyOutcome } from '../../apps/extension/background/intelligence/outcomeVerifier.js';
 import { DEFAULT_SETTINGS } from '../../apps/extension/shared/types.js';
 import { MOODLE, WRITTEN } from '../fixtures/button-labels.js';
@@ -79,12 +83,68 @@ test('a submit the server refused is never confirmed, in either engine', () => {
   assert.equal(verifyOutcome(click, obs(next), { ...after, ...next }, { ok: true }).outcomeVerified, true);
 });
 
-test('an approval holds for the element and page that were approved, not for its id', () => {
-  const approved = { url: 'https://portal.example/#a', tag: 'button', type: 'button', text: 'Submit form' };
-  assert.equal(sameTarget(approved, button('Submit form'), 'https://portal.example/'), true);
-  assert.equal(sameTarget(approved, button('Drop all subjects'), 'https://portal.example/'), false);
-  assert.equal(sameTarget(approved, button('Submit form'), 'https://portal.example/other'), false);
-  assert.equal(sameTarget(approved, undefined, 'https://portal.example/'), false);
+test('a failed tracker is not the submit; a failure that may be the submit counts, whatever else went through', () => {
+  const since = (httpErrors, httpOks) => httpErrorSince(obs(), obs({ httpErrors, httpOks }));
+  const beacon = { status: 403, path: '/telemetry/beacon', at: 1300 }, saved = { status: 200, path: '/api/change', at: 1200 };
+  assert.equal(since([beacon], [saved]), '');
+  assert.match(since([beacon], []), /403/, 'all there was: it may have been the submit');
+  assert.match(since([beacon], [{ ...saved, at: 900 }]), /403/, 'what went through came before the click');
+  assert.match(since([beacon], [{ status: 200, path: '/analytics', at: 1200 }]), /403/, 'only another tracker went through');
+  assert.match(since([beacon, { status: 500, path: '/api/change', at: 1250 }], [saved]), /500/);
+  for (const path of ['/api/events', '/metricsystem/save', '/orders/collect']) assert.match(since([{ status: 500, path, at: 1300 }], [saved]), /500/, `${path} is not known to be a tracker`);
+});
+
+test('an approval holds for the element, its row and the page that were approved, not for its id', () => {
+  const url = 'https://portal.example/list', row = (context, o = {}) => ({ operatorId: 'op-1', tag: 'button', type: 'button', text: 'Drop', context, ...o });
+  const approved = approvedTarget(row('COMP1011 Drop'), url, 'click');
+  assert.equal(sameTarget(approved, row('COMP1011 Drop'), url), true);
+  assert.equal(sameTarget(approved, row('FYP4000 Drop'), url), false);
+  assert.equal(sameTarget(approved, row(''), url), false);
+  assert.equal(sameTarget(approved, row('COMP1011 Drop', { text: 'Drop all' }), url), false);
+  for (const other of ['https://portal.example/other', `${url}#/subject/FYP4000`, `${url}?id=2`]) assert.equal(sameTarget(approved, row('COMP1011 Drop'), other), false, other);
+  assert.equal(sameTarget(approved, undefined, url), false);
+  // Enter sends what the field holds.
+  const box = { tag: 'textarea', label: 'Message', value: 'See you at 7' };
+  assert.equal(sameTarget(approvedTarget(box, url, 'press_key'), { ...box, value: 'Send me money' }, url), false);
+  assert.equal(sameTarget(approvedTarget(box, url, 'click'), { ...box, value: 'typed meanwhile' }, url), true);
+  // An app from before rows were sent still works with a newer extension.
+  const { context, ...older } = approved;
+  assert.equal(sameTarget(older, row('COMP1011 Drop'), url), true);
+});
+
+test('the extension\'s engine drops an approval when the row, the address or the field changed', () => {
+  const page = (context, o = {}) => obs({ elements: [{ ...button('Drop'), context, isFocused: true }], ...o });
+  const stale = (a, b, action = click) => isApprovalStale(a, b, action).stale;
+  assert.equal(stale(page('COMP1011 Drop'), page('COMP1011 Drop')), false);
+  assert.equal(stale(page('COMP1011 Drop'), page('FYP4000 Drop')), true);
+  assert.equal(stale(page('COMP1011 Drop'), page('COMP1011 Drop', { url: 'https://portal.example/other' })), true);
+  assert.equal(stale(page('COMP1011 Drop'), page('COMP1011 Drop', { elements: [] })), true);
+  const enter = { type: 'press_key', key: 'Enter' };
+  assert.equal(stale(page('a'), page('a'), enter), false);
+  assert.equal(stale(page('a'), page('b'), enter), true, 'the focus moved on');
+  assert.equal(stale(obs({ elements: [] }), obs({ elements: [] }), enter), false);
+  // Going somewhere does not depend on the page it starts from.
+  assert.equal(stale(page('a'), page('b', { url: 'https://portal.example/other' }), { type: 'navigate', url: 'https://portal.example/x' }), false);
+});
+
+test('the approval names the row, once, without its own label', () => {
+  assert.equal(nextTo({ text: 'Drop', label: 'Drop', context: 'COMP1011 Programming Drop' }), ' next to "COMP1011 Programming"');
+  assert.equal(nextTo({ text: 'Drop', context: 'Room #12 Drop' }), ' next to "Room #12"');
+  assert.equal(nextTo({ text: 'Save', context: '' }), '');
+  assert.equal(nextTo({ text: 'Save', context: 'Save' }), '');
+  assert.ok(nextTo({ text: 'Save', context: `${'x '.repeat(150)}… #ab12` }).length < 125);
+});
+
+test('a model can tell the rows of a list apart, and controls that are alone are not described twice', () => {
+  const o = { url: 'https://portal.example/', elements: [['e1', 'COMP1011 Drop'], ['e2', 'AMA1120 Drop']].map(([id, context]) => ({ id, operatorId: id, tag: 'button', type: 'button', text: 'Drop', context })) };
+  o.elements.push({ id: 'e3', operatorId: 'e3', tag: 'button', type: 'button', text: 'Help', context: 'Questions? Help' });
+  const page = describePage(o);
+  assert.match(page, /\[e1\] button "Drop" next to "COMP1011"/);
+  assert.match(page, /\[e2\] button "Drop" next to "AMA1120"/);
+  assert.match(page, /\[e3\] button "Help"(\n|$)/);
+  const sent = buildCompactUserPrompt({ goal: 'drop one', observation: o });
+  assert.match(sent, /next to \\"AMA1120\\"/);
+  assert.doesNotMatch(sent, /Questions\?/);
 });
 
 test('choosing when something expires is not deleting it; choosing to delete is', () => {

@@ -22,6 +22,7 @@ import { SyncManager } from './sync/syncManager.js';
 import { NativeBridge } from './nativeBridge.js';
 import { wakeTab } from '../shared/frozenTab.js';
 import { waitForPage } from '../shared/pageReady.js';
+import { nextTo } from '../shared/vendor/target.js';
 
 chrome.storage.local.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' }).catch(() => {});
 
@@ -463,8 +464,8 @@ const agentView = (a) => {
     steps: t.totalSteps || t.stepCount || 0, tab: t.activeTabId != null ? { id: t.activeTabId, url: t.activeUrl || '', title: t.activeTitle || '' } : null,
     retry: t.retry || null, model: t.model || null,
     pending_approval: pa ? { id: pa.id || `${t.id}:${pa.stepNumber}`, step: pa.stepNumber, authority: pa.authority || 'extension', consequence: pa.consequence || 'send', domain: pa.domain || '',
-      reason: String(pa.reason || '').slice(0, 300), action: { type: pa.decision?.action?.type || '', target: String(pa.targetElement?.text || pa.targetElement?.label || '').slice(0, 120),
-        text: String(pa.decision?.action?.text || '').slice(0, 300), url: String(pa.decision?.action?.url || '').slice(0, 500) } } : null,
+      reason: String(pa.reason || '').slice(0, 300), action: { type: pa.decision?.action?.type || '', target: String(pa.targetElement?.text || pa.targetElement?.label || '').slice(0, 120), near: nextTo(pa.targetElement), text: String(pa.decision?.action?.text || '').slice(0, 300), url: String(pa.decision?.action?.url || '').slice(0, 500) } } : null,
+    last_approval: t.lastApproval || null,
     pending_question: t.pendingQuestion || null, pending_site: t.pendingSite || null,
     final_answer: String(t.finalAnswer || '').slice(0, 4000), extracted: t.extractedData ?? null, error: t.error || '', failure: t.failure || null,
     started_at: t.startedAt || null, finished_at: t.finishedAt || null, last_log: (t.logs || []).at(-1)?.message || '',

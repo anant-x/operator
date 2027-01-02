@@ -1,6 +1,7 @@
 // @ts-check
 import { API_PROVIDERS } from '../shared/types.js';
 import { classifyError, KIND_ADVICE } from '../shared/vendor/providerErrors.js';
+import { lookAlikes, nextTo } from '../shared/vendor/target.js';
 
 // ---- Which model to call (v18) ----
 // When the Operator app is connected, its shared configuration names the model for each provider
@@ -268,6 +269,7 @@ export function buildCompactUserPrompt(payload) {
     playbooks = [],
   } = payload || {};
 
+  const alike = lookAlikes(observation.elements);
   const compactElements = (observation.elements || []).slice(0, 120).map((el) => ({
     id: el.operatorId,
     tag: el.tag,
@@ -275,6 +277,7 @@ export function buildCompactUserPrompt(payload) {
     type: el.type || undefined,
     text: el.text ? el.text.slice(0, 100) : undefined,
     label: el.label ? el.label.slice(0, 80) : undefined,
+    row: alike.has(el) ? redactSensitiveText(nextTo(el, 80)).trim() || undefined : undefined,
     placeholder: el.placeholder ? el.placeholder.slice(0, 60) : undefined,
     name: el.name || undefined,
     value: el.value ? String(el.value).slice(0, 80) : undefined,

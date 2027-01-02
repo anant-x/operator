@@ -2,6 +2,7 @@
 import { ACTION_TYPE, PERMISSION_MODE } from '../types.js';
 import { isGameMove } from './gameMove.js';
 import { chineseConsequence, inferConsequence, readable } from '../vendor/consequence.js';
+import { approvedTarget, sameTarget } from '../vendor/target.js';
 
 const CRITICAL_PATTERNS = [
   /\b(change\s*password|reset\s*password|two-?factor|2fa|security\s*settings|api\s*key|recovery\s*code)\b/i,
@@ -110,16 +111,20 @@ export function isApprovalStale(prevObservation, currentObservation, action) {
       return { stale: true, reason: `Page domain changed from ${prevHost} to ${currHost} while awaiting approval.` };
     }
   }
-  if (action.operatorId) {
-    const prevEl = (prevObservation.elements || []).find((e) => e.operatorId === action.operatorId);
-    const currEl = (currentObservation.elements || []).find((e) => e.operatorId === action.operatorId);
-    if (!currEl) {
-      return { stale: true, reason: `Target element ${action.operatorId} is no longer present on the page.` };
+  if (action.operatorId || action.type === ACTION_TYPE.PRESS_KEY) {
+    const at = (o) => (o.elements || []).find((e) => (action.operatorId ? e.operatorId === action.operatorId : e.isFocused));
+    const prevEl = at(prevObservation), currEl = at(currentObservation);
+    if (prevObservation.url !== currentObservation.url) {
+      return { stale: true, reason: 'The page moved to another address while awaiting approval.' };
     }
-    const prevSig = `${prevEl?.tag || ''}|${prevEl?.type || ''}|${prevEl?.text || ''}|${prevEl?.label || ''}|${prevEl?.href || ''}|${prevEl?.formAction || ''}`.trim().toLowerCase();
-    const currSig = `${currEl?.tag || ''}|${currEl?.type || ''}|${currEl?.text || ''}|${currEl?.label || ''}|${currEl?.href || ''}|${currEl?.formAction || ''}`.trim().toLowerCase();
-    if (prevSig && currSig && prevSig !== currSig) {
-      return { stale: true, reason: `Target element "${currEl.label || currEl.text || action.operatorId}" changed while awaiting approval.` };
+    if (!currEl && !(action.type === ACTION_TYPE.PRESS_KEY && !prevEl)) {
+      return { stale: true, reason: `Target element ${action.operatorId || 'with the focus'} is no longer present on the page.` };
+    }
+    if (currEl && !sameTarget(approvedTarget(prevEl, prevObservation.url, action.type), currEl, currentObservation.url)) {
+      return { stale: true, reason: `Target element "${prevEl?.label || prevEl?.text || action.operatorId}" changed while awaiting approval.` };
+    }
+    if (String(prevEl?.formAction || '') !== String(currEl?.formAction || '')) {
+      return { stale: true, reason: 'The form now goes somewhere else.' };
     }
   }
   return { stale: false, reason: '' };
